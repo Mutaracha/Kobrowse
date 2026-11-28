@@ -124,7 +124,7 @@ static const CfgKey CFG_KEYS[] = {
     { "long_tap_ms",   "450",         "долгое нажатие (выбор строки), мс" },
     { "allow_adds_edit", "0",       "разрешить изменение содержимого .adds: 1 — да, 0 — только просмотр" },
     { "trash_enabled", "1",           "использовать корзину: 1 — да, 0 — удалять после подтверждения" },
-    { "logging_enabled", "1",          "журнал отладки Kobrowse: 1 — вести, 0 — выключить" },
+    { "logging_enabled", "0",          "журнал отладки Kobrowse: 1 — вести, 0 — выключить" },
     { "show_hidden",   "1",           "показывать скрытые файлы и папки (с точкой): 1 — да, 0 — нет" },
     { "open_books",    "auto",        "открытие книг тапом: auto — только на проверенной прошивке 4.38; 1 — всегда (на свой риск); 0 — никогда" },
 };
@@ -291,7 +291,7 @@ static void klog(const QString &msg) {
     if (!safeLocalPath(u8(KOBROWSE_ROOT), app) || !QFileInfo(app).isDir()) return;
     if (!safeLocalPath(u8(KOBROWSE_ROOT), u8(KOBROWSE_INI), true)) return;
     QSettings st(u8(KOBROWSE_INI), QSettings::IniFormat);
-    if (!st.value(u8("kobrowse/logging_enabled"), 1).toBool()) return;
+    if (!st.value(u8("kobrowse/logging_enabled"), 0).toBool()) return;
     const QString dir = QFileInfo(u8(KOBROWSE_LOG)).absolutePath();
     if (!safeLocalPath(u8(KOBROWSE_ROOT), dir, true) || !QDir().mkpath(dir)
         || !safeLocalPath(u8(KOBROWSE_ROOT), dir)
@@ -975,13 +975,13 @@ static bool openBook(const QString &path, bool viaKobalt, QString &err) {
     if (!isValid(vol)) {
         volDtor(vol);
         err = u8("Книги нет в библиотеке Nickel. Обновите библиотеку: NickelMenu → «Обновить библиотеку»");
-        klog(u8("open: not in db: ") + id);
+        klog(u8("open: not in db"));
         return false;
     }
     alignas(8) char bm[256];
     std::memset(bm, 0, sizeof bm);
     bmCtor(bm);                             // пустая закладка — Nickel откроет с сохранённой позиции
-    klog(u8("open %1: %2").arg(viaKobalt ? u8("kobalt") : u8("nickel")).arg(id));
+    klog(u8("open via %1").arg(viaKobalt ? u8("kobalt") : u8("nickel")));
     if (viaKobalt) {
         showOrI(mixin, vol, bm);
     } else {
@@ -1650,7 +1650,6 @@ private:
         const int c = cursorPos();
         m_field->setText(m_field->text().left(c) + s + m_field->text().mid(c));
         setCursorPos(c + s.length());
-        klog(u8("ksearch key: ") + s);
     }
     void insertChar(QChar ch) { insertText(QString(ch)); }
     void backspace() {
@@ -1917,7 +1916,7 @@ private:
         }
         if (m_paths.isEmpty()) showMsg(u8("Ничего не найдено"));
         else showMsg(u8("Найдено: %1").arg(m_paths.size()));
-        klog(u8("ksearch search '") + q + u8("': ") + QString::number(m_paths.size()));
+        klog(u8("ksearch results: %1").arg(m_paths.size()));
     }
     void openResult(QTreeWidgetItem *it) {
         const int row = m_list->indexOfTopLevelItem(it);
@@ -2135,7 +2134,7 @@ public:
     void setSelected(bool selected) { m_selected = selected; update(); }
     bool isSelected() const { return m_selected; }
     QFont previewFont() const { return m_face; }
-    static QString sampleText() { return u8("Пример русского текста: Съешь ещё этих мягких булок."); }
+    static QString sampleText() { return u8("Съешь ещё этих мягких булок."); }
 protected:
     void paintEvent(QPaintEvent *) override {
         QPainter p(this);
@@ -2219,9 +2218,10 @@ public:
         toolbar->setContentsMargins(0, 0, GAP, 0); toolbar->setSpacing(qMax(6, qRound(GAP * 2.25)));
         ChromeButton *back = new ChromeButton(I_BACK, u8("Закрыть Kobrowse"), m_toolbar);
         QFont backFont = QFont(u8("Sans Serif")); backFont.setPixelSize(qMax(18, qRound(8 * SCREEN_DPI / 72.0)));
-        back->setFont(backFont); back->setIconScale(1.5);
+        QFont exitFont = backFont; exitFont.setFamily(u8("Georgia")); exitFont.setStyleHint(QFont::Serif);
+        back->setObjectName(u8("exitKobrowse")); back->setFont(exitFont); back->setIconScale(1.5);
         back->setMinimumHeight(qMax(48, qRound(72 * SCREEN_DPI / 300.0)));
-        back->setFixedWidth(QFontMetrics(backFont).width(u8("Закрыть Kobrowse")) + qRound(ICON_PX * 1.5) + 36);
+        back->setFixedWidth(QFontMetrics(exitFont).width(u8("Закрыть Kobrowse")) + qRound(ICON_PX * 1.5) + 36);
         toolbar->addWidget(back); toolbar->addStretch(1);
         ChromeButton *find = new ChromeButton(I_SEARCH, QString(), m_toolbar);
         ChromeButton *settings = new ChromeButton(I_GEAR, QString(), m_toolbar);
@@ -2831,7 +2831,7 @@ private:
             if (m_tapLog > 0) {
                 --m_tapLog;
                 klog(u8("tap list %1,%2 item=%3 long=%4")
-                         .arg(vp.x()).arg(vp.y()).arg(it ? it->text(0) : u8("-")).arg(longTap));
+                         .arg(vp.x()).arg(vp.y()).arg(it ? 1 : 0).arg(longTap));
             }
             // Долгое нажатие — отметить; если уже что-то отмечено, короткое тоже отмечает
             if (longTap || !m_marked.isEmpty()) toggleMark(it);
@@ -3023,11 +3023,11 @@ private:
             if (!self) return u8("Окно закрыто");
             QString error;
             if (!renameLocalEntry(self->m_root, source, name, error, ALLOW_ADDS)) {
-                klog(u8("rename failed: ") + source + u8("; ") + error);
+                klog(u8("rename failed"));
                 self->clearSelection(); return error;
             }
             const QString dest = QFileInfo(source).absolutePath() + u8("/") + name;
-            klog(u8("rename complete: ") + source + u8(" -> ") + dest);
+            klog(u8("rename complete"));
             for (int i = 0; i < self->m_clip.size(); ++i)
                 if (pathWithin(self->m_clip[i], source)) self->m_clip[i] = dest + self->m_clip[i].mid(source.size());
             self->m_marked.clear(); self->m_selectionOrder.clear(); self->load();
@@ -3112,8 +3112,8 @@ private:
         }
         ::sync();
         if (m_clipCut) m_clip = remaining;
-        klog(u8("paste %1: completed=%2 failed=%3 destination=%4 error=%5")
-             .arg(m_clipCut ? u8("move") : u8("copy")).arg(done).arg(remaining.size()).arg(m_path).arg(err));
+        klog(u8("paste %1: completed=%2 failed=%3")
+             .arg(m_clipCut ? u8("move") : u8("copy")).arg(done).arg(remaining.size()));
         load();
         if (!err.isEmpty()) { clearSelection(); showMessage(err); }
     }
@@ -3127,11 +3127,11 @@ private:
         if (sources.isEmpty()) return;
         const QString dest = archiveDestination(m_path, QFileInfo(sources.first()).fileName());
         QString error;
-        klog(u8("zip create start: count=%1 destination=%2").arg(sources.size()).arg(dest));
+        klog(u8("zip create start: count=%1").arg(sources.size()));
         if (!createZipArchive(m_root, dest, sources, error, ALLOW_ADDS)) {
-            klog(u8("zip create failed: ") + error); clearSelection(); showMessage(error); return;
+            klog(u8("zip create failed")); clearSelection(); showMessage(error); return;
         }
-        klog(u8("zip create complete: ") + dest);
+        klog(u8("zip create complete"));
         ::sync();
         m_marked.clear(); m_selectionOrder.clear();
         load();
@@ -3455,14 +3455,14 @@ private:
     }
     void extractSelectedZipWork(const QString &path) {
         QString output, error;
-        klog(u8("zip extract start: ") + path);
+        klog(u8("zip extract start"));
         if (!extractZipArchive(m_root, path, output, error, ALLOW_ADDS)) {
-            klog(u8("zip extract failed: ") + error);
+            klog(u8("zip extract failed"));
             m_operationDetail = u8("Не удалось распаковать: ") + error;
-            if (m_operationDetail.size() > 800) m_operationDetail = m_operationDetail.left(760) + u8("… (подробности в журнале)");
+            if (m_operationDetail.size() > 800) m_operationDetail = m_operationDetail.left(760) + u8("… (подробности сокращены)");
             load(); showMessage(u8("Ошибка распаковки; подробности выше"));
         } else {
-            ::sync(); klog(u8("zip extract complete: ") + output);
+            ::sync(); klog(u8("zip extract complete"));
             load(); showMessage(u8("Архив распакован в текущую папку"));
         }
     }
@@ -3524,7 +3524,9 @@ private:
         v->setContentsMargins(0, 0, 0, 0); v->setSpacing(GAP);
         QHBoxLayout *header = new QHBoxLayout();
         QLabel *title = new QLabel(u8("Настройки"), m_settings);
-        QFont titleFont = fText; titleFont.setBold(true); title->setFont(titleFont);
+        QFont titleFont = fText; titleFont.setBold(true);
+        QFont settingsTitleFont = titleFont; settingsTitleFont.setFamily(u8("Georgia")); settingsTitleFont.setStyleHint(QFont::Serif);
+        title->setObjectName(u8("settingsTitle")); title->setFont(settingsTitleFont);
         header->addWidget(title); header->addStretch(1);
         ChromeButton *closeSettings = new ChromeButton(I_CLOSE, QString(), m_settings);
         closeSettings->setIconScale(1.5);
@@ -3605,7 +3607,7 @@ private:
                         : key == u8("show_hidden") ? u8("Показывать имена, начинающиеся с точки.")
                         : key == u8("trash_enabled") ? u8("При выключенной корзине файлы удаляются безвозвратно после подтверждения.")
                         : key == u8("open_books") ? u8("Авто: только прошивки 4.38.x; Всегда: на свой риск; Никогда: не открывать.")
-                        : key == u8("logging_enabled") ? u8("Журнал может содержать пути и имена файлов.") : QString();
+                        : key == u8("logging_enabled") ? u8("Старые записи могут содержать личные данные.") : QString();
                     if (!hint.isEmpty()) {
                         QLabel *description = new QLabel(hint, line); description->setWordWrap(true);
                         description->setMinimumWidth(0); description->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
@@ -3910,7 +3912,7 @@ private:
             x = qBound(it.lo, x + dir * it.step, it.hi);
             v = QString::number(x, 'f', it.dec);
         }
-        klog(u8("settings step ") + u8(it.key) + u8(": ") + before + u8(" -> ") + v);
+        klog(u8("settings step ") + u8(it.key));
         refreshSettings();
         if (v != before) saveSettings();
     }

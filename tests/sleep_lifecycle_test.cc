@@ -68,8 +68,9 @@ int main(int argc, char **argv) {
     // on a transient empty snapshot immediately after aboutToSleep.
     restored.clear(); state.sleeping = true; life.poll();
     require(life.pending() && browser.isHidden(), "poll detects missed sleep");
-    state.sleeping = false; life.poll(); restoreNow(life);
-    require(!life.pending() && browser.isVisible() && search.isVisible(), "poll detects missed resume");
+    manager.sleep(); // A duplicate sleep signal must not forget the observed state.
+    state.sleeping = false; life.poll(); app.processEvents();
+    require(!life.pending() && browser.isVisible() && search.isVisible(), "poll detects missed resume after repeated sleep signal");
     manager.sleep(); life.poll();
     require(life.pending() && browser.isHidden(), "no early restore before native sleep is observed");
     search.close(); manager.earlyWake(); restoreNow(life);

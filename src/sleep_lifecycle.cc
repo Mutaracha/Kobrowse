@@ -1,5 +1,7 @@
 #include "sleep_lifecycle.h"
 #include "sleep_policy.h"
+#include "brightness.h"
+#include <QFile>
 #include <QEvent>
 #include <QVariant>
 #include <QWidget>
@@ -10,12 +12,24 @@ namespace {
 template <typename T> T symbol(const char *name) { return reinterpret_cast<T>(dlsym(RTLD_DEFAULT, name)); }
 typedef QObject *(*Manager)();
 typedef bool (*Query)(const void *);
+bool supportedNativeLifecycle() {
+    if (sizeof(void *) != 4) return false;
+    // Cache only successful checks: removable storage may be temporarily unavailable.
+    static bool verified = false;
+    if (verified) return true;
+    QFile version("/mnt/onboard/.kobo/version");
+    verified = version.open(QIODevice::ReadOnly)
+        && NativeBrightness::firmwareSupported(version.read(512));
+    return verified;
+}
 }
 QObject *nativePowerManager() {
+    if (!supportedNativeLifecycle()) return nullptr;
     const Manager get = symbol<Manager>("_ZN22N3PowerWorkflowManager14sharedInstanceEv");
     return get ? get() : nullptr;
 }
 SleepViewState queryNativeSleepView() {
+    if (!supportedNativeLifecycle()) return SleepViewState();
     const Manager power = symbol<Manager>("_ZN22N3PowerWorkflowManager14sharedInstanceEv");
     const Query sleeping = symbol<Query>("_ZNK22N3PowerWorkflowManager8sleepingEv");
     const Query visible = symbol<Query>("_ZNK22N3PowerWorkflowManager16sleepViewVisibleEv");
@@ -79,7 +93,9 @@ void SleepLifecycle::hideWindows() {
     }
 }
 void SleepLifecycle::aboutToSleep() {
-    retry_.stop(); pending_ = true; observedSuspended_ = false;
+    retry_.stop();
+    if (!pending_) observedSuspended_ = false;
+    pending_ = true;
     hideWindows();
     if (!hasHiddenWindows()) pending_ = false;
 }

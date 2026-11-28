@@ -312,7 +312,8 @@ class SettingsUiTest {
         QFile log(QString::fromUtf8(KOBROWSE_LOG));
         require(log.open(QIODevice::ReadOnly), "diagnostic log created");
         const QByteArray before = log.readAll(); log.close();
-        require(before.contains("zip extract start:") && before.contains("zip extract complete:"), "extraction start and result logged");
+        require(before.contains("zip extract start") && before.contains("zip extract complete"), "extraction start and result logged");
+        require(!before.contains("fixture-book"), "archive paths and filenames are not logged");
         require(saveConfig(QStringList() << "logging_enabled", QStringList() << "0"), "disable log fixture");
         klog(QString::fromUtf8("not-logged-marker"));
         require(log.open(QIODevice::ReadOnly) && log.readAll() == before, "disabled logging does not write");
@@ -449,6 +450,10 @@ public:
             && !sleepRecoveryAllowed(true, false, true, false, false)
             && !sleepRecoveryAllowed(true, false, false, true, false)
             && !sleepRecoveryAllowed(true, false, false, false, true), "sleep, PIN, USB and missing APIs block restore");
+        QLabel *settingsTitle = w.findChild<QLabel *>("settingsTitle");
+        QPushButton *exitButton = w.findChild<QPushButton *>("exitKobrowse");
+        require(settingsTitle && settingsTitle->font().family() == "Georgia", "settings title requests Georgia");
+        require(exitButton && exitButton->font().family() == "Georgia", "exit button requests Georgia");
         const QString pathBeforeSleep = w.m_path; w.hide(); w.show();
         require(w.m_path == pathBeforeSleep, "hide and restore preserves browsing state");
         // The public input-method probe must retain the built-in keyboard when
@@ -465,6 +470,14 @@ public:
         require(!input->m_inputPending && !input->m_systemInput && input->m_kbBox->isVisible()
                 && input->m_field->text() == QString::fromUtf8("Тест") && input->cursorPos() == 2,
                 "input method fallback preserves text, cursor and built-in keyboard");
+        input->insertText(QString::fromUtf8("private-input-marker"));
+        input->m_field->setText(QString::fromUtf8("private-query-marker")); input->doSearch();
+        QFile privateLog(QString::fromUtf8(KOBROWSE_LOG));
+        require(privateLog.open(QIODevice::ReadOnly), "read privacy log fixture");
+        const QByteArray logData = privateLog.readAll(); privateLog.close();
+        require(!logData.contains("private-input-marker") && !logData.contains("private-query-marker"),
+                "typed input and search query are not logged");
+        input->m_field->setText(QString::fromUtf8("Тест"));
         input->submitInput(); input->submitInput();
         require(submits == 1 && input->isVisible(), "duplicate submit in one event is suppressed");
         QApplication::processEvents(); input->submitInput();
@@ -684,8 +697,10 @@ public:
         require(w.m_fontChoices[0]->text() == "Kobo", "empty font labelled Kobo");
         require(w.m_fontChoices[0]->mapTo(&w, QPoint()).y() > w.m_settingRows[font]->mapTo(&w, QPoint()).y(),
                 "font choices follow size control");
-        require(!SettingChoiceButton::sampleText().isEmpty() && SettingChoiceButton::sampleText().contains(QString::fromUtf8("Пример")),
-                "font choices have Russian sample");
+        require(!SettingChoiceButton::sampleText().isEmpty()
+                && !SettingChoiceButton::sampleText().contains(QString::fromUtf8("Пример русского текста"))
+                && SettingChoiceButton::sampleText().contains(QString::fromUtf8("Съешь")),
+                "font choices preview Cyrillic without the unwanted caption");
         for (int n = 1; n < w.m_fontChoices.size(); ++n)
             require(w.m_fontChoices[n]->previewFont().family() == w.m_fonts[n], "each sample uses its own font");
         ButtonFace *fontResetFace = reset->findChild<ButtonFace *>();
@@ -776,6 +791,11 @@ int main(int argc, char **argv) {
     QFile homeFile(QString::fromUtf8(home)); require(homeFile.open(QIODevice::WriteOnly), "create home");
     homeFile.write(root); homeFile.close();
     loadConfig();
+    require(QSettings(QString::fromUtf8(ini), QSettings::IniFormat).value("kobrowse/logging_enabled").toString() == "0",
+            "new configuration disables diagnostic logging by default");
+    klog(QString::fromUtf8("default-disabled-marker"));
+    require(!QFileInfo(QString::fromUtf8(log)).exists(), "default logging creates no log");
+    require(saveConfig(QStringList() << "logging_enabled", QStringList() << "1"), "explicitly enable test logging");
     require(qAbs(SCREEN_DPI - 300) < 0.01, "legacy scale does not change density");
     require(FONT_BTN == 32 && ICON_PX == 32 && BTN_RADIUS == 0, "fixed Kobalt-style metrics ignore legacy values");
     QFile afterLoad(QString::fromUtf8(ini)); require(afterLoad.open(QIODevice::ReadOnly), "read ini");
