@@ -229,7 +229,7 @@ static void loadConfig() {
     bool commentSection = false;
     for (QString &line : lines) {
         const QString trimmed = line.trimmed();
-        if (trimmed.startsWith(QLatin1Char('[')) && trimmed.endsWith(QLatin1Char(']'))
+        if (trimmed.startsWith(QLatin1Char('[')) && trimmed.endsWith(QLatin1Char(']')))
             commentSection = trimmed == u8("[kobrowse]");
         if (!commentSection) continue;
         for (const CommentUpdate &update : commentUpdates) {
