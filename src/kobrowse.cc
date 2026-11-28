@@ -1165,7 +1165,7 @@ protected:
     void paintEvent(QPaintEvent *e) override {
         QPushButton::paintEvent(e);
         const QString role = property("role").toString();
-        if (!isIconRole(role)) return;
+        if (!isIconRole(role) || (role == u8("Ret") && !text().isEmpty())) return;
 
         const bool inverted = isDown() || property("locked").toBool();
         const QColor ink = inverted ? QColor(Qt::white) : QColor(Qt::black);
@@ -1891,10 +1891,12 @@ private:
                 const int idx = b->property("out").toInt();
                 const QString s = L.outputs[lv][r];
                 b->setText(idx < s.length() ? QString(s.at(idx)) : QString());
+            } else if (role == u8("Ret") && m_rename) {
+                b->setText(m_actionText);
             } else if (role == "Spc" || isIconRole(role)) {
                 b->setText(QString());
             } else {
-                b->setText(role == u8("Ret") && m_rename ? m_actionText : roleLabel(role));
+                b->setText(roleLabel(role));
             }
             const bool locked = (role == "Sft" && m_shift == 2) ||
                                 (role == "Alt" && m_alt == 2) ||
