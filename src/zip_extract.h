@@ -15,5 +15,5 @@ struct ZipExtractHooks {
 // collisions receive suffixes. On partial publication, error reports outputs
 // and the retained staging directory. Existing files are not overwritten.
 bool extractZipArchive(const QString &root, const QString &archive, QString &published,
-                       QString &error, bool allowAdds = false, const ZipExtractHooks *hooks = nullptr);
+                       QString &error, bool allowAdds = false, const ZipExtractHooks *hooks = nullptr, bool allowKobo = false);
 #endif

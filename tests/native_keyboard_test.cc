@@ -30,6 +30,7 @@ signals:
 static FakeController *controller = nullptr;
 static int frames = 0, destroys = 0, receivers = 0, script = -1;
 static bool failCreate = false;
+static QString actionText;
 static void frame(void *p, QWidget *parent) { new (p) FakeFrame(parent); ++frames; }
 static void destroy(QWidget *p) { ++destroys; delete p; }
 static QObject *create(QWidget *parent, int s, const QLocale &) {
@@ -39,7 +40,7 @@ static QObject *create(QWidget *parent, int s, const QLocale &) {
 }
 static void receiver(void *p, QLineEdit *e, bool) { new (p) FakeReceiver(e); ++receivers; }
 static void attach(QObject *, QObject *, bool) {}
-static void goText(QObject *, const QString &) {}
+static void goText(QObject *, const QString &text) { actionText = text; }
 static void require(bool ok, const char *message) {
     if (!ok) { QTextStream(stderr) << "FAIL: " << message << '\n'; std::exit(1); }
 }
@@ -51,15 +52,16 @@ int main(int argc, char **argv) {
     int calls = 0, height = 0;
     {
         NativeKeyboard native(&host, &editor, api, sizeof(FakeFrame), sizeof(FakeReceiver));
+        native.setActionText(QString::fromUtf8("Создать"));
         native.submitted = [&]() { ++calls; };
         native.heightChanged = [&](int h) { height = h; };
-        require(native.showKeyboard() && height == 170 && script == 0, "show native keyboard");
+        require(native.showKeyboard() && height == 170 && script == 0 && actionText == QString::fromUtf8("Создать"), "show native keyboard with action label");
         QWidget *widget = host.findChild<QWidget *>("kobrowseNativeKeyboard");
         require(widget && native.owns(widget) && widget->geometry() == QRect(0, 630, 600, 170), "placement and ownership");
         controller->sendCommit(); controller->sendReturn(); require(calls == 2, "controller signals forwarded");
         host.resize(500, 700); native.place(); require(widget->geometry() == QRect(0, 530, 500, 170), "resize moves keyboard");
         controller->sendLanguage(); app.processEvents(); app.processEvents();
-        require(script == 1 && receivers == 2 && frames == 1, "language change recreates controller safely");
+        require(script == 1 && receivers == 2 && frames == 1 && actionText == QString::fromUtf8("Создать"), "language change preserves action label");
         native.hideKeyboard(); controller->sendCommit(); require(calls == 2, "hidden keyboard does not submit");
         require(native.showKeyboard(), "show again");
     }

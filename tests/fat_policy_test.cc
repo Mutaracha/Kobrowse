@@ -53,6 +53,10 @@ int main(int argc, char **argv) {
         require(!copyStagedTree(root, path, root + "/protected-copy", error), "protected copy source denied");
         require(QFileInfo(path).isDir(), "protected directory still exists");
     }
+    const QString koboAlias = shortNames.contains(".kobo") ? root + "/" + shortNames.value(".kobo") : root + "/.KOBO";
+    require(protectedLocalPath(root, koboAlias, false, true), "kobo alias root stays protected with permission");
+    require(!protectedLocalPath(root, koboAlias + "/Kobo", false, true), "kobo alias contents follow session permission");
+    require(protectedLocalPath(root, root + "/.adds/app", false, true), "kobo permission does not grant adds");
     require(!mayDeleteLocalEntry(root, trash, trash + "/../.kobo"), "trash traversal denied");
     require(!readOnlyLocalEntry(root, trash, trash + "/nested"), "trash contents remain selectable");
     require(mayDeleteLocalEntry(root, trash, trash + "/nested"), "trash contents can be deleted");

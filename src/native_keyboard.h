@@ -32,6 +32,7 @@ public:
     bool showKeyboard();
     void hideKeyboard();
     void place();
+    void setActionText(const QString &text) { actionText_ = text; }
     bool owns(QWidget *widget) const;
     std::function<void()> submitted;
     std::function<void(int)> heightChanged;
@@ -49,5 +50,6 @@ private:
     size_t frameBytes_, receiverBytes_;
     bool injected_, ready_;
     int script_;
+    QString actionText_ = QString::fromUtf8("Поиск");
 };
 #endif

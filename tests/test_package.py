@@ -42,6 +42,7 @@ class PackageTest(unittest.TestCase):
                          'kobrowse/open_books', '.name           = "kobrowse"'):
             self.assertIn(expected, source)
         self.assertIn('touch /tmp/kobrowse.open', menu)
+        self.assertNotIn('rescan_books_full', menu)
         self.assertIn('LIBRARY  := libkobrowse.so', makefile)
         self.assertIn('res/nm_kobrowse:/mnt/onboard/.adds/nm/kobrowse', makefile)
 

@@ -130,36 +130,38 @@ inline bool rootComponentMatches(const QString &base, const QString &first, cons
         && ::lstat(QFile::encodeName(base + QLatin1Char('/') + QLatin1String(name)).constData(), &guarded) == 0
         && candidate.st_dev == guarded.st_dev && candidate.st_ino == guarded.st_ino;
 }
-inline bool protectedLocalPath(const QString &root, const QString &path, bool allowAdds = false) {
+inline bool protectedLocalPath(const QString &root, const QString &path, bool allowAdds = false, bool allowKobo = false) {
     const QString base = QDir::cleanPath(QFileInfo(root).absoluteFilePath());
     const QString target = QDir::cleanPath(QFileInfo(path).absoluteFilePath());
     if (target == base) return true;
     if (!pathWithin(target, base)) return false;
     const QString relative = target.mid(base.size() + 1);
     const QString first = relative.section(QLatin1Char('/'), 0, 0);
-    if (rootComponentMatches(base, first, ".kobo") || rootComponentMatches(base, first, ".kobrowse_trash")) return true;
+    if (rootComponentMatches(base, first, ".kobrowse_trash")) return true;
+    if (rootComponentMatches(base, first, ".kobo")) return !(allowKobo && relative.contains(QLatin1Char('/')));
     if (rootComponentMatches(base, first, ".adds")) return !(allowAdds && relative.contains(QLatin1Char('/')));
     return false;
 }
 // The root .adds folder may be used as a destination when enabled, but may
 // not itself be renamed, moved, deleted, or selected as an operation source.
-inline bool writableLocalDirectory(const QString &root, const QString &dir, bool allowAdds) {
+inline bool writableLocalDirectory(const QString &root, const QString &dir, bool allowAdds, bool allowKobo = false) {
     const QString base = QDir::cleanPath(QFileInfo(root).absoluteFilePath());
     const QString target = QDir::cleanPath(QFileInfo(dir).absoluteFilePath());
     if (target == base) return true;
     if (!pathWithin(target, base)) return false;
     const QString rel = target.mid(base.size() + 1);
     if (allowAdds && !rel.contains(QLatin1Char('/')) && rootComponentMatches(base, rel, ".adds")) return true;
-    return !protectedLocalPath(base, target, allowAdds);
+    if (allowKobo && !rel.contains(QLatin1Char('/')) && rootComponentMatches(base, rel, ".kobo")) return true;
+    return !protectedLocalPath(base, target, allowAdds, allowKobo);
 }
 
 // Trash contents remain selectable for deletion; the trash directory itself
 // and other protected entries can only be browsed, not selected for mutation.
-inline bool readOnlyLocalEntry(const QString &root, const QString &trash, const QString &path, bool allowAdds = false) {
+inline bool readOnlyLocalEntry(const QString &root, const QString &trash, const QString &path, bool allowAdds = false, bool allowKobo = false) {
     const QString item = QDir::cleanPath(QFileInfo(path).absoluteFilePath());
     const QString bin = QDir::cleanPath(QFileInfo(trash).absoluteFilePath());
     const bool insideTrash = item != bin && pathWithin(item, bin);
-    return protectedLocalPath(root, item, allowAdds) && !insideTrash;
+    return protectedLocalPath(root, item, allowAdds, allowKobo) && !insideTrash;
 }
 
 // Preflight copies before creating anything; never follow links, including nested ones.

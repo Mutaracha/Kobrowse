@@ -119,14 +119,14 @@ static QString OPEN_BOOKS;   // auto / 1 / 0 — см. open_books в kobrowse.in
 // Ключи kobrowse.ini: имя, значение по умолчанию, пояснение
 struct CfgKey { const char *key, *def, *comment; };
 static const CfgKey CFG_KEYS[] = {
-    { "list_pt",       "8.5",           "кегль списка файлов, пт: 8 = петит, 9 = боргес, 10 = корпус (можно дробное: 8.5)" },
-    { "list_font",     "Avenir",      "гарнитура списка; пусто — Kobo. По умолчанию Avenir или Avenir Next" },
-    { "long_tap_ms",   "450",         "долгое нажатие (выбор строки), мс" },
-    { "allow_adds_edit", "0",       "разрешить изменение содержимого .adds: 1 — да, 0 — только просмотр" },
-    { "trash_enabled", "1",           "использовать корзину: 1 — да, 0 — удалять после подтверждения" },
-    { "logging_enabled", "0",          "журнал отладки Kobrowse: 1 — вести, 0 — выключить" },
-    { "show_hidden",   "1",           "показывать скрытые файлы и папки (с точкой): 1 — да, 0 — нет" },
-    { "open_books",    "auto",        "открытие книг тапом: auto — только на проверенной прошивке 4.38; 1 — всегда (на свой риск); 0 — никогда" },
+    { "list_pt",       "8.5",           "Размер шрифта списка, пт: от 7 до 14; шаг 0.5." },
+    { "list_font",     "Avenir",      "Шрифт списка: пустое значение — системный; по умолчанию Avenir или Avenir Next, если доступен." },
+    { "long_tap_ms",   "450",         "Длительность долгого нажатия, мс: от 350 до 700; шаг 50." },
+    { "allow_adds_edit", "0",       "Разрешить изменение содержимого .adds: 1 — да, 0 — нет. Корень .adds защищён." },
+    { "trash_enabled", "1",           "Корзина: 1 — перемещать в корзину, 0 — удалять после подтверждения." },
+    { "logging_enabled", "0",          "Журнал отладки: 1 — включён, 0 — выключен. Старые записи могут содержать личные данные." },
+    { "show_hidden",   "1",           "Скрытые файлы и папки: 1 — показывать, 0 — скрывать." },
+    { "open_books",    "auto",        "Открытие книг: auto — только прошивки 4.38.x; 1 — всегда на свой риск; 0 — никогда." },
 };
 
 // Значение по умолчанию для ключа kobrowse.ini
@@ -213,6 +213,31 @@ static void loadConfig() {
     };
     QHash<QString, QString> generatedComments;
     for (const OldComment &entry : oldComments) generatedComments.insert(u8(entry.key), u8("; ") + u8(entry.text));
+    // Update only exact comments written by earlier Kobrowse versions; preserve custom comments.
+    struct CommentUpdate { const char *oldText, *newText; };
+    const CommentUpdate commentUpdates[] = {
+        { "кегль списка файлов, пт: 8 = петит, 9 = боргес, 10 = корпус (можно дробное: 8.5)", "Размер шрифта списка, пт: от 7 до 14; шаг 0.5." },
+        { "гарнитура списка; пусто — Kobo. По умолчанию Avenir или Avenir Next", "Шрифт списка: пустое значение — системный; по умолчанию Avenir или Avenir Next, если доступен." },
+        { "долгое нажатие (выбор строки), мс", "Длительность долгого нажатия, мс: от 350 до 700; шаг 50." },
+        { "разрешить изменение содержимого .adds: 1 — да, 0 — только просмотр", "Разрешить изменение содержимого .adds: 1 — да, 0 — нет. Корень .adds защищён." },
+        { "использовать корзину: 1 — да, 0 — удалять после подтверждения", "Корзина: 1 — перемещать в корзину, 0 — удалять после подтверждения." },
+        { "журнал отладки Kobrowse: 1 — вести, 0 — выключить", "Журнал отладки: 1 — включён, 0 — выключен. Старые записи могут содержать личные данные." },
+        { "показывать скрытые файлы и папки (с точкой): 1 — да, 0 — нет", "Скрытые файлы и папки: 1 — показывать, 0 — скрывать." },
+        { "открытие книг тапом: auto — только на проверенной прошивке 4.38; 1 — всегда (на свой риск); 0 — никогда", "Открытие книг: auto — только прошивки 4.38.x; 1 — всегда на свой риск; 0 — никогда." },
+    };
+    bool commentsUpdated = false;
+    bool commentSection = false;
+    for (QString &line : lines) {
+        const QString trimmed = line.trimmed();
+        if (trimmed.startsWith(QLatin1Char('[')) && trimmed.endsWith(QLatin1Char(']'))
+            commentSection = trimmed == u8("[kobrowse]");
+        if (!commentSection) continue;
+        for (const CommentUpdate &update : commentUpdates) {
+            if (line == u8("; ") + u8(update.oldText)) {
+                line = u8("; ") + u8(update.newText); commentsUpdated = true; break;
+            }
+        }
+    }
     bool section = false, removedOld = false;
     for (int i = 0; i < lines.size();) {
         const QString line = lines.at(i).trimmed();
@@ -247,7 +272,7 @@ static void loadConfig() {
     for (const CfgKey &k : CFG_KEYS)
         if (!present.contains(u8(k.key)))
             added << QString() << (u8("; ") + u8(k.comment)) << (u8(k.key) + u8("=") + cfgDefault(u8(k.key)));
-    if (canUpdate && (removedOld || !added.isEmpty())) {
+    if (canUpdate && (removedOld || commentsUpdated || !added.isEmpty())) {
         if (insertAt < 0) insertAt = lines.size();
         for (const QString &line : added) lines.insert(insertAt++, line);
         QSaveFile f(ini);
@@ -974,7 +999,7 @@ static bool openBook(const QString &path, bool viaKobalt, QString &err) {
     getById(vol, id, db);
     if (!isValid(vol)) {
         volDtor(vol);
-        err = u8("Книги нет в библиотеке Nickel. Обновите библиотеку: NickelMenu → «Обновить библиотеку»");
+        err = u8("Книги нет в библиотеке Nickel. Обновите библиотеку устройства.");
         klog(u8("open: not in db"));
         return false;
     }
@@ -1556,9 +1581,17 @@ public:
 
         qApp->installEventFilter(this);
     }
-    void startRename(const QString &name, const std::function<QString(const QString &)> &submit, const QString &title) {
-        m_rename = submit; m_title->setText(title);
+    void startRename(const QString &name, const std::function<QString(const QString &)> &submit, const QString &title, const QString &action = u8("Готово")) {
+        m_rename = submit; m_title->setText(title); m_actionText = action;
+        m_nativeKeyboard->setActionText(action);
         m_field->setText(name); setCursorPos(name.size());
+        m_list->hide();
+        setObjectName(u8("nameInputOverlay"));
+        setAutoFillBackground(false);
+        setAttribute(Qt::WA_StyledBackground, true);
+        setStyleSheet(u8("QWidget#nameInputOverlay{background-color:rgba(0,0,0,120);color:#000;} QWidget{background-color:#fff;color:#000;}"));
+        static_cast<QVBoxLayout *>(layout())->insertStretch(0, 1);
+        updateKeys();
     }
     ~SearchWindow() { qApp->removeEventFilter(this); if (g_search == this) g_search = nullptr; }
 
@@ -1861,7 +1894,7 @@ private:
             } else if (role == "Spc" || isIconRole(role)) {
                 b->setText(QString());
             } else {
-                b->setText(roleLabel(role));
+                b->setText(role == u8("Ret") && m_rename ? m_actionText : roleLabel(role));
             }
             const bool locked = (role == "Sft" && m_shift == 2) ||
                                 (role == "Alt" && m_alt == 2) ||
@@ -2015,6 +2048,7 @@ private:
     QFont m_fKey, m_fFunc;
     QStringList m_paths;
     std::function<QString(const QString &)> m_rename;
+    QString m_actionText;
     int m_layout, m_cur = 0;
     int m_shift, m_alt;
     bool m_combine;
@@ -2045,14 +2079,19 @@ static void ksearch_open() {
     klog(u8("ksearch window shown"));
 }
 
+class NameInputWindow : public SearchWindow {
+public:
+    explicit NameInputWindow(QWidget *parent) : SearchWindow(parent) {}
+};
+
 static void krename_open(const QString &name, const std::function<QString(const QString &)> &submit,
-                         const QString &title = u8("Переименовать: нажмите Enter")) {
+                         const QString &title = u8("Переименовать"), const QString &action = u8("Готово")) {
     if (g_search) return;
     QWidget *host = koboHostWindow();
     if (!host) return;
-    g_search = new SearchWindow(host);
+    g_search = new NameInputWindow(host);
     attachSleepWindow(g_search);
-    g_search->startRename(name, submit, title);
+    g_search->startRename(name, submit, title, action);
     g_search->setGeometry(host->rect());
     g_search->show(); g_search->raise();
 }
@@ -2068,6 +2107,7 @@ static const SetItem SET_ITEMS[] = {
     { "list_font",     "Шрифт списка файлов",    S_FONT, 0,   0,   0,    0 },
     { "long_tap_ms",   "Долгое нажатие",         S_NUM,  50,  350, 700,  0 },
     { "allow_adds_edit", "Разрешить изменение .adds", S_BOOL, 0, 0, 1, 0 },
+    { "allow_kobo_session", "Разрешить изменение .kobo", S_BOOL, 0, 0, 1, 0 },
     { "trash_enabled", "Перемещать удалённое в корзину", S_BOOL, 0, 0, 1, 0 },
     { "logging_enabled", "Записывать журнал отладки", S_BOOL, 0, 0, 1, 0 },
     { "show_hidden",   "Показывать скрытые файлы", S_BOOL, 0, 0, 1, 0 },
@@ -2495,6 +2535,7 @@ public:
     void resumeDeferredWork() { if (m_busy && m_work && !m_workTimer.isActive()) m_workTimer.start(600); }
 
 protected:
+    void closeEvent(QCloseEvent *event) override { m_allowKobo = false; QWidget::closeEvent(event); }
     // Касания обрабатываем сами: TouchBegin нужно принять, иначе TouchEnd не придёт.
     // Касание с дочернего виджета (кнопка, список) поднимается сюда. Таймер
     // отмечает строку при удержании; TouchEnd обрабатывает только короткое нажатие.
@@ -2879,7 +2920,7 @@ private:
     }
 
     // Служебные каталоги видимы, но изменения в них запрещены.
-    bool isProtected(const QString &path) const { return protectedLocalPath(m_root, path, ALLOW_ADDS); }
+    bool isProtected(const QString &path) const { return protectedLocalPath(m_root, path, ALLOW_ADDS, m_allowKobo); }
 
     // Отметка строки: флаг для MarkDelegate (он рисует инверсию)
     void setMarkedLook(QTreeWidgetItem *it, bool on) {
@@ -2916,7 +2957,7 @@ private:
         if (!it || it->data(0, ROLE_PARENT).toBool()) return;
         const QString path = it->data(0, ROLE_PATH).toString();
         if (path.isEmpty()) return;
-        if (readOnlyLocalEntry(m_root, m_trash, path, ALLOW_ADDS)) {
+        if (readOnlyLocalEntry(m_root, m_trash, path, ALLOW_ADDS, m_allowKobo)) {
             if (m_marked.isEmpty()) m_menuRequested = false;
             showMessage(u8("Защищённые элементы доступны только для просмотра"));
             return;
@@ -2965,7 +3006,7 @@ private:
         const int separator = qMax(5, GAP / 2);
         QList<ActionMenuEntry> entries;
         const bool selected = !m_marked.isEmpty();
-        if (safeLocalPath(m_root, m_path) && writableLocalDirectory(m_root, m_path, ALLOW_ADDS))
+        if (safeLocalPath(m_root, m_path) && writableLocalDirectory(m_root, m_path, ALLOW_ADDS, m_allowKobo))
             entries << ActionMenuEntry(u8("Создать папку"), ActMkdir, row)
                     << ActionMenuEntry(QString(), 0, separator, false);
         if (selected) {
@@ -3022,7 +3063,7 @@ private:
         krename_open(QFileInfo(source).fileName(), [self, source](const QString &name) -> QString {
             if (!self) return u8("Окно закрыто");
             QString error;
-            if (!renameLocalEntry(self->m_root, source, name, error, ALLOW_ADDS)) {
+            if (!renameLocalEntry(self->m_root, source, name, error, ALLOW_ADDS, self->m_allowKobo)) {
                 klog(u8("rename failed"));
                 self->clearSelection(); return error;
             }
@@ -3038,7 +3079,7 @@ private:
 
     void startCreateFolder() {
         const QString parent = m_path;
-        if (!safeLocalPath(m_root, parent) || !writableLocalDirectory(m_root, parent, ALLOW_ADDS)) {
+        if (!safeLocalPath(m_root, parent) || !writableLocalDirectory(m_root, parent, ALLOW_ADDS, m_allowKobo)) {
             clearSelection(); showMessage(u8("Папка недоступна для изменений")); return;
         }
         clearSelection();
@@ -3046,17 +3087,17 @@ private:
         krename_open(QString(), [self, parent](const QString &name) -> QString {
             if (!self) return u8("Окно закрыто");
             QString error;
-            if (!createLocalDirectory(self->m_root, parent, name, error, ALLOW_ADDS)) return error;
+            if (!createLocalDirectory(self->m_root, parent, name, error, ALLOW_ADDS, self->m_allowKobo)) return error;
             self->load(); self->showMessage(u8("Папка создана: ") + name);
             return QString();
-        }, u8("Создать папку: нажмите Enter"));
+        }, u8("Создать папку"), u8("Создать"));
     }
 
     // Копировать / Вырезать: запомнить отмеченное, снять выбор
     void toClipboard(bool cut) {
         QStringList list;
         for (const QString &p : m_marked) {
-            if (!safeLocalPath(m_root, p) || readOnlyLocalEntry(m_root, m_trash, p, ALLOW_ADDS)) continue;
+            if (!safeLocalPath(m_root, p) || readOnlyLocalEntry(m_root, m_trash, p, ALLOW_ADDS, m_allowKobo)) continue;
             list << p;
         }
         const bool skipped = list.size() < m_marked.size();
@@ -3079,7 +3120,7 @@ private:
     // Вставить буфер в текущую папку
     void paste() { startWork(u8("Выполняется вставка…"), [this]() { pasteWork(); }); }
     void pasteWork() {
-        if (!safeLocalPath(m_root, m_path) || !writableLocalDirectory(m_root, m_path, ALLOW_ADDS)) {
+        if (!safeLocalPath(m_root, m_path) || !writableLocalDirectory(m_root, m_path, ALLOW_ADDS, m_allowKobo)) {
             clearSelection(); showMessage(u8("Сюда вставлять нельзя")); return;
         }
         QString err;
@@ -3087,7 +3128,7 @@ private:
         int done = 0;
         for (const QString &src : m_clip) {
             const QFileInfo fi(src);
-            if (!safeLocalPath(m_root, src) || readOnlyLocalEntry(m_root, m_trash, src, ALLOW_ADDS)) {
+            if (!safeLocalPath(m_root, src) || readOnlyLocalEntry(m_root, m_trash, src, ALLOW_ADDS, m_allowKobo)) {
                 err = u8("Недоступный или защищённый путь: ") + fi.fileName();
                 remaining << src; continue;
             }
@@ -3104,9 +3145,9 @@ private:
             const QString dst = uniqueName(m_path, fi.fileName(), isDir);
             bool ok;
             if (m_clipCut) {
-                ok = moveLocalEntry(m_root, src, dst, err, false, ALLOW_ADDS);
+                ok = moveLocalEntry(m_root, src, dst, err, false, ALLOW_ADDS, m_allowKobo);
             } else {
-                ok = copyStagedTree(m_root, src, dst, err, nullptr, ALLOW_ADDS);
+                ok = copyStagedTree(m_root, src, dst, err, nullptr, ALLOW_ADDS, m_allowKobo);
             }
             if (ok) ++done; else remaining << src;
         }
@@ -3128,7 +3169,7 @@ private:
         const QString dest = archiveDestination(m_path, QFileInfo(sources.first()).fileName());
         QString error;
         klog(u8("zip create start: count=%1").arg(sources.size()));
-        if (!createZipArchive(m_root, dest, sources, error, ALLOW_ADDS)) {
+        if (!createZipArchive(m_root, dest, sources, error, ALLOW_ADDS, m_allowKobo)) {
             klog(u8("zip create failed")); clearSelection(); showMessage(error); return;
         }
         klog(u8("zip create complete"));
@@ -3238,7 +3279,7 @@ private:
         } else paths = m_deleteSnapshot;
         QSet<QString> failed;
         for (const QString &path : paths) {
-            if (!mayDeleteLocalEntry(m_root, m_trash, path, ALLOW_ADDS) || !removeTreeNoFollow(m_root, path)) {
+            if (!mayDeleteLocalEntry(m_root, m_trash, path, ALLOW_ADDS, m_allowKobo) || !removeTreeNoFollow(m_root, path)) {
                 failed.insert(path); continue;
             }
             m_clip.removeAll(path);
@@ -3267,7 +3308,7 @@ private:
             const QFileInfo fi(src);
             const QString dst = uniqueName(m_trash, stamp + fi.fileName(), fi.isDir());
             QString error;
-            if (!moveLocalEntry(m_root, src, dst, error, true, ALLOW_ADDS)) remaining.insert(src);
+            if (!moveLocalEntry(m_root, src, dst, error, true, ALLOW_ADDS, m_allowKobo)) remaining.insert(src);
             else m_clip.removeAll(src);
         }
         ::sync();
@@ -3356,7 +3397,7 @@ private:
             QString detail = fi.lastModified().toString(u8("dd.MM.yyyy hh:mm"));
             if (!isDir && !fi.isSymLink()) detail += u8("  ·  ") + humanSize(fi.size());
             if (fi.isSymLink()) detail += u8("  ·  → ") + fi.symLinkTarget();
-            const bool readOnly = readOnlyLocalEntry(m_root, m_trash, path, ALLOW_ADDS);
+            const bool readOnly = readOnlyLocalEntry(m_root, m_trash, path, ALLOW_ADDS, m_allowKobo);
             if (readOnly) detail += u8("  ·  защищено");
             it->setData(0, ROLE_DETAIL, detail);
             it->setData(0, ROLE_DATE, fi.lastModified().toString(u8("dd.MM.yy\nhh:mm")));
@@ -3456,7 +3497,7 @@ private:
     void extractSelectedZipWork(const QString &path) {
         QString output, error;
         klog(u8("zip extract start"));
-        if (!extractZipArchive(m_root, path, output, error, ALLOW_ADDS)) {
+        if (!extractZipArchive(m_root, path, output, error, ALLOW_ADDS, nullptr, m_allowKobo)) {
             klog(u8("zip extract failed"));
             m_operationDetail = u8("Не удалось распаковать: ") + error;
             if (m_operationDetail.size() > 800) m_operationDetail = m_operationDetail.left(760) + u8("… (подробности сокращены)");
@@ -3603,7 +3644,8 @@ private:
                     QVBoxLayout *textColumn = new QVBoxLayout(); textColumn->setContentsMargins(0, 0, 0, 0); textColumn->setSpacing(2);
                     textColumn->addWidget(name);
                     const QString key = u8(SET_ITEMS[i].key);
-                    const QString hint = key == u8("allow_adds_edit") ? u8("Изменение файлов приложений может нарушить их работу.")
+                    const QString hint = key == u8("allow_kobo_session") ? u8("Изменение системных файлов опасно; действует до выхода из Kobrowse.")
+                        : key == u8("allow_adds_edit") ? u8("Изменение файлов приложений может нарушить их работу.")
                         : key == u8("show_hidden") ? u8("Показывать имена, начинающиеся с точки.")
                         : key == u8("trash_enabled") ? u8("При выключенной корзине файлы удаляются безвозвратно после подтверждения.")
                         : key == u8("open_books") ? u8("Авто: только прошивки 4.38.x; Всегда: на свой риск; Никогда: не открывать.")
@@ -3790,7 +3832,7 @@ private:
             st.setIniCodec(QTextCodec::codecForName("UTF-8"));
             m_setVals.clear();
             for (int i = 0; i < SET_COUNT; ++i) {
-                QString v = configSafe ? st.value(u8("kobrowse/") + u8(SET_ITEMS[i].key),
+                QString v = u8(SET_ITEMS[i].key) == u8("allow_kobo_session") ? (m_allowKobo ? u8("1") : u8("0")) : configSafe ? st.value(u8("kobrowse/") + u8(SET_ITEMS[i].key),
                                                   cfgDefault(u8(SET_ITEMS[i].key))).toString().trimmed()
                                        : cfgDefault(u8(SET_ITEMS[i].key));
                 // Числовое значение из старого ini могло выйти за новые пределы
@@ -3897,10 +3939,12 @@ private:
         QString &v = m_setVals[i];
         const QString before = v;
         if (it.type == S_BOOL) {
-            if (QString::fromLatin1(it.key) == u8("allow_adds_edit") && v.toDouble() == 0) {
+            if ((QString::fromLatin1(it.key) == u8("allow_adds_edit") || QString::fromLatin1(it.key) == u8("allow_kobo_session")) && v.toDouble() == 0) {
                 m_confirmSetting = i; m_pendingDelete = 8;
                 refreshSettings(); // кнопка уже переключилась до сигнала clicked
-                m_confirmText->setText(u8("Разрешить изменение содержимого .adds? Это может повредить установленные приложения. Настройка применится сразу."));
+                m_confirmText->setText(QString::fromLatin1(it.key) == u8("allow_kobo_session")
+                    ? u8("Разрешить изменение содержимого .kobo до выхода из Kobrowse? Это может повредить систему и библиотеку. Сначала создайте резервную копию.")
+                    : u8("Разрешить изменение содержимого .adds? Это может повредить установленные приложения. Настройка применится сразу."));
                 showConfirmation();
                 return;
             }
@@ -3922,13 +3966,17 @@ private:
         QStringList keys, values;
         for (int i = 0; i < SET_COUNT; ++i) {
             if (i >= m_initialSetVals.size() || m_setVals[i] != m_initialSetVals[i]) {
-                keys << u8(SET_ITEMS[i].key); values << m_setVals[i];
+                if (u8(SET_ITEMS[i].key) != u8("allow_kobo_session")) {
+                    keys << u8(SET_ITEMS[i].key); values << m_setVals[i];
+                }
             }
         }
         if (!keys.isEmpty() && !saveConfig(keys, values)) {
             m_setVals = m_initialSetVals; m_resetHomeDraft = false;
             refreshSettings(); updateHomeDraft(); showMessage(u8("Не удалось записать kobrowse.ini")); return;
         }
+        for (int i = 0; i < SET_COUNT; ++i)
+            if (u8(SET_ITEMS[i].key) == u8("allow_kobo_session")) m_allowKobo = m_setVals[i] == u8("1");
         m_initialSetVals = m_setVals;
         const bool homeResetFailed = m_resetHomeDraft && !resetHomeFolder(m_root, u8(KOBROWSE_HOME));
         loadConfig();
@@ -3963,6 +4011,7 @@ private:
     RowDelegate *m_fileDelegate = nullptr;
     QFrame *m_footerLine = nullptr;
     bool          m_showHidden;
+    bool          m_allowKobo = false; // permission exists only for this window's lifetime
     NativeBrightness m_nativeBrightness;
     BrightnessBackend *m_brightnessBackend = nullptr;
     BrightnessGesture m_brightnessGesture;

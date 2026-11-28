@@ -174,12 +174,12 @@ bool nameOccupied(const QString &parent, const QString &name, bool &occupied) {
 }
 
 bool extractZipArchive(const QString &root, const QString &archive, QString &published,
-                       QString &error, bool allowAdds, const ZipExtractHooks *hooks) {
+                       QString &error, bool allowAdds, const ZipExtractHooks *hooks, bool allowKobo) {
     published.clear(); error.clear();
     const QFileInfo info(archive);
     const QString parent = info.absolutePath();
-    if (!safeLocalPath(root, archive) || !info.isFile() || protectedLocalPath(root, archive, allowAdds)
-        || !safeLocalPath(root, parent) || !writableLocalDirectory(root, parent, allowAdds)) {
+    if (!safeLocalPath(root, archive) || !info.isFile() || protectedLocalPath(root, archive, allowAdds, allowKobo)
+        || !safeLocalPath(root, parent) || !writableLocalDirectory(root, parent, allowAdds, allowKobo)) {
         error = QString::fromUtf8("Архив или папка защищены или недоступны"); return false;
     }
     const int raw = ::open(QFile::encodeName(archive).constData(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
@@ -224,8 +224,8 @@ bool extractZipArchive(const QString &root, const QString &archive, QString &pub
             const QString name = n == 0 ? original : base + QLatin1Char('_') + QString::number(n) + ext;
             target = parent + QLatin1Char('/') + name;
             bool occupied = false;
-            if (!safeLocalPath(root, parent) || !writableLocalDirectory(root, parent, allowAdds)
-                || protectedLocalPath(root, target, allowAdds) || !nameOccupied(parent, name, occupied)) {
+            if (!safeLocalPath(root, parent) || !writableLocalDirectory(root, parent, allowAdds, allowKobo)
+                || protectedLocalPath(root, target, allowAdds, allowKobo) || !nameOccupied(parent, name, occupied)) {
                 error = QString::fromUtf8("Место назначения недоступно"); break;
             }
             if (occupied) continue;

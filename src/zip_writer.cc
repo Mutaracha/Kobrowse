@@ -44,13 +44,13 @@ void setDate(Entry &e, const QDateTime &dt) {
 
 class Writer {
 public:
-    Writer(const QString &root, QFile &out, QString &error, bool allowAdds) : root(root), out(out), error(error), allowAdds(allowAdds) {}
+    Writer(const QString &root, QFile &out, QString &error, bool allowAdds, bool allowKobo) : root(root), out(out), error(error), allowAdds(allowAdds), allowKobo(allowKobo) {}
     bool add(const QString &path, const QString &name) {
         if (!safeLocalPath(root, path)) return fail("Недоступный путь или ссылка");
         QFileInfo info(path);
         if (!info.isDir() && !info.isFile()) return fail("Неподдерживаемый тип файла");
         if (info.isFile() && info.size() >= ZIP_LIMIT) return fail("Файл превышает предел ZIP32");
-        if (protectedLocalPath(root, path, allowAdds)) return fail("Служебные данные нельзя архивировать");
+        if (protectedLocalPath(root, path, allowAdds, allowKobo)) return fail("Служебные данные нельзя архивировать");
         if (entries.size() >= 65535 || out.pos() >= ZIP_LIMIT) return fail("Архив превышает предел ZIP32");
         Entry e = {};
         e.directory = info.isDir();
@@ -123,18 +123,18 @@ private:
         e.crc = quint32(crc); e.size = quint32(inputSize); e.compressed = quint32(outputSize);
         return true;
     }
-    QString root; QFile &out; QString &error; bool allowAdds; QVector<Entry> entries;
+    QString root; QFile &out; QString &error; bool allowAdds, allowKobo; QVector<Entry> entries;
 };
 } // namespace
 
 bool createZipArchive(const QString &root, const QString &destination,
-                      const QStringList &sources, QString &error, bool allowAdds) {
+                      const QStringList &sources, QString &error, bool allowAdds, bool allowKobo) {
     error.clear();
     const QFileInfo target(destination);
     const QString dir = target.absolutePath();
     if (sources.isEmpty() || !safeLocalPath(root, dir)
-        || !writableLocalDirectory(root, dir, allowAdds)
-        || protectedLocalPath(root, destination, allowAdds)
+        || !writableLocalDirectory(root, dir, allowAdds, allowKobo)
+        || protectedLocalPath(root, destination, allowAdds, allowKobo)
         || !safeLocalPath(root, destination, true) || target.exists() || target.isSymLink()) {
         error = QString::fromUtf8("Недопустимое место или имя архива"); return false;
     }
@@ -142,7 +142,7 @@ bool createZipArchive(const QString &root, const QString &destination,
     for (const QString &src : sources) {
         const QFileInfo info(src);
         if (info.absolutePath() != dir || names.contains(info.fileName())
-            || protectedLocalPath(root, src, allowAdds) || !safeCopyTree(root, src)) {
+            || protectedLocalPath(root, src, allowAdds, allowKobo) || !safeCopyTree(root, src)) {
             error = QString::fromUtf8("Недоступный, защищённый путь или ссылка"); return false;
         }
         names.insert(info.fileName());
@@ -157,7 +157,7 @@ bool createZipArchive(const QString &root, const QString &destination,
         }
         return false;
     };
-    Writer writer(root, temporary, error, allowAdds);
+    Writer writer(root, temporary, error, allowAdds, allowKobo);
     for (const QString &src : sources)
         if (!writer.add(src, QFileInfo(src).fileName())) return cleanup();
     if (!writer.finish()) return cleanup();

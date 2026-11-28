@@ -285,6 +285,19 @@ class SettingsUiTest {
         QFile::remove(filePath); loadConfig(); w.showSettings(true); QApplication::processEvents();
     }
     static void testExtractAndLogging(KobrowseWindow &w) {
+        const QString system = w.m_root + "/.kobo";
+        require(QDir().mkpath(system), "isolated kobo fixture");
+        const QString systemSource = system + "/test-system-entry";
+        QFile systemFile(systemSource);
+        require(systemFile.open(QIODevice::WriteOnly) && systemFile.write("fixture") == 7, "isolated kobo archive source");
+        systemFile.close();
+        QString systemError, published;
+        const QString systemArchive = system + "/test-system.zip";
+        require(!createZipArchive(w.m_root, systemArchive, QStringList() << systemSource, systemError), "protected kobo archive denied");
+        require(createZipArchive(w.m_root, systemArchive, QStringList() << systemSource, systemError, false, true), "session allows archive in kobo");
+        require(!extractZipArchive(w.m_root, systemArchive, published, systemError), "protected kobo extraction denied");
+        require(extractZipArchive(w.m_root, systemArchive, published, systemError, false, nullptr, true), "session allows extraction in kobo");
+        require(QFileInfo(system + "/test-system-entry_1").exists(), "kobo extraction does not overwrite existing file");
         const QString source = w.m_root + "/fixture-book.txt";
         QFile file(source); require(file.open(QIODevice::WriteOnly) && file.write("fixture") == 7, "extract source fixture"); file.close();
         const QString archive = w.m_root + "/fixture-book.zip";
@@ -464,6 +477,12 @@ public:
             ++submits; return value == QString::fromUtf8("Тест") ? QString::fromUtf8("Проверка") : QString::fromUtf8("Ошибка");
         }, QString::fromUtf8("Создать папку"));
         input->resize(768, 1024); input->show(); QApplication::processEvents();
+        require(input->objectName() == "nameInputOverlay" && input->m_list->isHidden(), "name entry is a separate shaded mode without search results");
+        require(input->m_title->y() > input->height() / 4, "name entry controls sit above keyboard, not at top");
+        bool hasAction = false;
+        for (QPushButton *button : input->m_btns)
+            if (button->property("role").toString() == "Ret" && button->text() == QString::fromUtf8("Готово")) hasAction = true;
+        require(hasAction, "fallback name input uses action label");
         require(input->m_inputPending && !input->m_systemInput, "input method probe starts safely");
         input->m_nativeField->setText(QString::fromUtf8("Тест")); input->m_nativeField->setCursorPosition(2);
         input->finishInputProbe(); QApplication::processEvents();
@@ -600,11 +619,22 @@ public:
         require(w.m_settingsScroll->horizontalScrollBar()->maximum() == 0, "settings fit screen");
         const int font = row("list_pt"), family = row("list_font"), hold = row("long_tap_ms");
         const int hidden = row("show_hidden"), adds = row("allow_adds_edit"), books = row("open_books");
+        const int kobo = row("allow_kobo_session");
         QPushButton *yes = w.findChild<QPushButton *>("confirmYes");
         QPushButton *no = w.findChild<QPushButton *>("confirmNo");
         QPushButton *reset = w.findChild<QPushButton *>("resetTab");
         QPushButton *close = w.findChild<QPushButton *>("closeSettings");
-        require(yes && no && reset && close, "settings controls exist");
+        require(yes && no && reset && close && kobo >= 0, "settings controls exist");
+        require(!w.m_allowKobo && w.m_setVals[kobo] == "0", "kobo editing disabled initially");
+        w.stepSetting(kobo, 1);
+        require(w.m_confirm->isVisible() && !w.m_allowKobo, "kobo editing requires confirmation");
+        no->click(); require(!w.m_allowKobo, "cancel does not grant kobo permission");
+        w.stepSetting(kobo, 1); yes->click();
+        require(w.m_allowKobo && !ALLOW_ADDS && w.m_setVals[kobo] == "1", "confirmation grants separate session permission");
+        require(!QSettings(QString::fromUtf8(KOBROWSE_INI), QSettings::IniFormat).contains("kobrowse/allow_kobo_session"), "session permission is not persisted");
+        w.showSettings(false); w.showSettings(true);
+        require(w.m_setVals[kobo] == "1", "permission survives reopening settings in session");
+        w.stepSetting(kobo, 1); require(!w.m_allowKobo, "permission can be revoked");
         require(!w.findChild<QPushButton *>("resetAll"), "no global reset");
         require(SET_ITEMS[hold].lo == 350 && SET_ITEMS[hold].hi == 700 && SET_ITEMS[hold].step == 50
                 && cfgDefault("long_tap_ms") == "450", "hold limits and default");
@@ -749,7 +779,10 @@ public:
         KOBROWSE_INI = savedIni;
         w.m_pendingDelete = 7; w.m_resetTabPending = 0; w.confirmDeletion();
         require(!ALLOW_ADDS && SHOW_HIDDEN && !QFileInfo(homeFile).exists(), "general reset applied");
-        w.close();
+        w.stepSetting(kobo, 1); yes->click(); require(w.m_allowKobo, "permission enabled before exit");
+        w.close(); require(!w.m_allowKobo, "exit immediately revokes permission");
+        KobrowseWindow fresh(nullptr);
+        require(!fresh.m_allowKobo, "new browser starts without kobo permission");
     }
 };
 
@@ -787,7 +820,7 @@ int main(int argc, char **argv) {
     require(createZipArchive(QString::fromUtf8(root), archive, QStringList() << archiveSource, archiveError, true), "adds archive allowed when enabled");
     QFile file(QString::fromUtf8(ini));
     require(file.open(QIODevice::WriteOnly), "create ini");
-    file.write("[other]\nscale_pct=777\n[kobrowse]\n; retain comment\nscale_pct=125\nicon_pt=22\nbtn_radius_pt=19\nunknown=keep\n[after]\nshow_hidden=other\n"); file.close();
+    file.write("[other]\nscale_pct=777\n[kobrowse]\n; retain comment\n; долгое нажатие (выбор строки), мс\nlong_tap_ms=450\nscale_pct=125\nicon_pt=22\nbtn_radius_pt=19\nunknown=keep\n[after]\nshow_hidden=other\n"); file.close();
     QFile homeFile(QString::fromUtf8(home)); require(homeFile.open(QIODevice::WriteOnly), "create home");
     homeFile.write(root); homeFile.close();
     loadConfig();
@@ -801,7 +834,7 @@ int main(int argc, char **argv) {
     QFile afterLoad(QString::fromUtf8(ini)); require(afterLoad.open(QIODevice::ReadOnly), "read ini");
     const QByteArray initial = afterLoad.readAll(); afterLoad.close();
     require(initial.contains("[other]\nscale_pct=777") && initial.contains("[after]\nshow_hidden=other"), "other sections survive defaults");
-    require(initial.contains("; retain comment") && initial.contains("unknown=keep") && !initial.contains("scale_pct=125") && !initial.contains("icon_pt=22") && !initial.contains("btn_radius_pt=19"), "obsolete settings removed and unknown preserved");
+    require(initial.contains("; retain comment") && initial.contains(QString::fromUtf8("Длительность долгого нажатия").toUtf8()) && initial.contains("long_tap_ms=450") && initial.contains("unknown=keep") && !initial.contains("scale_pct=125") && !initial.contains("icon_pt=22") && !initial.contains("btn_radius_pt=19"), "obsolete settings removed and unknown preserved");
     require(saveConfig(QStringList() << "show_hidden", QStringList() << "1"), "save config");
     QFile afterSave(QString::fromUtf8(ini)); require(afterSave.open(QIODevice::ReadOnly), "read saved ini");
     const QByteArray saved = afterSave.readAll(); afterSave.close();

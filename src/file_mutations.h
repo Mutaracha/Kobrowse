@@ -24,29 +24,29 @@ inline bool removeTreeNoFollow(const QString &root, const QString &path) {
 }
 
 // Deleting items from the trash is allowed, but never the trash root itself.
-inline bool mayDeleteLocalEntry(const QString &root, const QString &trash, const QString &path, bool allowAdds = false) {
+inline bool mayDeleteLocalEntry(const QString &root, const QString &trash, const QString &path, bool allowAdds = false, bool allowKobo = false) {
     const QString cleanTrash = QDir::cleanPath(QFileInfo(trash).absoluteFilePath());
     const QString cleanPath = QDir::cleanPath(QFileInfo(path).absoluteFilePath());
     if (cleanPath == cleanTrash) return false;
     if (pathWithin(cleanPath, cleanTrash))
         return safeLocalPath(root, cleanTrash) && safeLocalPath(root, QFileInfo(cleanPath).absolutePath());
-    return !protectedLocalPath(root, cleanPath, allowAdds) && safeLocalPath(root, cleanPath);
+    return !protectedLocalPath(root, cleanPath, allowAdds, allowKobo) && safeLocalPath(root, cleanPath);
 }
 
 // Moves may target the normal user area, or the trash root for a trash action.
 // Trash contents may be moved out, but never the trash root or other protected entries.
 inline bool moveLocalEntry(const QString &root, const QString &source, const QString &dest,
-                           QString &error, bool toTrash = false, bool allowAdds = false) {
+                           QString &error, bool toTrash = false, bool allowAdds = false, bool allowKobo = false) {
     const QString base = QDir::cleanPath(QFileInfo(root).absoluteFilePath());
     const QString src = QDir::cleanPath(QFileInfo(source).absoluteFilePath());
     const QString dst = QDir::cleanPath(QFileInfo(dest).absoluteFilePath());
     const QString parent = QFileInfo(dst).absolutePath();
     const QString trash = base + QLatin1String("/.kobrowse_trash");
     const bool trashTarget = toTrash && parent == trash;
-    if (!safeLocalPath(base, src) || readOnlyLocalEntry(base, trash, src, allowAdds)
+    if (!safeLocalPath(base, src) || readOnlyLocalEntry(base, trash, src, allowAdds, allowKobo)
         || !safeLocalPath(base, parent) || !QFileInfo(parent).isDir()
-        || (!writableLocalDirectory(base, parent, allowAdds) && !trashTarget)
-        || (!trashTarget && protectedLocalPath(base, dst, allowAdds))
+        || (!writableLocalDirectory(base, parent, allowAdds, allowKobo) && !trashTarget)
+        || (!trashTarget && protectedLocalPath(base, dst, allowAdds, allowKobo))
         || !safeLocalPath(base, dst, true) || QFileInfo(dst).exists() || QFileInfo(dst).isSymLink()
         || (QFileInfo(src).isDir() && pathWithin(parent, src))) {
         error = QString::fromUtf8("Источник или место назначения защищены или недоступны"); return false;
@@ -128,14 +128,14 @@ inline bool copyStagedContents(const QString &root, const QString &src, const QS
     return true;
 }
 inline bool copyStagedTree(const QString &root, const QString &src, const QString &dst,
-                           QString &error, CopyFileOperation copyFile = nullptr, bool allowAdds = false) {
+                           QString &error, CopyFileOperation copyFile = nullptr, bool allowAdds = false, bool allowKobo = false) {
     const QFileInfo source(src), target(dst);
     const QString parent = target.absolutePath();
     const QString trash = QDir::cleanPath(QFileInfo(root).absoluteFilePath()) + QLatin1String("/.kobrowse_trash");
-    if (readOnlyLocalEntry(root, trash, src, allowAdds) || !safeCopyTree(root, src)
+    if (readOnlyLocalEntry(root, trash, src, allowAdds, allowKobo) || !safeCopyTree(root, src)
         || !safeLocalPath(root, parent) || !QFileInfo(parent).isDir()
-        || !writableLocalDirectory(root, parent, allowAdds)
-        || protectedLocalPath(root, dst, allowAdds)
+        || !writableLocalDirectory(root, parent, allowAdds, allowKobo)
+        || protectedLocalPath(root, dst, allowAdds, allowKobo)
         || !safeLocalPath(root, dst, true) || target.exists() || target.isSymLink()
         || (source.isDir() && pathWithin(parent, source.absoluteFilePath()))) {
         error = QString::fromUtf8("Источник или место назначения недоступны"); return false;
@@ -163,7 +163,7 @@ inline bool copyStagedTree(const QString &root, const QString &src, const QStrin
 
 // Create exactly one child without overwriting any existing name or link.
 inline bool createLocalDirectory(const QString &root, const QString &parent, const QString &name,
-                                 QString &error, bool allowAdds = false) {
+                                 QString &error, bool allowAdds = false, bool allowKobo = false) {
     if (name.isEmpty() || name == QLatin1String(".") || name == QLatin1String("..")
         || name.contains(QLatin1Char('/')) || name.contains(QLatin1Char('\\'))
         || name.contains(QChar(0)) || name.contains(QLatin1Char('\n')) || name.contains(QLatin1Char('\r'))) {
@@ -184,7 +184,7 @@ inline bool createLocalDirectory(const QString &root, const QString &parent, con
             && stem.at(3) >= QLatin1Char('1') && stem.at(3) <= QLatin1Char('9'))) {
         error = QString::fromUtf8("Недопустимое имя"); return false;
     }
-    if (!safeLocalPath(root, parent) || !QFileInfo(parent).isDir() || !writableLocalDirectory(root, parent, allowAdds)) {
+    if (!safeLocalPath(root, parent) || !QFileInfo(parent).isDir() || !writableLocalDirectory(root, parent, allowAdds, allowKobo)) {
         error = QString::fromUtf8("Папка недоступна для изменений"); return false;
     }
     QFileInfoList existing;
@@ -196,7 +196,7 @@ inline bool createLocalDirectory(const QString &root, const QString &parent, con
         }
     }
     const QString dest = QDir(parent).filePath(name);
-    if (protectedLocalPath(root, dest, allowAdds) || !safeLocalPath(root, dest, true)
+    if (protectedLocalPath(root, dest, allowAdds, allowKobo) || !safeLocalPath(root, dest, true)
         || QFileInfo(dest).exists() || QFileInfo(dest).isSymLink()) {
         error = QString::fromUtf8("Имя уже занято или недоступно"); return false;
     }
@@ -206,19 +206,19 @@ inline bool createLocalDirectory(const QString &root, const QString &parent, con
 }
 
 // Rename one local, non-protected entry; never replace an existing destination.
-inline bool renameLocalEntry(const QString &root, const QString &source, const QString &name, QString &error, bool allowAdds = false) {
+inline bool renameLocalEntry(const QString &root, const QString &source, const QString &name, QString &error, bool allowAdds = false, bool allowKobo = false) {
     if (name.isEmpty() || name == QLatin1String(".") || name == QLatin1String("..")
         || name.contains(QLatin1Char('/')) || name.contains(QLatin1Char('\\'))
         || name.contains(QChar(0)) || name.contains(QLatin1Char('\n')) || name.contains(QLatin1Char('\r'))) {
         error = QString::fromUtf8("Недопустимое имя"); return false;
     }
-    if (!safeLocalPath(root, source) || protectedLocalPath(root, source, allowAdds)) {
+    if (!safeLocalPath(root, source) || protectedLocalPath(root, source, allowAdds, allowKobo)) {
         error = QString::fromUtf8("Ссылка или защищённый путь недоступны"); return false;
     }
     const QFileInfo fi(source);
     const QString dest = fi.absolutePath() + QLatin1Char('/') + name;
     if (dest == source) return true;
-    if (protectedLocalPath(root, dest, allowAdds) || !safeLocalPath(root, dest, true)
+    if (protectedLocalPath(root, dest, allowAdds, allowKobo) || !safeLocalPath(root, dest, true)
         || QFileInfo(dest).exists() || QFileInfo(dest).isSymLink()) {
         error = QString::fromUtf8("Имя уже занято или недоступно"); return false;
     }

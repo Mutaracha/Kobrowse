@@ -63,7 +63,7 @@ bool NativeKeyboard::create() {
     receiver_ = static_cast<QObject *>(storage);
     api_.attach(controller, receiver_.data(), true);
     if (oldReceiver) delete oldReceiver;
-    api_.goText(controller, QString::fromUtf8("Поиск"));
+    api_.goText(controller, actionText_);
     const bool commitOk = connect(controller, SIGNAL(commitRequested()), this, SLOT(commit()));
     const bool returnOk = connect(controller, SIGNAL(returnPressed()), this, SLOT(commit()));
     const bool scriptOk = connect(controller, SIGNAL(languageChanged(KeyboardScript)), this, SLOT(changeScript(KeyboardScript)));
