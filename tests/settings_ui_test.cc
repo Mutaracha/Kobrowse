@@ -552,7 +552,9 @@ public:
         require(input->m_backspaceBtn->property("role").toString() == "DB" && input->m_backspaceBtn->isVisible()
                 && input->m_backspaceBtn->mapTo(input, QPoint()).y() >= input->m_nativeField->mapTo(input, QPoint()).y(),
                 "backspace with fallback keyboard icon is beside the field");
-        require(input->m_entryPanel->autoFillBackground() && input->m_nativeField->styleSheet().contains("background:#fff"),
+        require(input->m_entryPanel->testAttribute(Qt::WA_StyledBackground)
+                && input->m_entryPanel->styleSheet().contains("background:#fff")
+                && input->m_nativeField->styleSheet().contains("background:#fff"),
                 "name panel and input have opaque backgrounds");
         require(input->m_inputPending && !input->m_systemInput, "input method probe starts safely");
         input->m_nativeField->setText(QString::fromUtf8("Тест")); input->m_nativeField->setCursorPosition(2);
