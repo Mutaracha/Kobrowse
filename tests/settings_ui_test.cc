@@ -874,7 +874,7 @@ int main(int argc, char **argv) {
     require(jsonFile.open(QIODevice::WriteOnly | QIODevice::Truncate), "open typed JSON fixture");
     require(jsonFile.write(QJsonDocument(migrated).toJson()) > 0, "write typed JSON fixture"); jsonFile.close();
     loadConfig(); require(!SHOW_HIDDEN && ALLOW_ADDS, "JSON boolean settings are supported");
-    require(saveConfig(QStringList() << "show_hidden" << "allow_adds_edit", QStringList() << "1" << "0"), "save json config");
+    require(saveConfig(QStringList() << "show_hidden" << "allow_adds_edit" << "logging_enabled", QStringList() << "1" << "0" << "1"), "save json config");
     loadConfig();
     require(configRead(migrated, false) && configValue(migrated, "unknown").toString() == "keep", "save preserves unknown json keys");
     const QByteArray outside = (tmp.path() + "/outside.json").toUtf8();
