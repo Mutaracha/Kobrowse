@@ -134,7 +134,7 @@ inline bool moveLocalEntry(const QString &root, const QString &source, const QSt
         error = QString::fromUtf8("Источник или место назначения защищены или недоступны"); return false;
     }
     const int result = renameNoReplaceInRoot(base, src, dst);
-    if (result) { error = atomicRenameError(result); return false; }
+    if (result) { error = atomicRenameError(result, dst); return false; }
     return true;
 }
 
@@ -154,7 +154,7 @@ inline bool moveEntryToTrash(const QString &root, const QString &trash, const QS
     if (trashFd < 0) { error = QString::fromUtf8("Корзина недоступна"); return false; }
     const QByteArray wrapperName = QFile::encodeName(QFileInfo(target).fileName());
     if (::mkdirat(trashFd, wrapperName.constData(), 0700) != 0) {
-        const int result = errno; ::close(trashFd); error = atomicRenameError(result); return false;
+        const int result = errno; ::close(trashFd); error = atomicRenameError(result, target); return false;
     }
     const int wrapperFd = ::openat(trashFd, wrapperName.constData(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
     struct stat made;
@@ -273,7 +273,7 @@ inline bool copyStagedTree(const QString &root, const QString &src, const QStrin
     }
     const int result = renameNoReplaceInRoot(root, staged, dst);
     if (result) {
-        error = atomicRenameError(result);
+        error = atomicRenameError(result, dst);
         if (!temporary.remove()) error += QString::fromUtf8("; временную папку не удалось удалить: ") + temporary.path();
         return false;
     }
@@ -349,7 +349,7 @@ inline bool renameLocalEntry(const QString &root, const QString &source, const Q
         error = QString::fromUtf8("Имя уже занято или недоступно"); return false;
     }
     const int result = renameNoReplaceInRoot(root, source, dest);
-    if (result) { error = atomicRenameError(result); return false; }
+    if (result) { error = atomicRenameError(result, dest); return false; }
     return true;
 }
 

@@ -100,9 +100,9 @@ inline int renameNoReplaceInRoot(const QString &root, const QString &source, con
     ::close(toFd); ::close(fromFd);
     return result;
 }
-inline QString atomicRenameError(int result) {
+inline QString atomicRenameError(int result, const QString &destination = QString()) {
     if (result == EEXIST || result == ENOTEMPTY) return QString::fromUtf8("Имя уже занято");
-    if (result == EUCLEAN) return QString::fromUtf8("Операция не завершена; проверьте пустой элемент в папке назначения");
+    if (result == EUCLEAN) return QString::fromUtf8("Операция не завершена; проверьте элемент: ") + destination;
     if (result == ESTALE) return QString::fromUtf8("Место назначения изменилось во время операции");
     return QString::fromUtf8("Не удалось безопасно переместить или сохранить файл (ошибка %1)").arg(result);
 }

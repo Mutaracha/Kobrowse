@@ -85,6 +85,8 @@ int main(int argc, char **argv) {
     QFile raceFile(root + "/atomic-source"); require(raceFile.open(QIODevice::WriteOnly) && raceFile.write("source") == 6, "FAT atomic source"); raceFile.close();
     QFile raceDest(root + "/atomic-dest"); require(raceDest.open(QIODevice::WriteOnly) && raceDest.write("keep") == 4, "FAT atomic target"); raceDest.close();
     require(renameNoReplaceInRoot(root, raceFile.fileName(), raceDest.fileName()) == EEXIST, "FAT no-overwrite primitive supported");
+    require(renameNoReplaceInRoot(root, raceFile.fileName(), raceDest.fileName(), oldKernel) == EEXIST,
+            "FAT old-kernel reservation refuses existing file");
     require(raceDest.open(QIODevice::ReadOnly) && raceDest.readAll() == "keep" && QFileInfo(raceFile.fileName()).exists(), "FAT collision preserves both"); raceDest.close();
     QFile fallback(root + "/old-kernel-source"); require(fallback.open(QIODevice::WriteOnly) && fallback.write("keep") == 4, "FAT fallback fixture"); fallback.close();
     require(renameNoReplaceInRoot(root, fallback.fileName(), root + "/old-kernel-dest", oldKernel) == 0,

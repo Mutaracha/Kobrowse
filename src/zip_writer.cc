@@ -164,7 +164,7 @@ bool createZipArchive(const QString &root, const QString &destination,
     if (!writer.finish()) return cleanup();
     temporary.close();
     const int result = renameNoReplaceInRoot(root, temporary.fileName(), destination);
-    if (result) { error = atomicRenameError(result); return cleanup(); }
+    if (result) { error = atomicRenameError(result, destination); return cleanup(); }
     temporary.setAutoRemove(false);
     return true;
 }
