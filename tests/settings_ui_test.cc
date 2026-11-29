@@ -868,7 +868,14 @@ int main(int argc, char **argv) {
     require(!QFileInfo(QString::fromUtf8(log)).exists(), "default logging creates no log");
     require(saveConfig(QStringList() << "logging_enabled", QStringList() << "1"), "explicitly enable test logging");
     require(qAbs(SCREEN_DPI - 300) < 0.01 && FONT_BTN == 32 && ICON_PX == 32, "legacy scale ignored");
-    require(saveConfig(QStringList() << "show_hidden", QStringList() << "1"), "save json config");
+    QJsonObject typed = migrated.value("kobrowse").toObject();
+    typed.insert("show_hidden", false); typed.insert("allow_adds_edit", true);
+    migrated.insert("kobrowse", typed);
+    require(jsonFile.open(QIODevice::WriteOnly | QIODevice::Truncate), "open typed JSON fixture");
+    require(jsonFile.write(QJsonDocument(migrated).toJson()) > 0, "write typed JSON fixture"); jsonFile.close();
+    loadConfig(); require(!SHOW_HIDDEN && ALLOW_ADDS, "JSON boolean settings are supported");
+    require(saveConfig(QStringList() << "show_hidden" << "allow_adds_edit", QStringList() << "1" << "0"), "save json config");
+    loadConfig();
     require(configRead(migrated, false) && configValue(migrated, "unknown").toString() == "keep", "save preserves unknown json keys");
     const QByteArray outside = (tmp.path() + "/outside.json").toUtf8();
     QFile external(QString::fromUtf8(outside)); require(external.open(QIODevice::WriteOnly), "create external fixture");

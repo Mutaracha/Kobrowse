@@ -245,7 +245,9 @@ static void loadConfig() {
     auto num = [&st, canUpdate](const char *key, double def, double lo, double hi) {
         if (!canUpdate) return def;
         bool ok = false;
-        const double v = configValue(st, u8(key)).toString().replace(QLatin1Char(','), QLatin1Char('.')).toDouble(&ok);
+        const QVariant value = configValue(st, u8(key));
+        const double v = value.type() == QVariant::Bool ? (ok = true, value.toBool() ? 1.0 : 0.0)
+            : value.toString().replace(QLatin1Char(','), QLatin1Char('.')).toDouble(&ok);
         return (ok && v >= lo && v <= hi) ? v : def;
     };
     OPEN_BOOKS = canUpdate ? configValue(st, u8("open_books"), u8("auto")).toString().trimmed().toLower() : QString();
@@ -585,6 +587,15 @@ static QFont sansFont() {
     QFont f;
     f.setStyleHint(QFont::SansSerif);
     return f;
+}
+
+static QFont avenirFont() {
+    const QStringList families = QFontDatabase().families();
+    const char *preferred[] = { "Avenir", "Avenir Next" };
+    for (const char *name : preferred)
+        for (const QString &family : families)
+            if (family.compare(u8(name), Qt::CaseInsensitive) == 0) return QFont(family);
+    QFont fallback(u8("Sans Serif")); fallback.setStyleHint(QFont::SansSerif); return fallback;
 }
 
 // Иконки кнопок — рисуются линиями (QPainter), без файлов и шрифтов
@@ -1308,43 +1319,6 @@ protected:
     }
 };
 
-// Гарнитура с кириллицей и наименьшей шириной фразы: «Sans Serif» на Clara берёт
-// запасной шрифт с широкими глифами (wStr=sum=233 px при 25 px), отчего и выглядит
-// как разрядка. Пробуем шрифты Kobalt и системные кириллические, выбираем самый узкий.
-static QString tightTitleFamily(int px, const QString &text) {
-    QStringList cands;
-    const QString plex = u8("/mnt/onboard/.adds/kobalt/assets/fonts/IBMPlexSans-Regular.ttf");
-    if (QFile::exists(plex)) {
-        const int id = QFontDatabase::addApplicationFont(plex);
-        cands << QFontDatabase::applicationFontFamilies(id);
-    }
-    cands << u8("Kobo Nickel") << u8("Avenir Next") << u8("Georgia") << u8("Amasis")
-          << u8("Rakuten Sans") << u8("DejaVu Sans") << u8("Noto Sans");
-    QFontDatabase db;
-    const QStringList fams = db.families();
-    QSet<QString> seen;
-    QString best;
-    int bestW = 0;
-    QString report;
-    for (int i = 0; i < cands.size(); ++i) {
-        const QString fam = cands.at(i);
-        if (fam.isEmpty() || seen.contains(fam)) continue;
-        seen.insert(fam);
-        if (!fams.contains(fam, Qt::CaseInsensitive)) continue;
-        if (!db.writingSystems(fam).contains(QFontDatabase::Cyrillic)) continue;
-        QFont f(fam);
-        f.setPixelSize(px);
-        f.setLetterSpacing(QFont::AbsoluteSpacing, 0);
-        f.setWordSpacing(0);
-        f.setStretch(QFont::Unstretched);
-        const int w = QFontMetrics(f).width(text);
-        report += fam + u8("=") + QString::number(w) + u8(" ");
-        if (best.isEmpty() || w < bestW) { best = fam; bestW = w; }
-    }
-    klog(u8("search title families: ") + (report.isEmpty() ? u8("нет кириллических кандидатов") : report));
-    return best.isEmpty() ? u8("Sans Serif") : best;
-}
-
 // Шрифт списка: гарнитура из search_list_font (kobrowse.ini), иначе шрифт виджета; кегль SEARCH_LIST_PX.
 // Трекинг, межсловный интервал и растяжение сброшены явно: буквы и слова не раздвигаются.
 static QFont makeListFont(const QFont &base) {
@@ -1414,9 +1388,7 @@ public:
         setAttribute(Qt::WA_AcceptTouchEvents);
         setAutoFillBackground(true);
         setStyleSheet(u8("QWidget{background-color:#FFFFFF;color:#000000;}"));
-        const QStringList fams = QFontDatabase().families();
-        const QString face = fams.contains(u8("Avenir"), Qt::CaseInsensitive)
-                           ? u8("Avenir") : u8("Sans Serif");
+        const QString face = avenirFont().family();
         QFont f(u8("Georgia")); f.setStyleHint(QFont::Serif);
         f.setPixelSize(FONT_MSG);
         // Заголовок «Поиск книг»: убрать разрядку, межсловный зазор и растяжение,
@@ -1425,7 +1397,7 @@ public:
         f.setWordSpacing(0);
         f.setStretch(QFont::Unstretched);
         f.setBold(false);
-        const QFont fList = makeListFont(font());   // как в kobrowse: LIST_FONT / LIST_PX, без трекинга
+        const QFont fList = makeListFont(QFont(face));   // как в kobrowse: LIST_FONT / LIST_PX, без трекинга
         QFont fKey(face);   fKey.setPixelSize(qMax(8, KEY_FONT_PX));   fKey.setBold(false);
         QFont fField(face); fField.setPixelSize(KEY_PX);
         QFont fFunc(face);  fFunc.setPixelSize(qMax(8, FUNC_PX));      fFunc.setBold(false);
@@ -2150,7 +2122,7 @@ public:
         QFont fBtn = sansFont(); fBtn.setPixelSize(FONT_BTN); // подписи кнопок — рубленым
         QFont fList = LIST_FONT.isEmpty() ? font() : QFont(LIST_FONT); // гарнитура и кегль из kobrowse.ini
         fList.setPixelSize(LIST_PX);
-        QFont fMsg = font();  fMsg.setPixelSize(FONT_MSG);
+        QFont fMsg = avenirFont();  fMsg.setPixelSize(FONT_MSG);
         m_bold = fList;       m_bold.setBold(true);
 
         auto *lay = new QVBoxLayout(this);
@@ -2275,15 +2247,7 @@ public:
 
         // Экран «Настройки» (kobrowse.ini): строки «название — значение — [−] [+]», внизу
         // Сохранить / По умолчанию / Отмена. Скрыт; на время показа прячутся список и кнопки.
-        QFont settingsText = sansFont();
-        const QStringList settingsFamilies = QFontDatabase().families();
-        const char *avenirNames[] = { "Avenir", "Avenir Next" };
-        bool avenirFound = false;
-        for (const char *name : avenirNames) {
-            for (const QString &family : settingsFamilies)
-                if (family.compare(u8(name), Qt::CaseInsensitive) == 0) { settingsText = QFont(family); avenirFound = true; break; }
-            if (avenirFound) break;
-        }
+        QFont settingsText = avenirFont();
         settingsText.setStyleHint(QFont::SansSerif);
         settingsText.setPixelSize(FONT_MSG + ptToPx(2));
         QFont settingsButton = settingsText; settingsButton.setPixelSize(FONT_BTN + ptToPx(2));
@@ -3753,6 +3717,9 @@ private:
             for (int i = 0; i < SET_COUNT; ++i) {
                 QString v = u8(SET_ITEMS[i].key) == u8("allow_kobo_session") ? (m_allowKobo ? u8("1") : u8("0")) : configSafe ? configValue(st, u8(SET_ITEMS[i].key), cfgDefault(u8(SET_ITEMS[i].key))).toString().trimmed()
                                        : cfgDefault(u8(SET_ITEMS[i].key));
+                if (SET_ITEMS[i].type == S_BOOL && u8(SET_ITEMS[i].key) != u8("allow_kobo_session")
+                    && configSafe && configValue(st, u8(SET_ITEMS[i].key)).type() == QVariant::Bool)
+                    v = configValue(st, u8(SET_ITEMS[i].key)).toBool() ? u8("1") : u8("0");
                 // Числовое значение из старого ini могло выйти за новые пределы
                 if (SET_ITEMS[i].type == S_NUM) {
                     bool ok = false;
