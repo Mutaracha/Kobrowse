@@ -90,7 +90,7 @@ class SettingsUiTest {
             require(index.data().toString() == name, "model keeps complete filename");
         }
         w.resize(768, 1024); QApplication::processEvents();
-        const char *known[] = {"book.FB2", "book.epub", "image.png", "archive.zip", "book.mobi"};
+        const char *known[] = {"book.FB2", "book.epub", "image.png", "archive.zip", "backup.tgz", "book.mobi"};
         for (const char *n : known) {
             model.setData(index, QString::fromUtf8(n), Qt::DisplayRole);
             require(!w.m_fileDelegate->displayedName(index).contains(QLatin1Char('.')), "known file type hides extension");
@@ -283,6 +283,31 @@ class SettingsUiTest {
         search->openResult(result); require(calls == 2 && search->isVisible(), "always reaches search opening backend");
         delete search; testBookOpener = std::function<bool(const QString &, bool, QString &)>();
         QFile::remove(filePath); loadConfig(); w.showSettings(true); QApplication::processEvents();
+    }
+    static void testSuccessfulBookHandoff() {
+        QWidget host; host.resize(768, 1024); host.show();
+        const QString path = QString::fromUtf8(KOBROWSE_ROOT) + "/handoff.epub";
+        QFile book(path); require(book.open(QIODevice::WriteOnly), "book handoff fixture"); book.close();
+        const QString savedMode = OPEN_BOOKS; OPEN_BOOKS = "1";
+        testBookOpener = [](const QString &, bool, QString &) { return true; };
+        KobrowseWindow *browser = new KobrowseWindow(&host); g_win = browser; browser->show();
+        SearchWindow *search = new SearchWindow(&host); g_search = search; search->show();
+        QPointer<KobrowseWindow> browserGuard(browser); QPointer<SearchWindow> searchGuard(search);
+        search->m_paths << path;
+        QTreeWidgetItem *item = new QTreeWidgetItem(search->m_list, QStringList() << "handoff");
+        search->openResult(item);
+        require(!browser->isVisible() && !search->isVisible(), "successful search handoff closes both overlays");
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        require(browserGuard.isNull() && searchGuard.isNull(), "closed overlays are deleted");
+        g_win.clear(); g_search = nullptr;
+        KobrowseWindow *direct = new KobrowseWindow(&host); g_win = direct; direct->show();
+        QPointer<KobrowseWindow> directGuard(direct);
+        QTreeWidgetItem directItem; directItem.setData(0, ROLE_PATH, path); directItem.setData(0, ROLE_DIR, false);
+        direct->onItem(&directItem); require(!direct->isVisible(), "direct handoff closes browser");
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        require(directGuard.isNull(), "direct browser destroyed after handoff");
+        g_win.clear(); testBookOpener = std::function<bool(const QString &, bool, QString &)>();
+        OPEN_BOOKS = savedMode; QFile::remove(path);
     }
     static void testExtractAndLogging(KobrowseWindow &w) {
         const QString system = w.m_root + "/.kobo";
@@ -479,13 +504,15 @@ public:
         input->resize(768, 1024); input->show(); QApplication::processEvents();
         require(input->objectName() == "nameInputOverlay" && input->m_list->isHidden(), "name entry is a separate shaded mode without search results");
         require(input->m_title->y() > input->height() / 4, "name entry controls sit above keyboard, not at top");
+        require(input->m_inputPending && !input->m_systemInput, "input method probe starts safely");
+        input->m_nativeField->setText(QString::fromUtf8("Тест")); input->m_nativeField->setCursorPosition(2);
+        input->finishInputProbe(); QApplication::processEvents();
         bool hasAction = false;
         for (QPushButton *button : input->m_btns)
             if (button->property("role").toString() == "Ret" && button->text() == QString::fromUtf8("Готово")) hasAction = true;
         require(hasAction, "fallback name input uses action label");
-        require(input->m_inputPending && !input->m_systemInput, "input method probe starts safely");
-        input->m_nativeField->setText(QString::fromUtf8("Тест")); input->m_nativeField->setCursorPosition(2);
-        input->finishInputProbe(); QApplication::processEvents();
+        require(input->m_title->font().family() == "Georgia", "name title uses Georgia");
+        require(input->m_nativeField->font().family() == (LIST_FONT.isEmpty() ? input->font().family() : LIST_FONT), "name field uses selected list font");
         require(!input->m_inputPending && !input->m_systemInput && input->m_kbBox->isVisible()
                 && input->m_field->text() == QString::fromUtf8("Тест") && input->cursorPos() == 2,
                 "input method fallback preserves text, cursor and built-in keyboard");
@@ -543,6 +570,7 @@ public:
             require(w.m_holdBlank && w.m_holdTimer.isActive(), "long press on blank works without clipboard");
             w.m_holdTimer.stop(); QMetaObject::invokeMethod(&w.m_holdTimer, "timeout", Qt::DirectConnection);
             require(w.m_actions->isVisible(), "blank long press opens action menu");
+            require(w.m_actions->y() >= w.m_pathLabel->mapTo(&w, QPoint(0, w.m_pathLabel->height())).y(), "action menu starts below address");
             touch(w, QEvent::TouchEnd, blank); w.clearSelection();
         }
         const QString folder = w.m_root + "/.adds";
@@ -609,9 +637,9 @@ public:
                               && LONG_TAP_MS == 700, "legacy settings bounded and detail font scales");
         w.showSettings(true); QApplication::processEvents();
         w.stepSetting(row("show_hidden"), 1);
-        QSettings preserved(QString::fromUtf8(KOBROWSE_INI), QSettings::IniFormat);
-        require(preserved.value("kobrowse/list_pt").toString() == "20"
-                && preserved.value("kobrowse/long_tap_ms").toString() == "1200", "unrelated edit preserves legacy values");
+        QJsonObject preserved; require(configRead(preserved, false), "read json settings");
+        require(configValue(preserved, "list_pt").toString() == "20"
+                && configValue(preserved, "long_tap_ms").toString() == "1200", "unrelated edit preserves legacy values");
         w.stepSetting(row("show_hidden"), 1); w.showSettings(false);
         require(saveConfig(QStringList() << "list_pt" << "long_tap_ms", QStringList() << "8.5" << "450"), "restore default fixture");
         loadConfig();
@@ -631,7 +659,7 @@ public:
         no->click(); require(!w.m_allowKobo, "cancel does not grant kobo permission");
         w.stepSetting(kobo, 1); yes->click();
         require(w.m_allowKobo && !ALLOW_ADDS && w.m_setVals[kobo] == "1", "confirmation grants separate session permission");
-        require(!QSettings(QString::fromUtf8(KOBROWSE_INI), QSettings::IniFormat).contains("kobrowse/allow_kobo_session"), "session permission is not persisted");
+        QJsonObject sessionConfig; require(configRead(sessionConfig, false) && !sessionConfig.value("kobrowse").toObject().contains("allow_kobo_session"), "session permission is not persisted");
         w.showSettings(false); w.showSettings(true);
         require(w.m_setVals[kobo] == "1", "permission survives reopening settings in session");
         w.stepSetting(kobo, 1); require(!w.m_allowKobo, "permission can be revoked");
@@ -773,16 +801,17 @@ public:
         require(w.isVisible() && !w.m_settings->isVisible() && w.m_path == path && w.m_clip.size() == 1, "close retains folder and clipboard");
         w.showSettings(true); require(w.m_setVals[adds] == "1" && w.m_setVals[hidden] == "0" && w.m_setVals[books] == "0"
                 && w.m_bookModes[2]->isSelected(), "saved values and selected book mode persist");
-        const char *savedIni = KOBROWSE_INI; const QByteArray badIni = (w.m_root + "/.adds/no-such/config").toUtf8();
-        KOBROWSE_INI = badIni.constData(); w.stepSetting(hidden, 1);
+        const char *savedIni = KOBROWSE_JSON; const QByteArray badIni = (w.m_root + "/.adds/no-such/config").toUtf8();
+        KOBROWSE_JSON = badIni.constData(); w.stepSetting(hidden, 1);
         require(!SHOW_HIDDEN && w.m_setVals[hidden] == "0" && !w.m_settingsNotice->text().isEmpty(), "write error rolls back");
-        KOBROWSE_INI = savedIni;
+        KOBROWSE_JSON = savedIni;
         w.m_pendingDelete = 7; w.m_resetTabPending = 0; w.confirmDeletion();
         require(!ALLOW_ADDS && SHOW_HIDDEN && !QFileInfo(homeFile).exists(), "general reset applied");
         w.stepSetting(kobo, 1); yes->click(); require(w.m_allowKobo, "permission enabled before exit");
         w.close(); require(!w.m_allowKobo, "exit immediately revokes permission");
         KobrowseWindow fresh(nullptr);
         require(!fresh.m_allowKobo, "new browser starts without kobo permission");
+        testSuccessfulBookHandoff();
     }
 };
 
@@ -806,10 +835,11 @@ int main(int argc, char **argv) {
     require(readBatteryStatus(power + "/missing").percent == -1, "missing battery is unknown");
     const QByteArray root = (tmp.path() + "/onboard").toUtf8();
     const QByteArray ini = root + "/.adds/kobrowse/kobrowse.ini";
+    const QByteArray json = root + "/.adds/kobrowse/kobrowse.json";
     const QByteArray home = root + "/.adds/kobrowse/home_path";
     const QByteArray log = root + "/.adds/kobrowse/logs/kobrowse.log";
     const QByteArray trash = root + "/.kobrowse_trash";
-    KOBROWSE_ROOT = root.constData(); KOBROWSE_INI = ini.constData();
+    KOBROWSE_ROOT = root.constData(); KOBROWSE_INI = ini.constData(); KOBROWSE_JSON = json.constData();
     KOBROWSE_HOME = home.constData(); KOBROWSE_LOG = log.constData(); KOBROWSE_TRASH = trash.constData();
     require(QDir().mkpath(QFileInfo(QString::fromUtf8(ini)).absolutePath()), "create application directory");
     const QString archiveSource = QString::fromUtf8(root) + "/.adds/archive-source";
@@ -824,44 +854,51 @@ int main(int argc, char **argv) {
     QFile homeFile(QString::fromUtf8(home)); require(homeFile.open(QIODevice::WriteOnly), "create home");
     homeFile.write(root); homeFile.close();
     loadConfig();
-    require(QSettings(QString::fromUtf8(ini), QSettings::IniFormat).value("kobrowse/logging_enabled").toString() == "0",
-            "new configuration disables diagnostic logging by default");
+    QJsonObject migrated; require(configRead(migrated, false), "legacy INI migrated to JSON");
+    require(configValue(migrated, "logging_enabled").toString() == "0", "new logging default off");
+    require(configValue(migrated, "long_tap_ms").toString() == "450" && configValue(migrated, "unknown").toString() == "keep", "legacy values preserved");
+    require(migrated.value("other").toObject().value("scale_pct").toString() == "777", "other legacy sections preserved");
+    QFile original(QString::fromUtf8(ini)); require(original.open(QIODevice::ReadOnly), "read legacy INI");
+    const QByteArray initial = original.readAll(); original.close();
+    require(initial.contains("; retain comment") && initial.contains("scale_pct=125"), "legacy INI left unchanged");
+    QFile jsonFile(QString::fromUtf8(json)); require(jsonFile.open(QIODevice::ReadOnly), "read generated JSON");
+    const QByteArray encoded = jsonFile.readAll(); jsonFile.close();
+    require(!encoded.contains("; retain comment") && QJsonDocument::fromJson(encoded).isObject(), "JSON contains no INI comments");
     klog(QString::fromUtf8("default-disabled-marker"));
     require(!QFileInfo(QString::fromUtf8(log)).exists(), "default logging creates no log");
     require(saveConfig(QStringList() << "logging_enabled", QStringList() << "1"), "explicitly enable test logging");
-    require(qAbs(SCREEN_DPI - 300) < 0.01, "legacy scale does not change density");
-    require(FONT_BTN == 32 && ICON_PX == 32 && BTN_RADIUS == 0, "fixed Kobalt-style metrics ignore legacy values");
-    QFile afterLoad(QString::fromUtf8(ini)); require(afterLoad.open(QIODevice::ReadOnly), "read ini");
-    const QByteArray initial = afterLoad.readAll(); afterLoad.close();
-    require(initial.contains("[other]\nscale_pct=777") && initial.contains("[after]\nshow_hidden=other"), "other sections survive defaults");
-    require(initial.contains("; retain comment") && initial.contains(QString::fromUtf8("Длительность долгого нажатия").toUtf8()) && initial.contains("long_tap_ms=450") && initial.contains("unknown=keep") && !initial.contains("scale_pct=125") && !initial.contains("icon_pt=22") && !initial.contains("btn_radius_pt=19"), "obsolete settings removed and unknown preserved");
-    require(saveConfig(QStringList() << "show_hidden", QStringList() << "1"), "save config");
-    QFile afterSave(QString::fromUtf8(ini)); require(afterSave.open(QIODevice::ReadOnly), "read saved ini");
-    const QByteArray saved = afterSave.readAll(); afterSave.close();
-    require(saved.contains("[other]\nscale_pct=777") && saved.contains("[after]\nshow_hidden=other"), "save leaves unrelated section unchanged");
-    require(saved.contains("; retain comment") && saved.contains("unknown=keep") && !saved.contains("icon_pt=22"), "save keeps unknown settings and comments");
-    const QByteArray outside = (tmp.path() + "/outside.ini").toUtf8();
+    require(qAbs(SCREEN_DPI - 300) < 0.01 && FONT_BTN == 32 && ICON_PX == 32, "legacy scale ignored");
+    require(saveConfig(QStringList() << "show_hidden", QStringList() << "1"), "save json config");
+    require(configRead(migrated, false) && configValue(migrated, "unknown").toString() == "keep", "save preserves unknown json keys");
+    const QByteArray outside = (tmp.path() + "/outside.json").toUtf8();
     QFile external(QString::fromUtf8(outside)); require(external.open(QIODevice::WriteOnly), "create external fixture");
-    const QByteArray outsideData("[kobrowse]\nallow_adds_edit=1\nshow_hidden=0\n");
+    const QByteArray outsideData("{\"kobrowse\":{\"allow_adds_edit\":1}}\n");
     external.write(outsideData); external.close();
     const QByteArray link = root + "/.adds/kobrowse/config-link";
     require(::symlink(outside.constData(), link.constData()) == 0, "create config symlink");
-    KOBROWSE_INI = link.constData();
-    require(!saveConfig(QStringList() << "scale_pct", QStringList() << "100"), "symlink config save rejected");
-    loadConfig();
-    require(!ALLOW_ADDS && SHOW_HIDDEN, "unsafe config link cannot override defaults");
-    require(external.open(QIODevice::ReadOnly) && external.readAll() == outsideData, "default update does not follow config symlink");
-    external.close();
-    const QByteArray invalidPath = root + "/.adds/kobrowse/invalid-utf8.ini";
-    const QByteArray invalidData = QByteArray("[other]\nunknown=") + QByteArray("\xff", 1) + "\n[kobrowse]\nshow_hidden=0\n";
+    KOBROWSE_JSON = link.constData();
+    require(!saveConfig(QStringList() << "show_hidden", QStringList() << "0"), "symlink json save rejected");
+    loadConfig(); require(!ALLOW_ADDS && SHOW_HIDDEN, "unsafe config uses safe defaults");
+    require(external.open(QIODevice::ReadOnly) && external.readAll() == outsideData, "symlink target untouched"); external.close();
+    const QByteArray invalidPath = root + "/.adds/kobrowse/invalid.json";
+    const QByteArray invalidData("{broken json");
     QFile invalid(QString::fromUtf8(invalidPath));
-    require(invalid.open(QIODevice::WriteOnly) && invalid.write(invalidData) == invalidData.size(), "invalid config fixture");
-    invalid.close(); KOBROWSE_INI = invalidPath.constData();
-    loadConfig();
-    require(SHOW_HIDDEN && !ALLOW_ADDS, "invalid config uses safe defaults");
-    require(!saveConfig(QStringList() << "show_hidden", QStringList() << "1"), "invalid UTF-8 config not overwritten");
-    require(invalid.open(QIODevice::ReadOnly) && invalid.readAll() == invalidData, "invalid config bytes preserved");
-    invalid.close(); KOBROWSE_INI = ini.constData();
+    require(invalid.open(QIODevice::WriteOnly) && invalid.write(invalidData) == invalidData.size(), "invalid json fixture");
+    invalid.close(); KOBROWSE_JSON = invalidPath.constData();
+    loadConfig(); require(SHOW_HIDDEN && !ALLOW_ADDS, "invalid json uses safe defaults");
+    require(!saveConfig(QStringList() << "show_hidden", QStringList() << "1"), "invalid json not overwritten");
+    require(invalid.open(QIODevice::ReadOnly) && invalid.readAll() == invalidData, "invalid json bytes preserved");
+    invalid.close();
+    const QByteArray invalidLegacyPath = root + "/.adds/kobrowse/invalid.ini";
+    const QByteArray newJsonPath = root + "/.adds/kobrowse/migrated-invalid.json";
+    const QByteArray invalidLegacy = QByteArray("[kobrowse]\nlist_font=") + QByteArray("\xff", 1);
+    QFile invalidIni(QString::fromUtf8(invalidLegacyPath));
+    require(invalidIni.open(QIODevice::WriteOnly) && invalidIni.write(invalidLegacy) == invalidLegacy.size(), "invalid INI fixture"); invalidIni.close();
+    KOBROWSE_INI = invalidLegacyPath.constData(); KOBROWSE_JSON = newJsonPath.constData();
+    loadConfig(); require(!QFileInfo(QString::fromUtf8(newJsonPath)).exists(), "invalid INI cannot produce JSON");
+    require(!saveConfig(QStringList() << "show_hidden", QStringList() << "1"), "invalid INI prevents migration save");
+    require(invalidIni.open(QIODevice::ReadOnly) && invalidIni.readAll() == invalidLegacy, "invalid INI untouched"); invalidIni.close();
+    KOBROWSE_INI = ini.constData(); KOBROWSE_JSON = json.constData();
     loadConfig();
     KobrowseWindow *window = new KobrowseWindow(nullptr);
     SettingsUiTest::run(*window, QString::fromUtf8(home));

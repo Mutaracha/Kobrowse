@@ -56,7 +56,7 @@ int main(int argc, char **argv) {
     require(fileKind("Книга.KEPUB.EPUB") == FileEpub && fileKind("read.PDF") == FilePdf
             && fileKind("novel.FB2") == FileFb2 && fileKind("book.mobi") == FileBook, "book format icons");
     require(fileKind("picture.TIFF") == FileImage && fileKind("photo.JPEG") == FileImage, "image icons");
-    require(fileKind("book.fb2.zip") == FileArchive && fileKind("comic.CBR") == FileArchive, "archive icons");
+    require(fileKind("book.fb2.zip") == FileArchive && fileKind("comic.CBR") == FileArchive && fileKind("KoboRoot.TGZ") == FileTgz, "archive icons");
     require(fileKind("file.zip.txt") == FileBook && fileKind("folder-epub") == FileGeneric, "file extension boundaries");
     PageState p = pageState(0, 0, 100);
     require(p.current == 1 && p.total == 1 && !p.previous && !p.next, "single page");

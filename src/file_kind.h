@@ -2,12 +2,13 @@
 #define KOBROWSE_FILE_KIND_H
 #include <QString>
 
-enum FileKind { FileGeneric, FileBook, FileImage, FileArchive, FileFb2, FileEpub, FilePdf };
+enum FileKind { FileGeneric, FileBook, FileImage, FileArchive, FileTgz, FileFb2, FileEpub, FilePdf };
 
 // Classification is visual only; it does not promise that Nickel or Kobrowse
 // can open a particular file. Check compound archive names before book suffixes.
 inline FileKind fileKind(const QString &name) {
     const QString lower = name.toLower();
+    if (lower.endsWith(QLatin1String(".tgz"))) return FileTgz;
     const char *archives[] = { ".zip", ".rar", ".7z", ".tar", ".gz", ".cbz", ".cbr" };
     const char *images[] = { ".jpg", ".jpeg", ".gif", ".png", ".bmp", ".tif", ".tiff" };
     const char *books[] = { ".epub", ".pdf", ".mobi", ".txt", ".html", ".htm", ".rtf", ".fb2" };

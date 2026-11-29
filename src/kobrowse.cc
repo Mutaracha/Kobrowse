@@ -41,6 +41,9 @@
 #include <QScrollArea>
 #include <QSet>
 #include <QSettings>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QJsonParseError>
 #include <QShowEvent>
 #include <QSizePolicy>
 #include <QTextCodec>
@@ -87,6 +90,7 @@ static const char *KOBROWSE_TRIGGER = "/tmp/kobrowse.open"; // файл-сигн
 static const char *KOBROWSE_DIAG    = "/tmp/kobrowse.diag"; // сигнал: диагностика шрифтов интерфейса Nickel
 static double SCREEN_DPI = 300;        // плотность экрана; уточняется по устройству в loadConfig (Clara HD — 300)
 static const char *KOBROWSE_HOME = "/mnt/onboard/.adds/kobrowse/home_path";
+static const char *KOBROWSE_JSON    = "/mnt/onboard/.adds/kobrowse/kobrowse.json";
 static const char *KOBROWSE_INI     = "/mnt/onboard/.adds/kobrowse/kobrowse.ini"; // настройки, читаются при каждом открытии
 static const int   LOG_TAPS     = 30;  // отладка: сколько касаний записать в лог
 static const int   SWIPE_PX     = 40;  // сдвиг пальца больше этого — перетаскивание, а не нажатие
@@ -167,129 +171,84 @@ static void detectDpi() {
     SCREEN_DPI = dpi >= 150 && dpi <= 400 ? dpi : 300;
 }
 
-// Прочитать kobrowse.ini. Недостающие ключи дописываются в конец файла с пояснениями
-// (то, что пользователь уже поменял, не трогаем).
-static void loadConfig() {
-    detectDpi();                                     // разные модели Kobo — разная плотность
-    const QString ini = u8(KOBROWSE_INI);
-    const QString appDir = QFileInfo(ini).absolutePath();
-    if (safeLocalPath(u8(KOBROWSE_ROOT), appDir, true)) QDir().mkpath(appDir);
-    QString text;
-    bool canUpdate = safeLocalPath(u8(KOBROWSE_ROOT), ini, true);
-    {
-        QFile f(ini);
-        if (canUpdate && f.open(QIODevice::ReadOnly | QIODevice::Text)) {
-            const QByteArray bytes = f.readAll();
-            text = QString::fromUtf8(bytes);
-            if (f.error() != QFile::NoError || text.toUtf8() != bytes) canUpdate = false;
-        } else if (QFileInfo(ini).exists() || QFileInfo(ini).isSymLink()) canUpdate = false;
+// The old INI is retained untouched. An existing invalid JSON is never replaced.
+static bool configRead(QJsonObject &out, bool initialize) {
+    const QString root = u8(KOBROWSE_ROOT), json = u8(KOBROWSE_JSON), ini = u8(KOBROWSE_INI);
+    if (!safeLocalPath(root, json, true)) return false;
+    QFile f(json);
+    if (f.open(QIODevice::ReadOnly)) {
+        const QByteArray data = f.readAll();
+        QJsonParseError error;
+        const QJsonDocument doc = QJsonDocument::fromJson(data, &error);
+        if (f.error() != QFile::NoError || error.error != QJsonParseError::NoError || !doc.isObject()) return false;
+        out = doc.object();
+        return !out.contains(u8("kobrowse")) || out.value(u8("kobrowse")).isObject();
     }
-    QStringList lines = text.split(QLatin1Char('\n'));
-    const char *obsolete[] = { "btn_pt", "btn_font", "info_pt", "gap_pt", "btn_pad_pt",
-        "btn_height_pt", "icon_pt", "btn_radius_pt", "btn_line_pt", "scale_pct", "idle_min",
-        "key_font_pt", "func_pt", "search_list_pt", "search_list_font", "opds_key_pt", "opds_func_pt" };
-    QSet<QString> oldKeys;
-    for (const char *key : obsolete) oldKeys.insert(u8(key));
-    // Remove only comments generated verbatim by older Kobrowse versions.
-    struct OldComment { const char *key, *text; };
-    const OldComment oldComments[] = {
-        { "btn_pt", "наибольший кегль подписей кнопок, пт (уменьшается, если слово не влезает)" },
-        { "btn_font", "гарнитура подписей кнопок" },
-        { "info_pt", "кегль сведений о файле и сообщений, пт" },
-        { "gap_pt", "поля от краёв экрана и промежутки между кнопками, пт" },
-        { "btn_pad_pt", "поле внутри кнопки слева и справа от подписи, пт" },
-        { "btn_height_pt", "высота кнопки, пт" },
-        { "icon_pt", "размер иконки на кнопке, пт" },
-        { "btn_radius_pt", "скругление углов кнопки, пт (0 — прямые углы)" },
-        { "btn_line_pt", "толщина рамки кнопки, пт" },
-        { "scale_pct", "общий масштаб интерфейса kobrowse, %: 100 — как на Clara HD (по ширине экрана); 50–200" },
-        { "idle_min", "закрыть менеджер, если не было касаний, мин" },
-        { "key_font_pt", "кегль подписей клавиш поиска, пт; 0 — от высоты клавиши (около 0.52)" },
-        { "func_pt", "кегль служебных клавиш поиска (Shift, Space, DelBwd), пт; 0 — от высоты клавиши (около 0.34)" },
-        { "search_list_pt", "кегль списка результатов поиска, пт (8 = петит, 10 = корпус; можно дробное: 8.5)" },
-        { "search_list_font", "гарнитура списка результатов поиска; пусто — шрифт виджета" },
-        { "opds_key_pt", "кегль клавиш OPDS-клавиатуры, пт (уменьшите, если клавиши не влезают)" },
-        { "opds_func_pt", "кегль нижнего ряда кнопок OPDS, пт" },
-    };
-    QHash<QString, QString> generatedComments;
-    for (const OldComment &entry : oldComments) generatedComments.insert(u8(entry.key), u8("; ") + u8(entry.text));
-    // Update only exact comments written by earlier Kobrowse versions; preserve custom comments.
-    struct CommentUpdate { const char *oldText, *newText; };
-    const CommentUpdate commentUpdates[] = {
-        { "кегль списка файлов, пт: 8 = петит, 9 = боргес, 10 = корпус (можно дробное: 8.5)", "Размер шрифта списка, пт: от 7 до 14; шаг 0.5." },
-        { "гарнитура списка; пусто — Kobo. По умолчанию Avenir или Avenir Next", "Шрифт списка: пустое значение — системный; по умолчанию Avenir или Avenir Next, если доступен." },
-        { "долгое нажатие (выбор строки), мс", "Длительность долгого нажатия, мс: от 350 до 700; шаг 50." },
-        { "разрешить изменение содержимого .adds: 1 — да, 0 — только просмотр", "Разрешить изменение содержимого .adds: 1 — да, 0 — нет. Корень .adds защищён." },
-        { "использовать корзину: 1 — да, 0 — удалять после подтверждения", "Корзина: 1 — перемещать в корзину, 0 — удалять после подтверждения." },
-        { "журнал отладки Kobrowse: 1 — вести, 0 — выключить", "Журнал отладки: 1 — включён, 0 — выключен. Старые записи могут содержать личные данные." },
-        { "показывать скрытые файлы и папки (с точкой): 1 — да, 0 — нет", "Скрытые файлы и папки: 1 — показывать, 0 — скрывать." },
-        { "открытие книг тапом: auto — только на проверенной прошивке 4.38; 1 — всегда (на свой риск); 0 — никогда", "Открытие книг: auto — только прошивки 4.38.x; 1 — всегда на свой риск; 0 — никогда." },
-    };
-    bool commentsUpdated = false;
-    bool commentSection = false;
-    for (QString &line : lines) {
-        const QString trimmed = line.trimmed();
-        if (trimmed.startsWith(QLatin1Char('[')) && trimmed.endsWith(QLatin1Char(']')))
-            commentSection = trimmed == u8("[kobrowse]");
-        if (!commentSection) continue;
-        for (const CommentUpdate &update : commentUpdates) {
-            if (line == u8("; ") + u8(update.oldText)) {
-                line = u8("; ") + u8(update.newText); commentsUpdated = true; break;
+    if (QFileInfo(json).exists() || QFileInfo(json).isSymLink() || !initialize) return false;
+    if (!safeLocalPath(root, ini, true)) return false;
+    QFile old(ini);
+    if (old.open(QIODevice::ReadOnly)) {
+        const QByteArray bytes = old.readAll();
+        if (old.error() != QFile::NoError || QString::fromUtf8(bytes).toUtf8() != bytes) return false;
+        old.close();
+        QSettings legacy(ini, QSettings::IniFormat);
+        legacy.setIniCodec(QTextCodec::codecForName("UTF-8"));
+        const QStringList keys = legacy.allKeys();
+        if (legacy.status() != QSettings::NoError) return false;
+        // Preserve all sections and unknown keys; slash-delimited nested keys remain
+        // grouped by their first section, avoiding destructive INI edits.
+        for (const QString &key : keys) {
+            const int slash = key.indexOf(QLatin1Char('/'));
+            if (slash < 0) out.insert(key, QJsonValue::fromVariant(legacy.value(key)));
+            else {
+                const QString section = key.left(slash), subkey = key.mid(slash + 1);
+                if (out.contains(section) && !out.value(section).isObject()) return false;
+                QJsonObject group = out.value(section).toObject();
+                group.insert(subkey, QJsonValue::fromVariant(legacy.value(key)));
+                out.insert(section, group);
             }
         }
-    }
-    bool section = false, removedOld = false;
-    for (int i = 0; i < lines.size();) {
-        const QString line = lines.at(i).trimmed();
-        if (line.startsWith(QLatin1Char('[')) && line.endsWith(QLatin1Char(']'))) section = line == u8("[kobrowse]");
-        const int eq = line.indexOf(QLatin1Char('='));
-        const QString key = line.left(eq).trimmed();
-        if (section && eq > 0 && !line.startsWith(QLatin1Char(';')) && !line.startsWith(QLatin1Char('#'))
-            && oldKeys.contains(key)) {
-            lines.removeAt(i); removedOld = true;
-            if (i > 0 && lines.at(i - 1).trimmed() == generatedComments.value(key)) { lines.removeAt(i - 1); --i; }
-            continue;
-        }
-        ++i;
-    }
-    QStringList present;
-    bool inSection = false, hasSection = false;
-    int insertAt = -1;
-    for (int i = 0; i < lines.size(); ++i) {
-        const QString l = lines[i].trimmed();
-        if (l.startsWith(QLatin1Char('[')) && l.endsWith(QLatin1Char(']'))) {
-            if (inSection && insertAt < 0) insertAt = i;
-            inSection = l == u8("[kobrowse]");
-            if (inSection) hasSection = true;
-            continue;
-        }
-        const int eq = l.indexOf(QLatin1Char('='));
-        if (inSection && eq > 0 && !l.startsWith(QLatin1Char(';')) && !l.startsWith(QLatin1Char('#')))
-            present << l.left(eq).trimmed();
-    }
-    QStringList added;
-    if (!hasSection) added << u8("[kobrowse]") << u8("; настройки Kobrowse");
-    for (const CfgKey &k : CFG_KEYS)
-        if (!present.contains(u8(k.key)))
-            added << QString() << (u8("; ") + u8(k.comment)) << (u8(k.key) + u8("=") + cfgDefault(u8(k.key)));
-    if (canUpdate && (removedOld || commentsUpdated || !added.isEmpty())) {
-        if (insertAt < 0) insertAt = lines.size();
-        for (const QString &line : added) lines.insert(insertAt++, line);
-        QSaveFile f(ini);
-        const QByteArray output = lines.join(u8("\n")).toUtf8() + "\n";
-        if (f.open(QIODevice::WriteOnly | QIODevice::Text) && f.write(output) == output.size()) f.commit();
-    }
-
-    QSettings st(ini, QSettings::IniFormat);
-    st.setIniCodec(QTextCodec::codecForName("UTF-8"));
-    // число в пределах [lo, hi], иначе значение по умолчанию
+    } else if (QFileInfo(ini).exists() || QFileInfo(ini).isSymLink()) return false;
+    QJsonObject settings = out.value(u8("kobrowse")).toObject();
+    for (const CfgKey &key : CFG_KEYS)
+        if (!settings.contains(u8(key.key))) settings.insert(u8(key.key), cfgDefault(u8(key.key)));
+    out.insert(u8("kobrowse"), settings);
+    QSaveFile output(json);
+    if (!output.open(QIODevice::WriteOnly)) return false;
+    const QByteArray bytes = QJsonDocument(out).toJson(QJsonDocument::Indented);
+    return output.write(bytes) == bytes.size() && output.commit();
+}
+static QVariant configValue(const QJsonObject &config, const QString &key, const QVariant &fallback = QVariant()) {
+    const QJsonObject values = config.value(u8("kobrowse")).toObject();
+    return values.contains(key) ? values.value(key).toVariant() : fallback;
+}
+static bool saveConfig(const QStringList &keys, const QStringList &vals) {
+    if (keys.size() != vals.size()) return false;
+    QJsonObject config;
+    if (!configRead(config, true)) return false;
+    QJsonObject values = config.value(u8("kobrowse")).toObject();
+    for (int i = 0; i < keys.size(); ++i) values.insert(keys.at(i), vals.at(i));
+    config.insert(u8("kobrowse"), values);
+    const QString path = u8(KOBROWSE_JSON);
+    if (!safeLocalPath(u8(KOBROWSE_ROOT), path, true)) return false;
+    QSaveFile output(path);
+    if (!output.open(QIODevice::WriteOnly)) return false;
+    const QByteArray bytes = QJsonDocument(config).toJson(QJsonDocument::Indented);
+    return output.write(bytes) == bytes.size() && output.commit();
+}
+static void loadConfig() {
+    detectDpi();
+    const QString appDir = QFileInfo(u8(KOBROWSE_JSON)).absolutePath();
+    if (safeLocalPath(u8(KOBROWSE_ROOT), appDir, true)) QDir().mkpath(appDir);
+    QJsonObject st;
+    const bool canUpdate = configRead(st, true);
     auto num = [&st, canUpdate](const char *key, double def, double lo, double hi) {
         if (!canUpdate) return def;
         bool ok = false;
-        const double v = st.value(u8("kobrowse/") + u8(key)).toString().replace(QLatin1Char(','), QLatin1Char('.')).toDouble(&ok);
+        const double v = configValue(st, u8(key)).toString().replace(QLatin1Char(','), QLatin1Char('.')).toDouble(&ok);
         return (ok && v >= lo && v <= hi) ? v : def;
     };
-    OPEN_BOOKS  = canUpdate ? st.value(u8("kobrowse/open_books")).toString().trimmed().toLower() : QString();
+    OPEN_BOOKS = canUpdate ? configValue(st, u8("open_books"), u8("auto")).toString().trimmed().toLower() : QString();
     const double listPt = qBound(7.0, num("list_pt", 8.5, 4, 24), 14.0);
     LIST_PX = ptToPx(listPt);
     // The earlier detail font was 3/4 of the list size; reduce it by 0.5 pt.
@@ -303,7 +262,7 @@ static void loadConfig() {
     KEY_FONT_SET = false; FUNC_FONT_SET = false;
     KEY_FONT_PX = 0; FUNC_PX = 0;
     SEARCH_LIST_PX = ptToPx(10); SEARCH_LIST_FONT.clear();
-    LIST_FONT   = canUpdate ? st.value(u8("kobrowse/list_font"), cfgDefault(u8("list_font"))).toString().trimmed() : cfgDefault(u8("list_font"));
+    LIST_FONT   = canUpdate ? configValue(st, u8("list_font"), cfgDefault(u8("list_font"))).toString().trimmed() : cfgDefault(u8("list_font"));
     BTN_FONT.clear();
     SHOW_HIDDEN = num("show_hidden", 1, 0, 1) != 0;
     TRASH_ENABLED = num("trash_enabled", 1, 0, 1) != 0;
@@ -314,9 +273,8 @@ static void loadConfig() {
 static void klog(const QString &msg) {
     const QString app = u8(KOBROWSE_ROOT) + u8("/.adds/kobrowse");
     if (!safeLocalPath(u8(KOBROWSE_ROOT), app) || !QFileInfo(app).isDir()) return;
-    if (!safeLocalPath(u8(KOBROWSE_ROOT), u8(KOBROWSE_INI), true)) return;
-    QSettings st(u8(KOBROWSE_INI), QSettings::IniFormat);
-    if (!st.value(u8("kobrowse/logging_enabled"), 0).toBool()) return;
+    QJsonObject st;
+    if (!configRead(st, false) || !configValue(st, u8("logging_enabled"), 0).toBool()) return;
     const QString dir = QFileInfo(u8(KOBROWSE_LOG)).absolutePath();
     if (!safeLocalPath(u8(KOBROWSE_ROOT), dir, true) || !QDir().mkpath(dir)
         || !safeLocalPath(u8(KOBROWSE_ROOT), dir)
@@ -473,7 +431,7 @@ public:
         } else {
             const QRectF box = r.adjusted(sz * .03, sz * .07, -sz * .03, -sz * .07);
             const int kind = idx.data(ROLE_KIND).toInt();
-            if (kind != FileArchive && kind != FileBook && kind != FileFb2 && kind != FilePdf && kind != FileEpub) p->drawRect(box);
+            if (kind == FileImage) p->drawRect(box);
             if (kind == FileBook || kind == FileFb2 || kind == FilePdf || kind == FileEpub) {
                 // Book outline based on the supplied FB2 reference, with a thin spine.
                 QPainterPath book;
@@ -503,39 +461,39 @@ public:
                           << QPointF(box.left() + sz * .52, box.top() + sz * .43)
                           << QPointF(box.right() - sz * .05, box.bottom() - sz * .10);
                 p->drawPolyline(mountains);
-            } else if (kind == FileArchive) {
-                // The reference is a stack of three curved books, bound by a strap.
+            } else if (kind == FileTgz) {
+                const qreal x=box.left(), y=box.top(), w=box.width(), h=box.height();
+                QPen line = p->pen(); line.setWidthF(qMax(1.0, sz * .075));
+                line.setJoinStyle(Qt::RoundJoin); p->setPen(line);
+                QPainterPath parcel; parcel.moveTo(x+w*.05,y+h*.25); parcel.lineTo(x+w*.22,y+h*.05);
+                parcel.lineTo(x+w*.78,y+h*.05); parcel.lineTo(x+w*.95,y+h*.25);
+                parcel.lineTo(x+w*.95,y+h*.92); parcel.lineTo(x+w*.05,y+h*.92); parcel.closeSubpath();
+                p->drawPath(parcel);
+                p->drawLine(QPointF(x+w*.05,y+h*.25), QPointF(x+w*.95,y+h*.25));
+                QPolygonF arrow; arrow << QPointF(x+w*.42,y+h*.40) << QPointF(x+w*.58,y+h*.40)
+                    << QPointF(x+w*.58,y+h*.57) << QPointF(x+w*.73,y+h*.57)
+                    << QPointF(x+w*.50,y+h*.78) << QPointF(x+w*.27,y+h*.57)
+                    << QPointF(x+w*.42,y+h*.57);
+                p->setPen(Qt::NoPen); p->setBrush(line.color()); p->drawPolygon(arrow); p->setBrush(Qt::NoBrush);
+            } else if (kind == FileArchive || kind == FileGeneric) {
                 const qreal x = box.left(), y = box.top(), w = box.width(), h = box.height();
-                QPen archivePen = p->pen(); archivePen.setWidthF(qMax(1.0, archivePen.widthF() * 1.3));
-                archivePen.setJoinStyle(Qt::RoundJoin); p->setPen(archivePen);
-                QPainterPath cover;
-                cover.moveTo(x, y); cover.lineTo(x+w*.69, y); cover.lineTo(x+w*.97, y+h*.19);
-                cover.cubicTo(x+w*1.01, y+h*.24, x+w*1.01, y+h*.35, x+w*.97, y+h*.42);
-                cover.cubicTo(x+w*1.01, y+h*.49, x+w*1.01, y+h*.62, x+w*.97, y+h*.68);
-                cover.cubicTo(x+w*1.01, y+h*.76, x+w*1.01, y+h*.92, x+w*.97, y+h);
-                cover.lineTo(x+w*.24, y+h); cover.lineTo(x, y+h*.81);
-                cover.cubicTo(x+w*.03, y+h*.74, x+w*.03, y+h*.68, x, y+h*.62);
-                cover.cubicTo(x+w*.03, y+h*.55, x+w*.03, y+h*.48, x, y+h*.42);
-                cover.cubicTo(x+w*.03, y+h*.29, x+w*.03, y+h*.14, x, y); p->drawPath(cover);
-                p->drawLine(QPointF(x, y), QPointF(x+w*.24, y+h*.19));
-                p->drawLine(QPointF(x+w*.24, y+h*.19), QPointF(x+w*.97, y+h*.19));
-                QPainterPath spine; spine.moveTo(x+w*.24, y+h*.19);
-                spine.cubicTo(x+w*.29, y+h*.27, x+w*.29, y+h*.37, x+w*.24, y+h*.46);
-                spine.cubicTo(x+w*.29, y+h*.54, x+w*.29, y+h*.64, x+w*.24, y+h*.73);
-                spine.cubicTo(x+w*.29, y+h*.83, x+w*.29, y+h*.94, x+w*.24, y+h);
-                p->drawPath(spine);
-                for (int i = 1; i <= 2; ++i) {
-                    const qreal yy = y+h*(.19 + .27*i);
-                    p->drawLine(QPointF(x, yy-h*.19), QPointF(x+w*.24, yy));
-                    p->drawLine(QPointF(x+w*.24, yy), QPointF(x+w*.97, yy));
+                QPen pagePen = p->pen(); pagePen.setWidthF(qMax(1.0, sz * .06));
+                pagePen.setJoinStyle(Qt::RoundJoin); pagePen.setCapStyle(Qt::RoundCap); p->setPen(pagePen);
+                QPainterPath page;
+                page.moveTo(x+w*.10, y); page.lineTo(x+w*.65, y); page.lineTo(x+w*.98, y+h*.25);
+                page.lineTo(x+w*.98, y+h*.93); page.quadTo(x+w*.98, y+h, x+w*.91, y+h);
+                page.lineTo(x+w*.10, y+h); page.quadTo(x+w*.02, y+h, x+w*.02, y+h*.93);
+                page.lineTo(x+w*.02, y+h*.07); page.quadTo(x+w*.02, y, x+w*.10, y); page.closeSubpath();
+                p->drawPath(page);
+                p->drawLine(QPointF(x+w*.65,y), QPointF(x+w*.65,y+h*.25));
+                p->drawLine(QPointF(x+w*.65,y+h*.25), QPointF(x+w*.98,y+h*.25));
+                if (kind == FileArchive) {
+                    p->setBrush(pagePen.color()); p->setPen(Qt::NoPen);
+                    for (int i=0; i<5; ++i)
+                        p->drawRect(QRectF(x+w*(i%2 ? .36 : .41), y+h*(.05+i*.075), w*.09, h*.045));
+                    p->setBrush(Qt::NoBrush); p->setPen(pagePen);
+                    p->drawRoundedRect(QRectF(x+w*.36, y+h*.44, w*.16, h*.18), w*.04, w*.04);
                 }
-                p->drawLine(QPointF(x+w*.42, y), QPointF(x+w*.66, y+h*.19));
-                p->drawLine(QPointF(x+w*.55, y), QPointF(x+w*.78, y+h*.19));
-                p->drawLine(QPointF(x+w*.66, y+h*.19), QPointF(x+w*.66, y+h));
-                p->drawLine(QPointF(x+w*.78, y+h*.19), QPointF(x+w*.78, y+h));
-                p->setBrush(mark ? Qt::black : Qt::white);
-                p->drawRoundedRect(QRectF(x+w*.61, y+h*.40, w*.22, h*.18), sz*.025, sz*.025);
-                p->setBrush(Qt::NoBrush);
             }
         }
         p->setPen(ink);
@@ -952,8 +910,8 @@ static bool bookOpenAllowed() {
 static QString bookOpenDenial() {
     if (bookOpenAllowed()) return QString();
     return OPEN_BOOKS == u8("0")
-        ? u8("Открытие книг выключено (open_books=0 в kobrowse.ini)")
-        : u8("Открытие книг проверено только на прошивке 4.38. Включить на свой риск: open_books=1 в .adds/kobrowse/kobrowse.ini");
+        ? u8("Открытие книг выключено в настройках")
+        : u8("Открытие книг проверено только на прошивке 4.38. Его можно включить в настройках на свой риск.");
 }
 #ifdef KOBROWSE_SETTINGS_TEST
 static std::function<bool(const QString &, bool, QString &)> testBookOpener;
@@ -1444,6 +1402,7 @@ static double maxLayoutWidth(const KbLayout &L) {
 class SearchWindow;
 static SearchWindow *g_search = nullptr;
 static void attachSleepWindow(QWidget *window);
+static void closeBrowserAfterBookOpen();
 
 class SearchWindow : public QWidget {
 #ifdef KOBROWSE_SETTINGS_TEST
@@ -1458,7 +1417,7 @@ public:
         const QStringList fams = QFontDatabase().families();
         const QString face = fams.contains(u8("Avenir"), Qt::CaseInsensitive)
                            ? u8("Avenir") : u8("Sans Serif");
-        QFont f(tightTitleFamily(FONT_MSG, u8("Поиск книг")));
+        QFont f(u8("Georgia")); f.setStyleHint(QFont::Serif);
         f.setPixelSize(FONT_MSG);
         // Заголовок «Поиск книг»: убрать разрядку, межсловный зазор и растяжение,
         // которые задаёт гарнитура Avenir (в списке это уже делает makeListFont()).
@@ -1521,7 +1480,7 @@ public:
         m_kbLay = new QVBoxLayout(m_kbBox);
         m_kbLay->setContentsMargins(0, 0, 0, 0);
         m_kbLay->setSpacing(6);
-        buildKeyboard();
+        // Construct the fallback keyboard only when it is actually needed.
         // Добавляется ниже результатов и сообщений — у нижней границы экрана.
 
         // Меню раскладок открывается долгим нажатием на Space.
@@ -1557,7 +1516,7 @@ public:
         setupResultList(m_list, fList);
         lay->addWidget(m_list, 1);
 
-        m_msg = new FooterNotice(this); m_msg->setFont(f);
+        m_msg = new FooterNotice(this); QFont messageFont(face); messageFont.setPixelSize(FONT_MSG); m_msg->setFont(messageFont);
         m_msg->setFixedHeight(QFontMetrics(f).lineSpacing() * 2 + 4);
         lay->addWidget(m_msg);
         lay->addWidget(m_kbBox);
@@ -1584,6 +1543,8 @@ public:
     void startRename(const QString &name, const std::function<QString(const QString &)> &submit, const QString &title, const QString &action = u8("Готово")) {
         m_rename = submit; m_title->setText(title); m_actionText = action;
         m_nativeKeyboard->setActionText(action);
+        QFont nameFont = LIST_FONT.isEmpty() ? font() : QFont(LIST_FONT);
+        nameFont.setPixelSize(LIST_PX); m_field->setFont(nameFont); m_field->setQueryFont(nameFont); m_nativeField->setFont(nameFont);
         m_field->setText(name); setCursorPos(name.size());
         m_list->hide();
         setObjectName(u8("nameInputOverlay"));
@@ -1599,7 +1560,7 @@ protected:
     void showEvent(QShowEvent *e) override {
         QWidget::showEvent(e);
         const int w = qMax(240, this->width() - 24);
-        if (m_kbBox && w != m_lastKbWidth) buildKeyboard();
+        if (m_kbBox && m_kbLay->count() && w != m_lastKbWidth) buildKeyboard();
         beginInputProbe();
     }
     void hideEvent(QHideEvent *e) override {
@@ -1612,7 +1573,7 @@ protected:
     void resizeEvent(QResizeEvent *e) override {
         QWidget::resizeEvent(e);
         const int w = qMax(240, this->width() - 24);
-        if (m_kbBox && w != m_lastKbWidth) buildKeyboard();
+        if (m_kbBox && m_kbLay->count() && w != m_lastKbWidth) buildKeyboard();
         if (m_nativeActive && m_nativeKeyboard) m_nativeKeyboard->place();
     }
     bool event(QEvent *e) override { if (handleTouch(e)) return true; return QWidget::event(e); }
@@ -1643,7 +1604,7 @@ private:
             return;
         }
         m_nativeActive = false;
-        if (!QGuiApplication::inputMethod()) return;
+        if (!QGuiApplication::inputMethod()) { useFallbackInput(); return; }
         m_inputPending = true;
         m_nativeField->setText(m_field->text()); m_nativeField->setCursorPosition(m_cur);
         m_field->hide(); m_nativeField->show(); m_nativeField->setFocus(Qt::OtherFocusReason);
@@ -1668,6 +1629,7 @@ private:
         else { m_inputPending = false; useFallbackInput(); }
     }
     void useFallbackInput() {
+        if (!m_kbLay->count()) buildKeyboard();
         m_field->setText(m_nativeField->text()); setCursorPos(m_nativeField->cursorPosition());
         m_nativeField->hide(); m_nativeSpace->hide(); m_field->show(); m_kbBox->show();
     }
@@ -1810,7 +1772,7 @@ private:
         }
         if (m_field) {
             QFont ff = m_field->font();
-            ff.setPixelSize(qMax(8, qRound(kh * 0.45)));
+            if (!m_rename) ff.setPixelSize(qMax(8, qRound(kh * 0.45)));
             ff.setBold(false);
             m_field->setFont(ff);
             m_field->setQueryFont(ff);
@@ -1961,7 +1923,7 @@ private:
         if (!denial.isEmpty()) { showMsg(denial); return; }
         hide();
         QString err;
-        if (openBook(m_paths.at(row), true, err)) close();
+        if (openBook(m_paths.at(row), true, err)) { close(); closeBrowserAfterBookOpen(); }
         else { show(); raise(); showMsg(err); }
     }
 
@@ -2117,51 +2079,6 @@ static const SetItem SET_ITEMS[] = {
 };
 static const int SET_COUNT = int(sizeof(SET_ITEMS) / sizeof(SET_ITEMS[0]));
 static bool isFontSizeSetting(const QString &key) { return key == u8("list_pt") || key == u8("long_tap_ms"); }
-// Записать значения в kobrowse.ini: строка «ключ=…» заменяется, комментарии сохраняются
-static bool saveConfig(const QStringList &keys, const QStringList &vals) {
-    const QString ini = u8(KOBROWSE_INI);
-    if (keys.size() != vals.size() || !safeLocalPath(u8(KOBROWSE_ROOT), ini, true)) return false;
-    QString text;
-    {
-        QFile f(ini);
-        if (f.open(QIODevice::ReadOnly | QIODevice::Text)) {
-            const QByteArray bytes = f.readAll();
-            text = QString::fromUtf8(bytes);
-            if (f.error() != QFile::NoError || text.toUtf8() != bytes) return false;
-        } else if (QFileInfo(ini).exists() || QFileInfo(ini).isSymLink()) return false;
-    }
-    QStringList lines = text.split(QLatin1Char('\n'));
-    bool inSection = false, hasSection = false;
-    int insertAt = -1;
-    QSet<QString> found;
-    for (int n = 0; n < lines.size(); ++n) {
-        QString &line = lines[n];
-        const QString t = line.trimmed();
-        if (t.startsWith(QLatin1Char('[')) && t.endsWith(QLatin1Char(']'))) {
-            if (inSection && insertAt < 0) insertAt = n;
-            inSection = t == u8("[kobrowse]");
-            if (inSection) hasSection = true;
-            continue;
-        }
-        if (!inSection || t.startsWith(QLatin1Char(';')) || t.startsWith(QLatin1Char('#'))) continue;
-        const int eq = t.indexOf(QLatin1Char('='));
-        if (eq <= 0) continue;
-        const QString key = t.left(eq).trimmed();
-        const int index = keys.indexOf(key);
-        if (index >= 0) { line = key + u8("=") + vals[index]; found.insert(key); }
-    }
-    if (!hasSection) { lines << u8("[kobrowse]"); insertAt = lines.size(); }
-    if (insertAt < 0) insertAt = lines.size();
-    for (int i = 0; i < keys.size(); ++i)
-        if (!found.contains(keys[i])) lines.insert(insertAt++, keys[i] + u8("=") + vals[i]);
-    QSaveFile f(ini);
-    if (!f.open(QIODevice::WriteOnly | QIODevice::Text)) return false;
-    const QByteArray output = lines.join(u8("\n")).toUtf8();
-    if (f.write(output) != output.size() || !f.commit()) return false;
-    ::sync();
-    return true;
-}
-
 // Inline choices share the same black/white selection feedback as Kobo controls.
 class SettingChoiceButton : public QPushButton {
 public:
@@ -2995,8 +2912,9 @@ private:
         for (int i = 0; i < m_actions->topLevelItemCount(); ++i)
             heightNeeded += m_actions->topLevelItem(i)->sizeHint(0).height();
         const int w = qBound(1, widthNeeded + qMax(48, GAP * 2), qMax(1, width() - 2 * GAP));
-        const int h = qMin(height() - 2 * GAP, heightNeeded);
-        const QRect geometry(width() - GAP - w, GAP, w, qMax(1, h));
+        const int top = qBound(0, m_pathLabel->mapTo(this, QPoint(0, m_pathLabel->height())).y(), qMax(0, height() - GAP - 1));
+        const int h = qMin(qMax(1, height() - GAP - top), heightNeeded);
+        const QRect geometry(width() - GAP - w, top, w, qMax(1, h));
         if (m_actions->geometry() != geometry) m_actions->setGeometry(geometry);
     }
     void updateActions() {
@@ -3829,13 +3747,11 @@ private:
         if (on) {
             m_resetHomeDraft = false;
             updateHomeDraft();
-            const bool configSafe = safeLocalPath(m_root, u8(KOBROWSE_INI), true);
-            QSettings st(u8(KOBROWSE_INI), QSettings::IniFormat);
-            st.setIniCodec(QTextCodec::codecForName("UTF-8"));
+            QJsonObject st;
+            const bool configSafe = configRead(st, true);
             m_setVals.clear();
             for (int i = 0; i < SET_COUNT; ++i) {
-                QString v = u8(SET_ITEMS[i].key) == u8("allow_kobo_session") ? (m_allowKobo ? u8("1") : u8("0")) : configSafe ? st.value(u8("kobrowse/") + u8(SET_ITEMS[i].key),
-                                                  cfgDefault(u8(SET_ITEMS[i].key))).toString().trimmed()
+                QString v = u8(SET_ITEMS[i].key) == u8("allow_kobo_session") ? (m_allowKobo ? u8("1") : u8("0")) : configSafe ? configValue(st, u8(SET_ITEMS[i].key), cfgDefault(u8(SET_ITEMS[i].key))).toString().trimmed()
                                        : cfgDefault(u8(SET_ITEMS[i].key));
                 // Числовое значение из старого ini могло выйти за новые пределы
                 if (SET_ITEMS[i].type == S_NUM) {
@@ -3975,7 +3891,7 @@ private:
         }
         if (!keys.isEmpty() && !saveConfig(keys, values)) {
             m_setVals = m_initialSetVals; m_resetHomeDraft = false;
-            refreshSettings(); updateHomeDraft(); showMessage(u8("Не удалось записать kobrowse.ini")); return;
+            refreshSettings(); updateHomeDraft(); showMessage(u8("Не удалось сохранить настройки")); return;
         }
         for (int i = 0; i < SET_COUNT; ++i)
             if (u8(SET_ITEMS[i].key) == u8("allow_kobo_session")) m_allowKobo = m_setVals[i] == u8("1");
@@ -4090,6 +4006,7 @@ private:
 
 // ---------- запуск окна ----------
 static QPointer<KobrowseWindow> g_win;          // одно окно на всё время работы
+static void closeBrowserAfterBookOpen() { if (g_win) g_win->close(); }
 static QFileSystemWatcher  *g_watch = nullptr;
 static QTimer              *g_poll = nullptr;  // страховка: inotify на /tmp иногда молчит
 
@@ -4309,7 +4226,7 @@ static void kobrowse_font_diag() {
 // Проверка файлов-сигналов. Вызывается и из inotify, и по таймеру-страховке:
 // на Clara inotify на /tmp иногда не приходит после долгого сна — пункт молчал.
 static void checkKobrowseTriggers() {
-    setupLifecycleSignals();
+    if (g_win || g_search) setupLifecycleSignals();
     if (g_sleepLifecycle && (g_win || g_search)) {
         if (!g_sleepLifecycle->connected()) g_sleepLifecycle->bind(nativePowerManager());
         g_sleepLifecycle->poll();
