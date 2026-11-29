@@ -42,7 +42,8 @@ jobs:
         run: |
           if ! bash tests/run-settings-ui-tests.sh > build/settings-test.log 2>&1; then
             cat build/settings-test.log
-            tail -n 35 build/settings-test.log | while IFS= read -r line; do echo "::error::$line"; done
+            grep -iE 'error:|fatal|killed|segmentation|fail:|date test:|aborted|undefined reference' build/settings-test.log | head -n 8 | while IFS= read -r line; do echo "::error::$line"; done || true
+            tail -n 2 build/settings-test.log | while IFS= read -r line; do echo "::error::$line"; done
             exit 1
           fi
           cat build/settings-test.log
