@@ -1525,13 +1525,6 @@ public:
         connect(&m_inputTimer, &QTimer::timeout, [this]() { finishInputProbe(); });
         if (QGuiApplication::inputMethod())
             connect(QGuiApplication::inputMethod(), &QInputMethod::visibleChanged, this, [this]() { updateSystemInput(); });
-        m_paintTimer.setSingleShot(true);
-        connect(&m_paintTimer, &QTimer::timeout, this, [this]() {
-            if (!isVisible() || !m_rename) return;
-            m_entryPanel->update();
-            if (m_field->isVisible()) m_field->update();
-            if (m_nativeField->isVisible()) m_nativeField->update();
-        });
         m_msgTimer.setSingleShot(true); m_msgTimer.setInterval(5000);
         connect(&m_msgTimer, &QTimer::timeout, this, [this]() { m_msg->setMessage(QString()); });
 
@@ -1542,15 +1535,22 @@ public:
         m_rename = submit; m_cancelled = cancelled; m_title->setText(title); m_actionText = action;
         m_inputRow->removeWidget(m_closeBtn); m_titleRow->addWidget(m_closeBtn, 0, Qt::AlignRight);
         m_backspaceBtn->show();
-        // The panel is opaque: old file-list pixels cannot bleed through the
-        // field's frame when Qt composites the translucent shade.
+        // Keep every gap and the error message inside a single opaque form.
+        layout()->removeWidget(m_msg);
+        layout()->setSpacing(0);
+        QVBoxLayout *panel = static_cast<QVBoxLayout *>(m_entryPanel->layout());
+        panel->setContentsMargins(12, 10, 12, 10);
+        panel->addWidget(m_msg);
         m_entryPanel->setAttribute(Qt::WA_StyledBackground, true);
         m_entryPanel->setAutoFillBackground(true);
-        m_entryPanel->setStyleSheet(u8("QWidget#nameEntryPanel{background:#fff;}"));
+        m_entryPanel->setStyleSheet(u8("QWidget#nameEntryPanel{background:#fff;border:2px solid #000;}"));
         m_nativeField->setStyleSheet(u8("QLineEdit{background:#fff;color:#000;border:1px solid #000;border-radius:0px;padding:0 6px;}"));
         m_nativeKeyboard->setActionText(action);
         QFont nameFont = LIST_FONT.isEmpty() ? font() : QFont(LIST_FONT);
-        nameFont.setPixelSize(LIST_PX); m_field->setFont(nameFont); m_field->setQueryFont(nameFont); m_nativeField->setFont(nameFont);
+        nameFont.setPixelSize(ptToPx(12)); m_field->setFont(nameFont); m_field->setQueryFont(nameFont); m_nativeField->setFont(nameFont);
+        const int controlSize = qMax(56, QFontMetrics(nameFont).height() + 24);
+        m_field->setFixedHeight(controlSize); m_nativeField->setFixedHeight(controlSize);
+        m_closeBtn->setFixedSize(controlSize, controlSize); m_backspaceBtn->setFixedSize(controlSize, controlSize);
         m_field->setText(name); setCursorPos(name.size());
         m_list->hide();
         setObjectName(u8("nameInputOverlay"));
@@ -1564,7 +1564,7 @@ public:
 
 protected:
     void closeEvent(QCloseEvent *event) override {
-        m_longTimer.stop(); m_inputTimer.stop(); m_submitTimer.stop(); m_msgTimer.stop(); m_paintTimer.stop();
+        m_longTimer.stop(); m_inputTimer.stop(); m_submitTimer.stop(); m_msgTimer.stop();
         qApp->removeEventFilter(this);
         if (g_search == this) g_search = nullptr;
         if (!m_completed && m_cancelled) { const std::function<void()> cancel = m_cancelled; m_cancelled = std::function<void()>(); cancel(); }
@@ -1575,7 +1575,6 @@ protected:
         const int w = qMax(240, this->width() - 24);
         if (m_kbBox && m_kbLay->count() && w != m_lastKbWidth) buildKeyboard();
         beginInputProbe();
-        if (m_rename) m_paintTimer.start(0);
     }
     void hideEvent(QHideEvent *e) override {
         m_inputTimer.stop();
@@ -1793,16 +1792,18 @@ private:
             ff.setBold(false);
             m_field->setFont(ff);
             m_field->setQueryFont(ff);
-            m_field->setFixedHeight(kh);
-            if (m_nativeField) { m_nativeField->setFont(ff); m_nativeField->setFixedHeight(kh); }
+            const int fieldHeight = m_rename ? qMax(qRound(kh * 1.4), qMax(56, QFontMetrics(ff).height() + 24)) : kh;
+            m_field->setFixedHeight(fieldHeight);
+            if (m_nativeField) { m_nativeField->setFont(ff); m_nativeField->setFixedHeight(fieldHeight); }
         }
         if (m_closeBtn) {
             QFont cf = m_closeBtn->font();
             cf.setPixelSize(funcPx);
             cf.setBold(false);
             m_closeBtn->setFont(cf);
-            m_closeBtn->setFixedSize(kh, kh);
-            if (m_backspaceBtn) m_backspaceBtn->setFixedSize(kh, kh);
+            const int buttonSize = m_rename ? m_field->height() : kh;
+            m_closeBtn->setFixedSize(buttonSize, buttonSize);
+            if (m_backspaceBtn) m_backspaceBtn->setFixedSize(buttonSize, buttonSize);
         }
         if (m_menu) {
             const QList<QPushButton *> mbs = m_menu->findChildren<QPushButton *>();
@@ -2057,7 +2058,7 @@ private:
     bool m_twoFinger = false;
     qreal m_twoStartY = 0;
     int m_scrollStart = 0;
-    QTimer m_msgTimer, m_paintTimer;
+    QTimer m_msgTimer;
 };
 
 static void ksearch_open() {
@@ -3057,6 +3058,11 @@ private:
         if (skipped) showMessage(u8("Ссылки и защищённые пути пропущены"));
     }
 
+    void removeClipboardTree(const QString &path) {
+        for (int i = m_clip.size() - 1; i >= 0; --i)
+            if (pathWithin(m_clip[i], path)) m_clip.removeAt(i);
+    }
+
     void startWork(const QString &text, const std::function<void()> &work) {
         if (m_busy) return;
         m_busy = true; m_work = work; m_operationDetail.clear(); m_holdTimer.stop();
@@ -3067,28 +3073,29 @@ private:
     }
 
     // Вставить буфер в текущую папку
-    void paste() { startWork(u8("Выполняется вставка…"), [this]() { pasteWork(); }); }
+    void paste() { startWork(m_clipCut ? u8("Перемещение файлов…") : u8("Копирование файлов…"), [this]() { pasteWork(); }); }
     void pasteWork() {
         if (!safeLocalPath(m_root, m_path) || !writableLocalDirectory(m_root, m_path, ALLOW_ADDS, m_allowKobo)) {
             clearSelection(); showMessage(u8("Сюда вставлять нельзя")); return;
         }
-        QString err;
+        QString err, warning;
         QStringList remaining;
         int done = 0;
         for (const QString &src : m_clip) {
+            err.clear();
             const QFileInfo fi(src);
             if (!safeLocalPath(m_root, src) || readOnlyLocalEntry(m_root, m_trash, src, ALLOW_ADDS, m_allowKobo)) {
-                err = u8("Недоступный или защищённый путь: ") + fi.fileName();
+                warning = u8("Недоступный или защищённый путь: ") + fi.fileName();
                 remaining << src; continue;
             }
             const bool isDir = fi.isDir();
             if (isDir && pathWithin(m_path, src)) {
-                err = u8("Папку нельзя вставить в саму себя");
+                warning = u8("Папку нельзя вставить в саму себя");
                 remaining << src; continue;
             }
             if (m_clipCut && fi.absolutePath() == m_path) { ++done; continue; }
             if (!m_clipCut && !safeCopyTree(m_root, src)) {
-                err = u8("Не удалось копировать: ссылка или недоступный файл в ") + fi.fileName();
+                warning = u8("Не удалось копировать: ссылка или недоступный файл в ") + fi.fileName();
                 remaining << src; continue;
             }
             const QString dst = uniqueName(m_path, fi.fileName(), isDir);
@@ -3098,14 +3105,17 @@ private:
             } else {
                 ok = copyStagedTree(m_root, src, dst, err, nullptr, ALLOW_ADDS, m_allowKobo);
             }
-            if (ok) ++done; else remaining << src;
+            if (ok) { ++done; if (!err.isEmpty()) warning = err; }
+            else { remaining << src; warning = err; }
         }
         ::sync();
         if (m_clipCut) m_clip = remaining;
         klog(u8("paste %1: completed=%2 failed=%3")
              .arg(m_clipCut ? u8("move") : u8("copy")).arg(done).arg(remaining.size()));
-        load();
-        if (!err.isEmpty()) { clearSelection(); showMessage(err); }
+        clearSelection(); load();
+        if (!remaining.isEmpty()) showMessage(u8("Не выполнено: %1 из %2. ").arg(remaining.size()).arg(done + remaining.size()) + warning);
+        else if (!warning.isEmpty()) showMessage(warning);
+        else showMessage(m_clipCut ? u8("Перемещено: %1").arg(done) : u8("Скопировано: %1").arg(done));
     }
 
     // Архив создаётся рядом с выбранными элементами, исходники не меняются.
@@ -3129,8 +3139,7 @@ private:
     }
 
     void openTrash() {
-        if (!safeLocalPath(m_root, m_trash, true) || !QDir().mkpath(m_trash)
-            || !safeLocalPath(m_root, m_trash)) {
+        if (!ensureTrashDirectory(m_root, m_trash)) {
             showMessage(u8("Корзина недоступна")); return;
         }
         if (!pathWithin(m_path, m_trash)) m_trashReturn = m_path;
@@ -3231,7 +3240,7 @@ private:
             if (!mayDeleteLocalEntry(m_root, m_trash, path, ALLOW_ADDS, m_allowKobo) || !removeTreeNoFollow(m_root, path)) {
                 failed.insert(path); continue;
             }
-            m_clip.removeAll(path);
+            removeClipboardTree(path);
             m_marked.remove(path);
             m_selectionOrder.removeAll(path);
         }
@@ -3243,28 +3252,32 @@ private:
                                    : u8("Не удалено: %1").arg(failed.size()));
     }
 
-    // В корзину: перенос в /mnt/onboard/.kobrowse_trash с датой в начале имени
-    void moveToTrash() { startWork(u8("Перемещение в корзину…"), [this]() { moveToTrashWork(); }); }
+    // Удаление в корзину — отдельная операция, не обычное перемещение.
+    void moveToTrash() { startWork(u8("Удаление в корзину…"), [this]() { moveToTrashWork(); }); }
     void moveToTrashWork() {
-        if (!safeLocalPath(m_root, m_trash, true) || !QDir().mkpath(m_trash)
-            || !safeLocalPath(m_root, m_trash)) {
+        if (!ensureTrashDirectory(m_root, m_trash)) {
             clearSelection(); showMessage(u8("Корзина недоступна")); return;
         }
-        const QString stamp = QDateTime::currentDateTime().toString(u8("yyyyMMdd-hhmmss_"));
         QSet<QString> remaining;
+        QString lastError;
+        const int total = m_marked.size();
         for (const QString &src : m_marked) {
-            if (isProtected(src) || !safeLocalPath(m_root, src)) { remaining.insert(src); continue; }
+            if (isProtected(src) || !safeLocalPath(m_root, src)) {
+                remaining.insert(src); lastError = u8("Источник защищён или недоступен: ") + QFileInfo(src).fileName(); continue;
+            }
             const QFileInfo fi(src);
-            const QString dst = uniqueName(m_trash, stamp + fi.fileName(), fi.isDir());
-            QString error;
-            if (!moveLocalEntry(m_root, src, dst, error, true, ALLOW_ADDS, m_allowKobo)) remaining.insert(src);
-            else m_clip.removeAll(src);
+            QString dst, error;
+            if (!trashDestination(m_trash, fi.fileName(), fi.isDir(), dst, error)
+                || !moveLocalEntry(m_root, src, dst, error, true, ALLOW_ADDS, m_allowKobo)) {
+                remaining.insert(src); lastError = error;
+            } else removeClipboardTree(src);
         }
         ::sync();
         klog(u8("trash move total=%1 failed=%2").arg(m_marked.size()).arg(remaining.size()));
         clearSelection();
         load();
-        if (!remaining.isEmpty()) showMessage(u8("Не перенесено в корзину: %1").arg(remaining.size()));
+        if (!remaining.isEmpty()) showMessage(u8("Не удалено в корзину: %1 из %2. ").arg(remaining.size()).arg(total) + lastError);
+        else showMessage(u8("Удалено в корзину: %1").arg(total));
     }
 
     void updateSortHeader() {

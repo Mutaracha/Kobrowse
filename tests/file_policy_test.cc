@@ -6,6 +6,7 @@
 #include "../src/zip_path_manifest.h"
 #include <QCoreApplication>
 #include <QFile>
+#include <QBuffer>
 #include <QTemporaryDir>
 #include <QTextStream>
 #include <unistd.h>
@@ -285,6 +286,30 @@ int main(int argc, char **argv) {
     }
     QFileInfoList missingEntries;
     require(!operationEntries(root + "/missing-dir", missingEntries), "failed directory open is not an empty listing");
+    const QString freshRoot = tmp.path() + "/fresh-trash-root";
+    require(QDir().mkdir(freshRoot), "new trash test root");
+    const QString freshTrash = freshRoot + "/.kobrowse_trash";
+    require(ensureTrashDirectory(freshRoot, freshTrash) && QFileInfo(freshTrash).isDir(), "missing trash is created");
+    require(ensureTrashDirectory(freshRoot, freshTrash), "existing directory is accepted");
+    require(!ensureTrashDirectory(freshRoot, freshRoot + "/other"), "trash creation restricted to its root");
+    QByteArray entropyBytes = QByteArray::fromHex("123456123456abcdef");
+    QBuffer entropy(&entropyBytes); require(entropy.open(QIODevice::ReadOnly), "entropy fixture");
+    QString target, trashError;
+    require(trashDestination(freshTrash, "book.epub", false, target, trashError, &entropy)
+            && target.endsWith("book_12345.epub"), "five hex tail before file extension");
+    writeFile(target, "existing");
+    require(trashDestination(freshTrash, "book.epub", false, target, trashError, &entropy)
+            && target.endsWith("book_abcde.epub"), "collision is retried using fresh entropy");
+    QByteArray noBytes; QBuffer noEntropy(&noBytes); noEntropy.open(QIODevice::ReadOnly);
+    require(!trashDestination(freshTrash, "book", true, target, trashError, &noEntropy), "missing entropy fails safely");
+    require(!trashDestination(freshTrash, QString(250, QLatin1Char('a')), false, target, trashError), "long name fails without truncation");
+    require(QFile::remove(freshTrash + "/book_12345.epub") && QDir().rmdir(freshTrash), "remove test trash directory");
+    require(QFile::link(root + "/Books", freshTrash), "trash symlink fixture");
+    require(!ensureTrashDirectory(freshRoot, freshTrash), "symlink trash rejected");
+    require(QFile::remove(freshTrash), "remove trash symlink");
+    writeFile(freshTrash, "do not replace");
+    require(!ensureTrashDirectory(freshRoot, freshTrash), "regular file trash rejected");
+    QFile preserved(freshTrash); require(preserved.open(QIODevice::ReadOnly) && preserved.readAll() == "do not replace", "trash blocker preserved"); preserved.close();
     const QString trash = root + "/.kobrowse_trash";
     require(QDir().mkpath(trash + "/nested"), "trash folder");
     writeFile(trash + "/nested/book", "trash");

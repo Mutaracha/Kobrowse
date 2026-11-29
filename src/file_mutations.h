@@ -33,6 +33,43 @@ inline bool mayDeleteLocalEntry(const QString &root, const QString &trash, const
     return !protectedLocalPath(root, cleanPath, allowAdds, allowKobo) && safeLocalPath(root, cleanPath);
 }
 
+// Prepare the one protected trash directory, never following a symlink.
+inline bool ensureTrashDirectory(const QString &root, const QString &trash) {
+    if (QDir::cleanPath(QFileInfo(trash).absoluteFilePath()) !=
+        QDir::cleanPath(QFileInfo(root).absoluteFilePath()) + QLatin1String("/.kobrowse_trash")) return false;
+    if (!safeLocalPath(root, trash, true)) return false;
+    if (!QFileInfo(trash).exists() && !QDir(root).mkdir(QLatin1String(".kobrowse_trash"))) return false;
+    return safeLocalPath(root, trash) && QFileInfo(trash).isDir();
+}
+
+// Twenty random bits from the kernel CSPRNG, encoded as five hex digits.
+// Collisions are retried; never fall back to a timestamp or overwrite an entry.
+inline bool trashDestination(const QString &trash, const QString &name, bool isDir, QString &dest, QString &error,
+                             QIODevice *entropy = nullptr) {
+    QString base = name, extension;
+    const int dot = name.lastIndexOf(QLatin1Char('.'));
+    if (!isDir && dot > 0) { base = name.left(dot); extension = name.mid(dot); }
+    if (name.size() + 6 > 255 || name.toUtf8().size() + 6 > 255) {
+        error = QString::fromUtf8("Имя слишком длинное для корзины: ") + name; return false;
+    }
+    QFile random(QLatin1String("/dev/urandom"));
+    if (!entropy) {
+        if (!random.open(QIODevice::ReadOnly | QIODevice::Unbuffered)) {
+            error = QString::fromUtf8("Недоступен источник случайных данных"); return false;
+        }
+        entropy = &random;
+    }
+    for (int attempt = 0; attempt < 64; ++attempt) {
+        const QByteArray bytes = entropy->read(3);
+        if (bytes.size() != 3) { error = QString::fromUtf8("Не удалось получить случайные данные"); return false; }
+        const QString tail = QString::fromLatin1(bytes.toHex().left(5));
+        const QString candidate = QDir(trash).filePath(base + QLatin1Char('_') + tail + extension);
+        const QFileInfo info(candidate);
+        if (!info.exists() && !info.isSymLink()) { dest = candidate; return true; }
+    }
+    error = QString::fromUtf8("Не удалось подобрать свободное имя в корзине"); return false;
+}
+
 // Moves may target the normal user area, or the trash root for a trash action.
 // Trash contents may be moved out, but never the trash root or other protected entries.
 inline bool moveLocalEntry(const QString &root, const QString &source, const QString &dest,
