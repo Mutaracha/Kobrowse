@@ -164,6 +164,13 @@ class SettingsUiTest {
         QTouchEvent event(type, &device, Qt::NoModifier, state, points);
         w.handleTouch(&event);
     }
+    static void touchSearch(SearchWindow &w, QEvent::Type type, const QPoint &point) {
+        QTouchDevice device; device.setType(QTouchDevice::TouchScreen);
+        const Qt::TouchPointState state = type == QEvent::TouchBegin ? Qt::TouchPointPressed : Qt::TouchPointReleased;
+        QTouchEvent::TouchPoint pt(0); pt.setState(state); pt.setScreenPos(w.mapToGlobal(point));
+        QTouchEvent event(type, &device, Qt::NoModifier, state, QList<QTouchEvent::TouchPoint>() << pt);
+        w.handleTouch(&event);
+    }
     static void testSwipeWrap(KobrowseWindow &w) {
         const QString folder = w.m_root + "/pages-fixture";
         require(QDir().mkpath(folder), "page fixture folder");
@@ -296,7 +303,7 @@ class SettingsUiTest {
         search->m_paths << path;
         QTreeWidgetItem *item = new QTreeWidgetItem(search->m_list, QStringList() << "handoff");
         search->openResult(item);
-        require(!browser->isVisible() && !search->isVisible(), "successful search handoff closes both overlays");
+        require(!browser->isVisible() && !search->isVisible() && !g_win && !g_search, "successful search handoff closes both overlays");
         QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
         require(browserGuard.isNull() && searchGuard.isNull(), "closed overlays are deleted");
         g_win.clear(); g_search = nullptr;
@@ -308,6 +315,42 @@ class SettingsUiTest {
         require(directGuard.isNull(), "direct browser destroyed after handoff");
         g_win.clear(); testBookOpener = std::function<bool(const QString &, bool, QString &)>();
         OPEN_BOOKS = savedMode; QFile::remove(path);
+    }
+    static void testExitCleanup() {
+        QWidget host; host.resize(768, 1024); host.show();
+        SleepViewState state(true, false, false, false, false);
+        SleepLifecycle life([&state]() { return state; });
+        int work = 0, cancelled = 0;
+        KobrowseWindow *browser = new KobrowseWindow(&host); g_win = browser; browser->show();
+        SearchWindow *search = new SearchWindow(&host); g_search = search;
+        search->startRename("test", [](const QString &) { return QString(); }, "Rename", "OK", [&cancelled]() { ++cancelled; });
+        search->resize(768, 1024); search->show();
+        life.attach(browser, 0); life.attach(search, 1);
+        QPointer<KobrowseWindow> browserGuard(browser); QPointer<SearchWindow> searchGuard(search);
+        browser->startWork("working", [&work]() { ++work; });
+        require(browser->m_workTimer.isActive(), "deferred operation fixture");
+        QPushButton *exitButton = browser->findChild<QPushButton *>("exitKobrowse");
+        require(exitButton, "exit control exists"); exitButton->click();
+        require(!g_win && !g_search && !browser->m_workTimer.isActive() && !browser->m_busy && cancelled == 1,
+                "browser exit closes overlays and cancels deferred work immediately");
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        require(browserGuard.isNull() && searchGuard.isNull(), "exit destroys browser and input windows");
+        QApplication::processEvents(); require(work == 0, "cancelled work does not execute after exit");
+        require(QMetaObject::invokeMethod(&life, "aboutToSleep", Qt::DirectConnection), "simulate sleep after exit");
+        require(!life.pending(), "closed windows are not resurrected by sleep lifecycle");
+
+        browser = new KobrowseWindow(&host); g_win = browser; browser->show();
+        search = new SearchWindow(&host); g_search = search; search->show();
+        life.attach(browser, 0); life.attach(search, 1);
+        browserGuard = browser; searchGuard = search;
+        require(QMetaObject::invokeMethod(&life, "aboutToSleep", Qt::DirectConnection), "simulate sleep before USB closure");
+        require(life.pending(), "sleep captures windows before exit");
+        closeForLifecycle();
+        require(!g_win && !g_search, "lifecycle closure closes both even while sleeping");
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        require(browserGuard.isNull() && searchGuard.isNull(), "lifecycle closure destroys sleeping windows");
+        require(QMetaObject::invokeMethod(&life, "tryRestore", Qt::DirectConnection) && !life.pending(),
+                "resume cannot restore closed windows");
     }
     static void testExtractAndLogging(KobrowseWindow &w) {
         const QString system = w.m_root + "/.kobo";
@@ -503,8 +546,23 @@ public:
         }, QString::fromUtf8("Создать папку"));
         input->resize(768, 1024); input->show(); QApplication::processEvents();
         require(input->objectName() == "nameInputOverlay" && input->m_list->isHidden(), "name entry is a separate shaded mode without search results");
-        require(input->m_title->y() > input->height() / 4, "name entry controls sit above keyboard, not at top");
+        require(input->m_title->mapTo(input, QPoint()).y() > input->height() / 4, "name entry controls sit above keyboard, not at top");
+        require(input->m_closeBtn->mapTo(input, QPoint()).y() < input->m_nativeField->mapTo(input, QPoint()).y(),
+                "close button is in the form header above the input");
+        require(input->m_backspaceBtn->property("role").toString() == "DB" && input->m_backspaceBtn->isVisible()
+                && input->m_backspaceBtn->mapTo(input, QPoint()).y() >= input->m_nativeField->mapTo(input, QPoint()).y(),
+                "backspace with fallback keyboard icon is beside the field");
+        require(input->m_entryPanel->autoFillBackground() && input->m_nativeField->styleSheet().contains("background:#fff"),
+                "name panel and input have opaque backgrounds");
         require(input->m_inputPending && !input->m_systemInput, "input method probe starts safely");
+        input->m_nativeField->setText(QString::fromUtf8("Тест")); input->m_nativeField->setCursorPosition(2);
+        const QPoint nativeBackspace = input->m_backspaceBtn->mapTo(input, input->m_backspaceBtn->rect().center());
+        touchSearch(*input, QEvent::TouchBegin, nativeBackspace); touchSearch(*input, QEvent::TouchEnd, nativeBackspace);
+        require(input->m_nativeField->text() == QString::fromUtf8("Тст") && input->m_nativeField->cursorPosition() == 1,
+                "backspace edits native field at cursor");
+        input->m_nativeField->setText(QString::fromUtf8("Тест")); input->m_nativeField->setSelection(1, 2);
+        input->m_backspaceBtn->click();
+        require(input->m_nativeField->text() == QString::fromUtf8("Тт"), "backspace removes native selection");
         input->m_nativeField->setText(QString::fromUtf8("Тест")); input->m_nativeField->setCursorPosition(2);
         input->finishInputProbe(); QApplication::processEvents();
         bool hasAction = false;
@@ -516,6 +574,11 @@ public:
         require(!input->m_inputPending && !input->m_systemInput && input->m_kbBox->isVisible()
                 && input->m_field->text() == QString::fromUtf8("Тест") && input->cursorPos() == 2,
                 "input method fallback preserves text, cursor and built-in keyboard");
+        input->m_backspaceBtn->click();
+        require(input->m_field->text() == QString::fromUtf8("Тст") && input->cursorPos() == 1,
+                "backspace edits fallback field at cursor");
+        input->m_field->setText(QString::fromUtf8("A😀B")); input->setCursorPos(3); input->m_backspaceBtn->click();
+        require(input->m_field->text() == "AB" && input->cursorPos() == 1, "fallback backspace removes full Unicode grapheme");
         input->insertText(QString::fromUtf8("private-input-marker"));
         input->m_field->setText(QString::fromUtf8("private-query-marker")); input->doSearch();
         QFile privateLog(QString::fromUtf8(KOBROWSE_LOG));
@@ -529,6 +592,16 @@ public:
         QApplication::processEvents(); input->submitInput();
         require(submits == 2 && input->isVisible(), "subsequent submit is allowed");
         delete input;
+        const QString renamePath = w.m_root + "/cancel-rename-fixture";
+        QFile renameFixture(renamePath); require(renameFixture.open(QIODevice::WriteOnly), "rename cancellation fixture"); renameFixture.close();
+        w.m_marked.insert(renamePath); w.m_selectionOrder << renamePath;
+        w.startRename();
+        require(g_search && !w.m_marked.isEmpty(), "rename form opened for marked entry");
+        QPointer<SearchWindow> cancelledForm(g_search); g_search->m_closeBtn->click();
+        require(w.m_marked.isEmpty() && w.m_selectionOrder.isEmpty() && QFileInfo(renamePath).exists(),
+                "closing rename cancels selection without changing file");
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        require(cancelledForm.isNull(), "cancelled form destroyed"); QFile::remove(renamePath);
         testFolderIcons(w); testRowSeparators(w); testNames(w); testPathLabel(w); testFooter(w); testTouchFeedback(w);
         require(w.m_sortButtons.size() == 3 && w.m_sortButtons[0]->text().contains(QString::fromUtf8("↑")), "default sort header");
         const QPoint sortTap = w.m_sortButtons[1]->mapTo(&w, w.m_sortButtons[1]->rect().center());
@@ -811,7 +884,7 @@ public:
         w.close(); require(!w.m_allowKobo, "exit immediately revokes permission");
         KobrowseWindow fresh(nullptr);
         require(!fresh.m_allowKobo, "new browser starts without kobo permission");
-        testSuccessfulBookHandoff();
+        testSuccessfulBookHandoff(); testExitCleanup();
     }
 };
 

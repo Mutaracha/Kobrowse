@@ -34,6 +34,7 @@
 #include <QPainterPath>
 #include <QtMath>
 #include <QTextLayout>
+#include <QTextBoundaryFinder>
 #include <QPointer>
 #include <QPushButton>
 #include <QPolygonF>
@@ -1377,6 +1378,7 @@ class SearchWindow;
 static SearchWindow *g_search = nullptr;
 static void attachSleepWindow(QWidget *window);
 static void closeBrowserAfterBookOpen();
+static void browserClosed(QWidget *window);
 
 class SearchWindow : public QWidget {
 #ifdef KOBROWSE_SETTINGS_TEST
@@ -1406,8 +1408,14 @@ public:
         lay->setContentsMargins(12, 10, 12, 12);
         lay->setSpacing(8);
 
-        m_title = new PlainLabel(u8("Поиск книг"), this);
-        m_title->setFont(f); lay->addWidget(m_title);
+        m_entryPanel = new QWidget(this);
+        m_entryPanel->setObjectName(u8("nameEntryPanel"));
+        QVBoxLayout *panelLayout = new QVBoxLayout(m_entryPanel);
+        panelLayout->setContentsMargins(0, 0, 0, 0); panelLayout->setSpacing(8);
+        m_titleRow = new QHBoxLayout(); m_titleRow->setSpacing(8);
+        m_title = new PlainLabel(u8("Поиск книг"), m_entryPanel);
+        m_title->setFont(f); m_titleRow->addWidget(m_title, 1);
+        panelLayout->addLayout(m_titleRow);
         {
             // Замер: если wStr заметно больше sum, разрядку даёт шейпинг строки,
             // а не шрифт — тогда посимвольная отрисовка PlainLabel всё равно убирает её.
@@ -1421,7 +1429,7 @@ public:
 
         // Верхняя панель: поле запроса + компактная кнопка закрытия
         QHBoxLayout *top = new QHBoxLayout();
-        top->setSpacing(8);
+        m_inputRow = top; top->setSpacing(8);
         m_field = new QueryField(this, fField);
         top->addWidget(m_field, 1);
         // Public Qt input method first; if the platform does not expose one,
@@ -1444,7 +1452,17 @@ public:
         m_closeBtn->setStyleSheet(keyQss());
         connect(m_closeBtn, &QPushButton::clicked, [this]() { close(); });
         top->addWidget(m_closeBtn);
-        lay->addLayout(top);
+        m_backspaceBtn = new KeyButton(m_entryPanel);
+        m_backspaceBtn->setObjectName(u8("nameBackspace"));
+        m_backspaceBtn->setAccessibleName(u8("Удалить предыдущий символ"));
+        m_backspaceBtn->setProperty("role", "DB"); m_backspaceBtn->setFocusPolicy(Qt::NoFocus);
+        m_backspaceBtn->setStyleSheet(keyQss()); m_backspaceBtn->setFixedSize(40, 40);
+        connect(m_backspaceBtn, &QPushButton::clicked, this, [this]() {
+            if (m_nativeField->isVisible()) m_nativeField->backspace();
+            else backspace();
+        });
+        top->addWidget(m_backspaceBtn); m_backspaceBtn->hide();
+        panelLayout->addLayout(top); lay->addWidget(m_entryPanel);
 
         // Клавиатура в стиле Plato: 4 ряда, геометрия считается от ширины окна.
         m_fKey = fKey; m_fFunc = fFunc;
@@ -1507,13 +1525,29 @@ public:
         connect(&m_inputTimer, &QTimer::timeout, [this]() { finishInputProbe(); });
         if (QGuiApplication::inputMethod())
             connect(QGuiApplication::inputMethod(), &QInputMethod::visibleChanged, this, [this]() { updateSystemInput(); });
+        m_paintTimer.setSingleShot(true);
+        connect(&m_paintTimer, &QTimer::timeout, this, [this]() {
+            if (!isVisible() || !m_rename) return;
+            m_entryPanel->update();
+            if (m_field->isVisible()) m_field->update();
+            if (m_nativeField->isVisible()) m_nativeField->update();
+        });
         m_msgTimer.setSingleShot(true); m_msgTimer.setInterval(5000);
         connect(&m_msgTimer, &QTimer::timeout, this, [this]() { m_msg->setMessage(QString()); });
 
         qApp->installEventFilter(this);
     }
-    void startRename(const QString &name, const std::function<QString(const QString &)> &submit, const QString &title, const QString &action = u8("Готово")) {
-        m_rename = submit; m_title->setText(title); m_actionText = action;
+    void startRename(const QString &name, const std::function<QString(const QString &)> &submit, const QString &title,
+                     const QString &action = u8("Готово"), const std::function<void()> &cancelled = std::function<void()>()) {
+        m_rename = submit; m_cancelled = cancelled; m_title->setText(title); m_actionText = action;
+        m_inputRow->removeWidget(m_closeBtn); m_titleRow->addWidget(m_closeBtn, 0, Qt::AlignRight);
+        m_backspaceBtn->show();
+        // The panel is opaque: old file-list pixels cannot bleed through the
+        // field's frame when Qt composites the translucent shade.
+        m_entryPanel->setAttribute(Qt::WA_StyledBackground, true);
+        m_entryPanel->setAutoFillBackground(true);
+        m_entryPanel->setStyleSheet(u8("QWidget#nameEntryPanel{background:#fff;}"));
+        m_nativeField->setStyleSheet(u8("QLineEdit{background:#fff;color:#000;border:1px solid #000;border-radius:0px;padding:0 6px;}"));
         m_nativeKeyboard->setActionText(action);
         QFont nameFont = LIST_FONT.isEmpty() ? font() : QFont(LIST_FONT);
         nameFont.setPixelSize(LIST_PX); m_field->setFont(nameFont); m_field->setQueryFont(nameFont); m_nativeField->setFont(nameFont);
@@ -1529,11 +1563,19 @@ public:
     ~SearchWindow() { qApp->removeEventFilter(this); if (g_search == this) g_search = nullptr; }
 
 protected:
+    void closeEvent(QCloseEvent *event) override {
+        m_longTimer.stop(); m_inputTimer.stop(); m_submitTimer.stop(); m_msgTimer.stop(); m_paintTimer.stop();
+        qApp->removeEventFilter(this);
+        if (g_search == this) g_search = nullptr;
+        if (!m_completed && m_cancelled) { const std::function<void()> cancel = m_cancelled; m_cancelled = std::function<void()>(); cancel(); }
+        QWidget::closeEvent(event);
+    }
     void showEvent(QShowEvent *e) override {
         QWidget::showEvent(e);
         const int w = qMax(240, this->width() - 24);
         if (m_kbBox && m_kbLay->count() && w != m_lastKbWidth) buildKeyboard();
         beginInputProbe();
+        if (m_rename) m_paintTimer.start(0);
     }
     void hideEvent(QHideEvent *e) override {
         m_inputTimer.stop();
@@ -1609,7 +1651,7 @@ private:
         if (m_submitting) return;
         m_submitting = true; m_submitTimer.start(0);
         releaseCombine();
-        if (m_rename) { const QString error = m_rename(m_field->text()); if (error.isEmpty()) close(); else showMsg(error); }
+        if (m_rename) { const QString error = m_rename(m_field->text()); if (error.isEmpty()) { m_completed = true; close(); } else showMsg(error); }
         else doSearch();
     }
     void insertText(const QString &s) {
@@ -1623,7 +1665,10 @@ private:
         const int c = cursorPos();
         if (c <= 0) return;
         const QString t = m_field->text();
-        m_field->setText(t.left(c - 1) + t.mid(c)); setCursorPos(c - 1);
+        QTextBoundaryFinder boundaries(QTextBoundaryFinder::Grapheme, t);
+        boundaries.setPosition(c); const int previous = boundaries.toPreviousBoundary();
+        if (previous < 0) return;
+        m_field->setText(t.left(previous) + t.mid(c)); setCursorPos(previous);
     }
     void deleteForward() {
         const int c = cursorPos(); const QString t = m_field->text();
@@ -1757,6 +1802,7 @@ private:
             cf.setBold(false);
             m_closeBtn->setFont(cf);
             m_closeBtn->setFixedSize(kh, kh);
+            if (m_backspaceBtn) m_backspaceBtn->setFixedSize(kh, kh);
         }
         if (m_menu) {
             const QList<QPushButton *> mbs = m_menu->findChildren<QPushButton *>();
@@ -1909,7 +1955,7 @@ private:
         case QEvent::TouchBegin: {
             m_press.restart(); m_pressPos = p; m_moved = false; m_twoFinger = false;
             m_longBtn = buttonAt(p); m_longFired = false; m_longTimer.stop();
-            if (m_longBtn && hasLongAction(m_longBtn->property("role").toString())) m_longTimer.start();
+            if (m_longBtn && m_longBtn != m_backspaceBtn && hasLongAction(m_longBtn->property("role").toString())) m_longTimer.start();
             else m_longBtn = nullptr;
             break;
         }
@@ -1947,8 +1993,15 @@ private:
     }
     void tapAt(const QPoint &p) {
         if (m_menu && m_menu->isVisible() && !m_menu->geometry().contains(p)) m_menu->hide();
+        if (m_nativeField->isVisible()) {
+            const QPoint nativePoint = m_nativeField->mapFrom(this, p);
+            if (m_nativeField->rect().contains(nativePoint)) {
+                m_nativeField->setFocus(Qt::MouseFocusReason);
+                m_nativeField->setCursorPosition(m_nativeField->cursorPositionAt(nativePoint)); return;
+            }
+        }
         const QPoint fp = m_field->mapFrom(this, p);
-        if (m_field->rect().contains(fp)) { setCursorPos(m_field->cursorAt(fp)); return; }
+        if (m_field->isVisible() && m_field->rect().contains(fp)) { setCursorPos(m_field->cursorAt(fp)); return; }
         if (m_list->isVisible()) {
             const QPoint vp = m_list->viewport()->mapFrom(this, p);
             if (m_list->viewport()->rect().contains(vp)) {
@@ -1976,7 +2029,9 @@ private:
     QTimer m_inputTimer;
     bool m_inputPending = false, m_systemInput = false;
     QTreeWidget *m_list;
-    QPushButton *m_closeBtn = nullptr;
+    QPushButton *m_closeBtn = nullptr, *m_backspaceBtn = nullptr;
+    QWidget *m_entryPanel = nullptr;
+    QHBoxLayout *m_titleRow = nullptr, *m_inputRow = nullptr;
     QWidget *m_kbBox = nullptr;
     QVBoxLayout *m_kbLay = nullptr;
     QFrame *m_menu = nullptr;
@@ -1984,6 +2039,8 @@ private:
     QFont m_fKey, m_fFunc;
     QStringList m_paths;
     std::function<QString(const QString &)> m_rename;
+    std::function<void()> m_cancelled;
+    bool m_completed = false;
     QString m_actionText;
     int m_layout, m_cur = 0;
     int m_shift, m_alt;
@@ -2000,7 +2057,7 @@ private:
     bool m_twoFinger = false;
     qreal m_twoStartY = 0;
     int m_scrollStart = 0;
-    QTimer m_msgTimer;
+    QTimer m_msgTimer, m_paintTimer;
 };
 
 static void ksearch_open() {
@@ -2021,13 +2078,14 @@ public:
 };
 
 static void krename_open(const QString &name, const std::function<QString(const QString &)> &submit,
-                         const QString &title = u8("Переименовать"), const QString &action = u8("Готово")) {
+                         const QString &title = u8("Переименовать"), const QString &action = u8("Готово"),
+                         const std::function<void()> &cancelled = std::function<void()>()) {
     if (g_search) return;
     QWidget *host = koboHostWindow();
     if (!host) return;
     g_search = new NameInputWindow(host);
     attachSleepWindow(g_search);
-    g_search->startRename(name, submit, title, action);
+    g_search->startRename(name, submit, title, action, cancelled);
     g_search->setGeometry(host->rect());
     g_search->show(); g_search->raise();
 }
@@ -2418,7 +2476,14 @@ public:
     void resumeDeferredWork() { if (m_busy && m_work && !m_workTimer.isActive()) m_workTimer.start(600); }
 
 protected:
-    void closeEvent(QCloseEvent *event) override { m_allowKobo = false; QWidget::closeEvent(event); }
+    void closeEvent(QCloseEvent *event) override {
+        m_allowKobo = false;
+        m_msgTimer.stop(); m_ensure.stop(); m_setGeom.stop(); m_holdTimer.stop(); m_pageTimer.stop(); m_workTimer.stop();
+        m_work = std::function<void()>(); m_busy = false;
+        qApp->removeEventFilter(this); cancelBrightness();
+        browserClosed(this);
+        QWidget::closeEvent(event);
+    }
     // Касания обрабатываем сами: TouchBegin нужно принять, иначе TouchEnd не придёт.
     // Касание с дочернего виджета (кнопка, список) поднимается сюда. Таймер
     // отмечает строку при удержании; TouchEnd обрабатывает только короткое нажатие.
@@ -2949,7 +3014,7 @@ private:
             QString error;
             if (!renameLocalEntry(self->m_root, source, name, error, ALLOW_ADDS, self->m_allowKobo)) {
                 klog(u8("rename failed"));
-                self->clearSelection(); return error;
+                return error;
             }
             const QString dest = QFileInfo(source).absolutePath() + u8("/") + name;
             klog(u8("rename complete"));
@@ -2958,7 +3023,7 @@ private:
             self->m_marked.clear(); self->m_selectionOrder.clear(); self->load();
             self->showMessage(u8("Переименовано: ") + name);
             return QString();
-        });
+        }, u8("Переименовать"), u8("Готово"), [self]() { if (self) self->clearSelection(); });
     }
 
     void startCreateFolder() {
@@ -3973,6 +4038,11 @@ private:
 
 // ---------- запуск окна ----------
 static QPointer<KobrowseWindow> g_win;          // одно окно на всё время работы
+static void browserClosed(QWidget *window) {
+    if (g_win.data() != window) return;
+    g_win.clear();
+    if (g_search) g_search->close();
+}
 static void closeBrowserAfterBookOpen() { if (g_win) g_win->close(); }
 static QFileSystemWatcher  *g_watch = nullptr;
 static QTimer              *g_poll = nullptr;  // страховка: inotify на /tmp иногда молчит
