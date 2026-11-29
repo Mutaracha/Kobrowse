@@ -1,26 +1,55 @@
 #ifndef KOBROWSE_FILE_MUTATIONS_H
 #define KOBROWSE_FILE_MUTATIONS_H
 #include "file_policy.h"
+#include "atomic_file_ops.h"
 #include <QTemporaryDir>
 #include <QDateTime>
 #include <cerrno>
 
-// Remove the entry itself, never the target of a symbolic link. Callers choose
-// and validate the allowed subtree; this does not protect against concurrent
-// path replacement by another process.
-inline bool removeTreeNoFollow(const QString &root, const QString &path) {
-    const QFileInfo info(path);
-    if (!safeLocalPath(root, info.absolutePath())) return false;
-    if (info.isSymLink()) return QFile::remove(path);
-    if (!safeLocalPath(root, path)) return false;
-    if (!info.isDir()) return info.isFile() && QFile::remove(path);
-    if (!QDir(path).isReadable()) return false;
-    QFileInfoList items;
-    if (!operationEntries(path, items)) return false;
+// Walk and delete through directory descriptors, never following symlinks.
+// Concurrent leaf replacement can still race unlinkat; deletion is not atomic.
+inline bool removeTreeAt(int parentFd, const QByteArray &name) {
+    struct stat before;
+    if (::fstatat(parentFd, name.constData(), &before, AT_SYMLINK_NOFOLLOW) != 0) return false;
+    if (S_ISLNK(before.st_mode) || S_ISREG(before.st_mode))
+        return ::unlinkat(parentFd, name.constData(), 0) == 0;
+    if (!S_ISDIR(before.st_mode)) return false;
+    const int fd = ::openat(parentFd, name.constData(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) return false;
+    struct stat opened;
+    if (::fstat(fd, &opened) != 0 || opened.st_dev != before.st_dev || opened.st_ino != before.st_ino) {
+        ::close(fd); return false;
+    }
+    const int scanFd = ::dup(fd);
+    if (scanFd < 0) { ::close(fd); return false; }
+    DIR *dir = ::fdopendir(scanFd);
+    if (!dir) { ::close(scanFd); ::close(fd); return false; }
+    QList<QByteArray> names;
     bool ok = true;
-    for (const QFileInfo &item : items)
-        if (!removeTreeNoFollow(root, item.absoluteFilePath())) ok = false;
-    return ok && QDir().rmdir(path);
+    for (;;) {
+        errno = 0; struct dirent *entry = ::readdir(dir);
+        if (!entry) { if (errno) ok = false; break; }
+        const QByteArray raw(entry->d_name);
+        if (raw == "." || raw == "..") continue;
+        if (QFile::encodeName(QFile::decodeName(raw)) != raw) { ok = false; break; }
+        names << raw;
+    }
+    if (::closedir(dir) != 0) ok = false;
+    if (ok) for (const QByteArray &child : names) if (!removeTreeAt(fd, child)) ok = false;
+    ::close(fd);
+    struct stat current;
+    if (!ok || ::fstatat(parentFd, name.constData(), &current, AT_SYMLINK_NOFOLLOW) != 0
+        || current.st_dev != before.st_dev || current.st_ino != before.st_ino || !S_ISDIR(current.st_mode)) return false;
+    return ::unlinkat(parentFd, name.constData(), AT_REMOVEDIR) == 0;
+}
+inline bool removeTreeNoFollow(const QString &root, const QString &path) {
+    const QFileInfo item(path);
+    const QByteArray name = QFile::encodeName(item.fileName());
+    if (name.isEmpty() || QFile::decodeName(name) != item.fileName()) return false;
+    const int fd = openLocalDirectoryFd(root, item.absolutePath());
+    if (fd < 0) return false;
+    const bool ok = removeTreeAt(fd, name);
+    ::close(fd); return ok;
 }
 
 // Deleting items from the trash is allowed, but never the trash root itself.
@@ -45,12 +74,22 @@ inline bool ensureTrashDirectory(const QString &root, const QString &trash) {
 // Twenty random bits from the kernel CSPRNG, encoded as five hex digits.
 // Collisions are retried; never fall back to a timestamp or overwrite an entry.
 inline bool trashDestination(const QString &trash, const QString &name, bool isDir, QString &dest, QString &error,
-                             QIODevice *entropy = nullptr) {
+                             QIODevice *entropy = nullptr, bool *wrapped = nullptr) {
     QString base = name, extension;
     const int dot = name.lastIndexOf(QLatin1Char('.'));
     if (!isDir && dot > 0) { base = name.left(dot); extension = name.mid(dot); }
-    if (name.size() + 6 > 255 || name.toUtf8().size() + 6 > 255) {
-        error = QString::fromUtf8("Имя слишком длинное для корзины: ") + name; return false;
+    const bool needsWrapper = name.size() + 6 > 255 || QFile::encodeName(name).size() + 6 > 255;
+    if (wrapped) *wrapped = needsWrapper;
+    if (needsWrapper) {
+        // The shortened label is only the outer directory. The full original
+        // name remains unchanged inside, including extensions and Unicode.
+        base = name; extension.clear();
+        while (base.size() > 180 || QFile::encodeName(base).size() > 180) {
+            base.chop(1);
+            if (!base.isEmpty() && base.at(base.size() - 1).isHighSurrogate()) base.chop(1);
+        }
+        while (base.endsWith(QLatin1Char('.')) || base.endsWith(QLatin1Char(' '))) base.chop(1);
+        if (base.isEmpty()) base = QLatin1String("item");
     }
     QFile random(QLatin1String("/dev/urandom"));
     if (!entropy) {
@@ -79,7 +118,7 @@ inline bool moveLocalEntry(const QString &root, const QString &source, const QSt
     const QString dst = QDir::cleanPath(QFileInfo(dest).absoluteFilePath());
     const QString parent = QFileInfo(dst).absolutePath();
     const QString trash = base + QLatin1String("/.kobrowse_trash");
-    const bool trashTarget = toTrash && parent == trash;
+    const bool trashTarget = toTrash && pathWithin(parent, trash);
     if (!safeLocalPath(base, src) || readOnlyLocalEntry(base, trash, src, allowAdds, allowKobo)
         || !safeLocalPath(base, parent) || !QFileInfo(parent).isDir()
         || (!writableLocalDirectory(base, parent, allowAdds, allowKobo) && !trashTarget)
@@ -88,8 +127,43 @@ inline bool moveLocalEntry(const QString &root, const QString &source, const QSt
         || (QFileInfo(src).isDir() && pathWithin(parent, src))) {
         error = QString::fromUtf8("Источник или место назначения защищены или недоступны"); return false;
     }
-    if (!QDir().rename(src, dst)) { error = QString::fromUtf8("Не удалось переместить файл"); return false; }
+    const int result = renameNoReplaceInRoot(base, src, dst);
+    if (result) { error = atomicRenameError(result); return false; }
     return true;
+}
+
+// Long names are kept verbatim inside a uniquely named wrapper directory.
+// No original data is removed unless its rename succeeds. A failed cleanup is
+// reported, and never recursively deletes anything from a shared directory.
+inline bool moveEntryToTrash(const QString &root, const QString &trash, const QString &src,
+                             QString &error, bool allowAdds = false, bool allowKobo = false,
+                             QIODevice *entropy = nullptr, bool *usedWrapper = nullptr) {
+    if (usedWrapper) *usedWrapper = false;
+    if (!ensureTrashDirectory(root, trash)) { error = QString::fromUtf8("Корзина недоступна"); return false; }
+    const QFileInfo fi(src);
+    QString target; bool wrapped = false;
+    if (!trashDestination(trash, fi.fileName(), fi.isDir(), target, error, entropy, &wrapped)) return false;
+    if (!wrapped) return moveLocalEntry(root, src, target, error, true, allowAdds, allowKobo);
+    const int trashFd = openLocalDirectoryFd(root, trash);
+    if (trashFd < 0) { error = QString::fromUtf8("Корзина недоступна"); return false; }
+    const QByteArray wrapperName = QFile::encodeName(QFileInfo(target).fileName());
+    if (::mkdirat(trashFd, wrapperName.constData(), 0700) != 0) {
+        const int result = errno; ::close(trashFd); error = atomicRenameError(result); return false;
+    }
+    const int wrapperFd = ::openat(trashFd, wrapperName.constData(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    struct stat made;
+    const bool identified = wrapperFd >= 0 && ::fstat(wrapperFd, &made) == 0;
+    const QString inside = QDir(target).filePath(fi.fileName());
+    const bool moved = identified && moveLocalEntry(root, src, inside, error, true, allowAdds, allowKobo);
+    if (wrapperFd >= 0) ::close(wrapperFd);
+    if (moved) { ::close(trashFd); if (usedWrapper) *usedWrapper = true; return true; }
+    if (error.isEmpty()) error = QString::fromUtf8("Не удалось открыть папку в корзине");
+    struct stat current;
+    if (!identified || ::fstatat(trashFd, wrapperName.constData(), &current, AT_SYMLINK_NOFOLLOW) != 0
+        || current.st_dev != made.st_dev || current.st_ino != made.st_ino || !S_ISDIR(current.st_mode)
+        || ::unlinkat(trashFd, wrapperName.constData(), AT_REMOVEDIR) != 0)
+        error += QString::fromUtf8("; проверьте папку в корзине: ") + target;
+    ::close(trashFd); return false;
 }
 
 // Missing marker only requests removal if the app directory is actually present.
@@ -124,12 +198,12 @@ inline bool cleanupAppInstall(const QString &root, const QString &plugin, QStrin
     QString backup = prefix;
     for (int n = 1; QFileInfo(backup).exists() || QFileInfo(backup).isSymLink(); ++n)
         backup = prefix + QLatin1Char('-') + QString::number(n);
-    if (!uninstallRequested(root) || !safeLocalPath(root, backup, true) || !QDir().rename(app, backup)) {
+    if (!uninstallRequested(root) || !safeLocalPath(root, backup, true) || renameNoReplaceInRoot(root, app, backup) != 0) {
         error = QString::fromUtf8("Не удалось сохранить настройки и журнал в корзине"); return false;
     }
     if (!QFile::remove(plugin)) {
         error = QString::fromUtf8("Не удалось удалить библиотеку");
-        if (!safeLocalPath(root, app, true) || !QDir().rename(backup, app))
+        if (!safeLocalPath(root, app, true) || renameNoReplaceInRoot(root, backup, app) != 0)
             error += QString::fromUtf8("; данные остались в корзине: ") + backup;
         return false;
     }
@@ -186,9 +260,14 @@ inline bool copyStagedTree(const QString &root, const QString &src, const QStrin
         if (!temporary.remove()) error += QString::fromUtf8("; временную папку не удалось удалить: ") + temporary.path();
         return false;
     }
-    if (!safeLocalPath(root, dst, true) || QFileInfo(dst).exists() || QFileInfo(dst).isSymLink()
-        || !QDir().rename(staged, dst)) {
+    if (!safeLocalPath(root, dst, true) || QFileInfo(dst).exists() || QFileInfo(dst).isSymLink()) {
         error = QString::fromUtf8("Не удалось сохранить копию");
+        if (!temporary.remove()) error += QString::fromUtf8("; временную папку не удалось удалить: ") + temporary.path();
+        return false;
+    }
+    const int result = renameNoReplaceInRoot(root, staged, dst);
+    if (result) {
+        error = atomicRenameError(result);
         if (!temporary.remove()) error += QString::fromUtf8("; временную папку не удалось удалить: ") + temporary.path();
         return false;
     }
@@ -259,7 +338,8 @@ inline bool renameLocalEntry(const QString &root, const QString &source, const Q
         || QFileInfo(dest).exists() || QFileInfo(dest).isSymLink()) {
         error = QString::fromUtf8("Имя уже занято или недоступно"); return false;
     }
-    if (!QDir().rename(source, dest)) { error = QString::fromUtf8("Не удалось переименовать"); return false; }
+    const int result = renameNoReplaceInRoot(root, source, dest);
+    if (result) { error = atomicRenameError(result); return false; }
     return true;
 }
 

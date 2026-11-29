@@ -27,6 +27,20 @@ static bool copyWithFailure(const QString &src, const QString &dst) {
     if (copiesBeforeFailure-- <= 0) return false;
     return QFile::copy(src, dst);
 }
+static int collideAtRename(int fromFd, const char *from, int toFd, const char *to) {
+    const int fd = ::openat(toFd, to, O_WRONLY | O_CREAT | O_EXCL, 0600);
+    if (fd < 0) return errno;
+    if (::write(fd, "other", 5) != 5) { ::close(fd); return EIO; }
+    ::close(fd);
+    return kernelRenameNoReplace(fromFd, from, toFd, to);
+}
+static int unsupportedRename(int, const char *, int, const char *) { return ENOSYS; }
+static QString swapParent, swapMoved, swapOutside;
+static int swapDestinationParent(int fromFd, const char *from, int toFd, const char *to) {
+    if (::rename(QFile::encodeName(swapParent).constData(), QFile::encodeName(swapMoved).constData()) != 0) return errno;
+    if (::symlink(QFile::encodeName(swapOutside).constData(), QFile::encodeName(swapParent).constData()) != 0) return errno;
+    return kernelRenameNoReplace(fromFd, from, toFd, to);
+}
 static bool contains(const QFileInfoList &entries, const QString &name) {
     for (const QFileInfo &item : entries) if (item.fileName() == name) return true;
     return false;
@@ -302,7 +316,16 @@ int main(int argc, char **argv) {
             && target.endsWith("book_abcde.epub"), "collision is retried using fresh entropy");
     QByteArray noBytes; QBuffer noEntropy(&noBytes); noEntropy.open(QIODevice::ReadOnly);
     require(!trashDestination(freshTrash, "book", true, target, trashError, &noEntropy), "missing entropy fails safely");
-    require(!trashDestination(freshTrash, QString(250, QLatin1Char('a')), false, target, trashError), "long name fails without truncation");
+    const QString longName = QString(250, QLatin1Char('a')) + ".txt";
+    writeFile(freshRoot + "/" + longName, "long filename content");
+    QByteArray longBytes = QByteArray::fromHex("56789a"); QBuffer longEntropy(&longBytes); longEntropy.open(QIODevice::ReadOnly);
+    require(moveEntryToTrash(freshRoot, freshTrash, freshRoot + "/" + longName, trashError, false, false, &longEntropy), "long name goes to trash");
+    const QFileInfoList wrapped = QDir(freshTrash).entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot);
+    require(wrapped.size() == 1 && wrapped.first().fileName().endsWith("_56789"), "long name wrapper has five hex suffix");
+    QFile originalName(wrapped.first().absoluteFilePath() + "/" + longName);
+    require(originalName.open(QIODevice::ReadOnly) && originalName.readAll() == "long filename content"
+            && !QFileInfo(freshRoot + "/" + longName).exists(), "wrapper retains exact original name and content");
+    originalName.close(); require(QFile::remove(originalName.fileName()) && QDir().rmdir(wrapped.first().absoluteFilePath()), "clean long fixture");
     require(QFile::remove(freshTrash + "/book_12345.epub") && QDir().rmdir(freshTrash), "remove test trash directory");
     require(QFile::link(root + "/Books", freshTrash), "trash symlink fixture");
     require(!ensureTrashDirectory(freshRoot, freshTrash), "symlink trash rejected");
@@ -334,6 +357,28 @@ int main(int argc, char **argv) {
         require(QFileInfo(protectedEntry).isDir(), "protected folder preserved");
     }
     QString moveError;
+    writeFile(root + "/race-source", "source");
+    require(renameNoReplaceInRoot(root, root + "/race-source", root + "/race-dest", collideAtRename) == EEXIST,
+            "destination created after preflight is never overwritten");
+    QFile raceDest(root + "/race-dest");
+    require(raceDest.open(QIODevice::ReadOnly) && raceDest.readAll() == "other" && QFileInfo(root + "/race-source").exists(),
+            "concurrent collision preserves both files"); raceDest.close();
+    require(renameNoReplaceInRoot(root, root + "/race-source", root + "/unsupported-dest", unsupportedRename) == ENOSYS
+            && QFileInfo(root + "/race-source").exists() && !QFileInfo(root + "/unsupported-dest").exists(),
+            "unsupported atomic rename fails without touching source");
+    require(::symlink(QFile::encodeName(root + "/race-source").constData(), QFile::encodeName(root + "/race-link").constData()) == 0,
+            "leaf link race fixture");
+    require(renameNoReplaceInRoot(root, root + "/race-link", root + "/race-target") == EPERM,
+            "no-replace rename rejects a substituted symlink leaf");
+    require(renameNoReplaceInRoot(root, root + "/race-source", root + "/alias/escape") != 0,
+            "descriptor traversal rejects symlink in destination parent");
+    swapParent = root + "/race-parent"; swapMoved = root + "/race-parent-moved"; swapOutside = tmp.path() + "/race-outside";
+    require(QDir().mkdir(swapParent) && QDir().mkdir(swapOutside), "parent swap directories");
+    writeFile(root + "/race-parent-source", "pinned");
+    require(renameNoReplaceInRoot(root, root + "/race-parent-source", swapParent + "/result", swapDestinationParent) == 0,
+            "rename uses opened parent despite pathname replacement");
+    require(QFileInfo(swapMoved + "/result").isFile() && !QFileInfo(swapOutside + "/result").exists(),
+            "swapped parent symlink cannot redirect destination");
     writeFile(root + "/to-move", "move");
     require(moveLocalEntry(root, root + "/to-move", root + "/moved", moveError), "normal move");
     require(moveLocalEntry(root, root + "/moved", trash + "/moved", moveError, true), "normal move to trash");

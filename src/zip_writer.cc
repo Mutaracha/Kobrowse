@@ -1,5 +1,6 @@
 #include "zip_writer.h"
 #include "file_policy.h"
+#include "atomic_file_ops.h"
 #include <QDataStream>
 #include <QDateTime>
 #include <QFile>
@@ -162,7 +163,8 @@ bool createZipArchive(const QString &root, const QString &destination,
         if (!writer.add(src, QFileInfo(src).fileName())) return cleanup();
     if (!writer.finish()) return cleanup();
     temporary.close();
-    if (!temporary.rename(destination)) { error = QString::fromUtf8("Не удалось сохранить архив"); return cleanup(); }
+    const int result = renameNoReplaceInRoot(root, temporary.fileName(), destination);
+    if (result) { error = atomicRenameError(result); return cleanup(); }
     temporary.setAutoRemove(false);
     return true;
 }

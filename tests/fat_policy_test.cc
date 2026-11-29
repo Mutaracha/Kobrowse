@@ -60,6 +60,20 @@ int main(int argc, char **argv) {
     require(!mayDeleteLocalEntry(root, trash, trash + "/../.kobo"), "trash traversal denied");
     require(!readOnlyLocalEntry(root, trash, trash + "/nested"), "trash contents remain selectable");
     require(mayDeleteLocalEntry(root, trash, trash + "/nested"), "trash contents can be deleted");
+    const QString longName = QString(250, QLatin1Char('x')) + ".txt";
+    QFile longFile(root + "/" + longName); require(longFile.open(QIODevice::WriteOnly) && longFile.write("long") == 4, "long FAT name fixture"); longFile.close();
+    QString error;
+    require(moveEntryToTrash(root, trash, longFile.fileName(), error), "FAT long name goes to trash without truncation");
+    const QFileInfoList wrappers = QDir(trash).entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot);
+    QString fullPath;
+    for (const QFileInfo &wrapper : wrappers)
+        if (QFileInfo(wrapper.absoluteFilePath() + "/" + longName).isFile()) fullPath = wrapper.absoluteFilePath() + "/" + longName;
+    QFile stored(fullPath);
+    require(!fullPath.isEmpty() && stored.open(QIODevice::ReadOnly) && stored.readAll() == "long", "FAT preserves exact long filename and content"); stored.close();
+    QFile raceFile(root + "/atomic-source"); require(raceFile.open(QIODevice::WriteOnly) && raceFile.write("source") == 6, "FAT atomic source"); raceFile.close();
+    QFile raceDest(root + "/atomic-dest"); require(raceDest.open(QIODevice::WriteOnly) && raceDest.write("keep") == 4, "FAT atomic target"); raceDest.close();
+    require(renameNoReplaceInRoot(root, raceFile.fileName(), raceDest.fileName()) == EEXIST, "FAT no-overwrite primitive supported");
+    require(raceDest.open(QIODevice::ReadOnly) && raceDest.readAll() == "keep" && QFileInfo(raceFile.fileName()).exists(), "FAT collision preserves both"); raceDest.close();
     require(sentinel.open(QIODevice::ReadOnly) && sentinel.readAll() == "keep", "sentinel unchanged");
     QTextStream(stdout) << "FAT protected-folder tests passed\n";
 }

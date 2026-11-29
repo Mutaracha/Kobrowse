@@ -3263,23 +3263,23 @@ private:
         QSet<QString> remaining;
         QString lastError;
         const int total = m_marked.size();
+        int wrappedCount = 0;
         for (const QString &src : m_marked) {
             if (isProtected(src) || !safeLocalPath(m_root, src)) {
                 remaining.insert(src); lastError = u8("Источник защищён или недоступен: ") + QFileInfo(src).fileName(); continue;
             }
-            const QFileInfo fi(src);
-            QString dst, error;
-            if (!trashDestination(m_trash, fi.fileName(), fi.isDir(), dst, error)
-                || !moveLocalEntry(m_root, src, dst, error, true, ALLOW_ADDS, m_allowKobo)) {
+            QString error; bool wrapped = false;
+            if (!moveEntryToTrash(m_root, m_trash, src, error, ALLOW_ADDS, m_allowKobo, nullptr, &wrapped)) {
                 remaining.insert(src); lastError = error;
-            } else removeClipboardTree(src);
+            } else { removeClipboardTree(src); if (wrapped) ++wrappedCount; }
         }
         ::sync();
         klog(u8("trash move total=%1 failed=%2").arg(m_marked.size()).arg(remaining.size()));
         clearSelection();
         load();
         if (!remaining.isEmpty()) showMessage(u8("Не удалено в корзину: %1 из %2. ").arg(remaining.size()).arg(total) + lastError);
-        else showMessage(u8("Удалено в корзину: %1").arg(total));
+        else showMessage(wrappedCount ? u8("Удалено: %1. Длинные имена сохранены внутри папок в корзине: %2").arg(total).arg(wrappedCount)
+                                      : u8("Удалено в корзину: %1").arg(total));
     }
 
     void updateSortHeader() {

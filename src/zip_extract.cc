@@ -82,23 +82,6 @@ private:
     int fd = -1;
 };
 
-// Linux's no-replace rename avoids overwriting an entry created concurrently.
-// Old Kobo toolchains may not define SYS_renameat2, even if the kernel does.
-int renameNoReplace(const QString &from, const QString &to) {
-#if defined(SYS_renameat2)
-    const long number = SYS_renameat2;
-#elif defined(__arm__)
-    const long number = 382;
-#else
-    return ENOSYS;
-#endif
-#if defined(SYS_renameat2) || defined(__arm__)
-    const int result = int(::syscall(number, AT_FDCWD, QFile::encodeName(from).constData(),
-                                     AT_FDCWD, QFile::encodeName(to).constData(), 1U));
-    return result == 0 ? 0 : errno;
-#endif
-}
-
 bool cleanupStage(const QString &root, const QString &path, QString &error, const ZipExtractHooks *hooks) {
     const bool ok = hooks && hooks->cleanup ? hooks->cleanup(root, path) : removeTreeNoFollow(root, path);
     if (!ok) error += QString::fromUtf8("; временная папка сохранена: ") + path;
@@ -230,7 +213,7 @@ bool extractZipArchive(const QString &root, const QString &archive, QString &pub
             }
             if (occupied) continue;
             const int result = hooks && hooks->publish ? hooks->publish(entry.absoluteFilePath(), target)
-                                                        : renameNoReplace(entry.absoluteFilePath(), target);
+                                                        : renameNoReplaceInRoot(root, entry.absoluteFilePath(), target);
             if (result == 0) { success = true; break; }
             if (result == EEXIST || result == ENOTEMPTY) continue;
             if (result == ENOSYS || result == EINVAL || result == EOPNOTSUPP) {
