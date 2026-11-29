@@ -261,6 +261,7 @@ class SettingsUiTest {
         QFile::remove(first); QFile::remove(second); w.load();
     }
     static void testFileDates(KobrowseWindow &w) {
+        QTextStream(stderr) << "date test: begin\n";
         const QString file = w.m_root + "/date-file.txt", folder = w.m_root + "/date-folder";
         QFile f(file); require(f.open(QIODevice::WriteOnly) && f.write("date") == 4, "date file fixture"); f.close();
         require(QDir().mkdir(folder), "date folder fixture");
@@ -268,6 +269,7 @@ class SettingsUiTest {
         require(::utime(QFile::encodeName(file).constData(), &times) == 0
                 && ::utime(QFile::encodeName(folder).constData(), &times) == 0, "set known modification dates");
         w.m_path = w.m_root; w.clearSelection(); w.load();
+        QTextStream(stderr) << "date test: loaded\n";
         for (const QString &path : QStringList() << file << folder) {
             QTreeWidgetItem *row = nullptr;
             for (int i = 0; i < w.m_list->topLevelItemCount(); ++i)
@@ -278,16 +280,20 @@ class SettingsUiTest {
                     && row->data(0, ROLE_DETAIL).toString().startsWith(modified.toString("dd.MM.yyyy hh:mm")),
                     "list and row details show modification time, not creation time");
         }
+        QTextStream(stderr) << "date test: rows checked\n";
         w.m_info->hide(); w.m_marked.insert(folder); w.m_selectionOrder << folder; w.showInfo();
+        QTextStream(stderr) << "date test: folder shown\n";
         const QString folderInfo = w.m_info->text();
         const QDateTime created = fileBirthTime(folder);
         require(folderInfo.contains(QString::fromUtf8("Создана: ") + (created.isValid()
                     ? created.toString("dd.MM.yyyy hh:mm") : QString::fromUtf8("недоступна")))
                 && folderInfo.contains(QString::fromUtf8("Изменена: ") + QFileInfo(folder).lastModified().toString("dd.MM.yyyy hh:mm")),
                 "folder info displays creation if available and actual modification separately");
+        QTextStream(stderr) << "date test: folder checked\n";
         w.clearSelection(); w.m_info->hide(); w.m_marked.insert(file); w.m_selectionOrder << file; w.showInfo();
         require(w.m_info->text().contains(QString::fromUtf8("Изменён: ") + QFileInfo(file).lastModified().toString("dd.MM.yyyy hh:mm"))
                 && !w.m_info->text().contains(QString::fromUtf8("Создана:")), "file information shows modification");
+        QTextStream(stderr) << "date test: file checked\n";
         w.clearSelection(); require(QFile::remove(file) && QDir().rmdir(folder), "clean date fixtures"); w.load();
     }
     static void testBookOpening(KobrowseWindow &w) {
