@@ -67,7 +67,13 @@ inline bool ensureTrashDirectory(const QString &root, const QString &trash) {
     if (QDir::cleanPath(QFileInfo(trash).absoluteFilePath()) !=
         QDir::cleanPath(QFileInfo(root).absoluteFilePath()) + QLatin1String("/.kobrowse_trash")) return false;
     if (!safeLocalPath(root, trash, true)) return false;
-    if (!QFileInfo(trash).exists() && !QDir(root).mkdir(QLatin1String(".kobrowse_trash"))) return false;
+    if (!QFileInfo(trash).exists()) {
+        const int fd = openLocalDirectoryFd(root, root);
+        if (fd < 0) return false;
+        const int result = ::mkdirat(fd, ".kobrowse_trash", 0700);
+        const int failure = errno; ::close(fd);
+        if (result != 0 && failure != EEXIST) return false;
+    }
     return safeLocalPath(root, trash) && QFileInfo(trash).isDir();
 }
 
@@ -316,8 +322,12 @@ inline bool createLocalDirectory(const QString &root, const QString &parent, con
         || QFileInfo(dest).exists() || QFileInfo(dest).isSymLink()) {
         error = QString::fromUtf8("Имя уже занято или недоступно"); return false;
     }
-    // mkdir is atomic: unlike mkpath it never succeeds for a pre-existing entry.
-    if (!QDir(parent).mkdir(name)) { error = QString::fromUtf8("Не удалось создать папку"); return false; }
+    // Reserve the name atomically in the opened parent, without following links.
+    const int fd = openLocalDirectoryFd(root, parent);
+    if (fd < 0) { error = QString::fromUtf8("Папка недоступна для изменений"); return false; }
+    const int result = ::mkdirat(fd, QFile::encodeName(name).constData(), 0777);
+    ::close(fd);
+    if (result != 0) { error = QString::fromUtf8("Не удалось создать папку"); return false; }
     return true;
 }
 

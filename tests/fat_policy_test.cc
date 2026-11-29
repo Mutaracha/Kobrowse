@@ -70,6 +70,17 @@ int main(int argc, char **argv) {
         if (QFileInfo(wrapper.absoluteFilePath() + "/" + longName).isFile()) fullPath = wrapper.absoluteFilePath() + "/" + longName;
     QFile stored(fullPath);
     require(!fullPath.isEmpty() && stored.open(QIODevice::ReadOnly) && stored.readAll() == "long", "FAT preserves exact long filename and content"); stored.close();
+    const QString unicodeName = QString(125, QChar(0x044f)) + ".txt";
+    QFile unicodeFile(root + "/" + unicodeName);
+    require(unicodeFile.open(QIODevice::WriteOnly) && unicodeFile.write("utf8") == 4, "FAT unicode long name fixture"); unicodeFile.close();
+    require(moveEntryToTrash(root, trash, unicodeFile.fileName(), error), "FAT unicode long name goes to trash");
+    const QFileInfoList unicodeWrappers = QDir(trash).entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot);
+    QString unicodePath;
+    for (const QFileInfo &wrapper : unicodeWrappers)
+        if (QFileInfo(wrapper.absoluteFilePath() + "/" + unicodeName).isFile()) unicodePath = wrapper.absoluteFilePath() + "/" + unicodeName;
+    QFile unicodeStored(unicodePath);
+    require(!unicodePath.isEmpty() && unicodeStored.open(QIODevice::ReadOnly) && unicodeStored.readAll() == "utf8",
+            "FAT keeps unicode long filename and content"); unicodeStored.close();
     QFile raceFile(root + "/atomic-source"); require(raceFile.open(QIODevice::WriteOnly) && raceFile.write("source") == 6, "FAT atomic source"); raceFile.close();
     QFile raceDest(root + "/atomic-dest"); require(raceDest.open(QIODevice::WriteOnly) && raceDest.write("keep") == 4, "FAT atomic target"); raceDest.close();
     require(renameNoReplaceInRoot(root, raceFile.fileName(), raceDest.fileName()) == EEXIST, "FAT no-overwrite primitive supported");
