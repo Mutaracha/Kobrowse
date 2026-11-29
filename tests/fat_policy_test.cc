@@ -9,6 +9,7 @@
 #include <linux/msdos_fs.h>
 #include <unistd.h>
 
+static int oldKernel(int, const char *, int, const char *) { return ENOSYS; }
 static void require(bool ok, const char *message) {
     if (!ok) { QTextStream(stderr) << "FAIL: " << message << '\n'; std::exit(1); }
 }
@@ -85,6 +86,12 @@ int main(int argc, char **argv) {
     QFile raceDest(root + "/atomic-dest"); require(raceDest.open(QIODevice::WriteOnly) && raceDest.write("keep") == 4, "FAT atomic target"); raceDest.close();
     require(renameNoReplaceInRoot(root, raceFile.fileName(), raceDest.fileName()) == EEXIST, "FAT no-overwrite primitive supported");
     require(raceDest.open(QIODevice::ReadOnly) && raceDest.readAll() == "keep" && QFileInfo(raceFile.fileName()).exists(), "FAT collision preserves both"); raceDest.close();
+    QFile fallback(root + "/old-kernel-source"); require(fallback.open(QIODevice::WriteOnly) && fallback.write("keep") == 4, "FAT fallback fixture"); fallback.close();
+    require(renameNoReplaceInRoot(root, fallback.fileName(), root + "/old-kernel-dest", oldKernel) == 0,
+            "FAT old-kernel reservation fallback works");
+    require(QDir().mkdir(root + "/old-kernel-dir")
+            && renameNoReplaceInRoot(root, root + "/old-kernel-dir", root + "/old-kernel-dir-dest", oldKernel) == 0,
+            "FAT old-kernel directory fallback works");
     require(sentinel.open(QIODevice::ReadOnly) && sentinel.readAll() == "keep", "sentinel unchanged");
     QTextStream(stdout) << "FAT protected-folder tests passed\n";
 }

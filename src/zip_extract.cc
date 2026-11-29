@@ -220,7 +220,9 @@ bool extractZipArchive(const QString &root, const QString &archive, QString &pub
                 success = copyReserved(root, entry.absoluteFilePath(), target, partial, error, hooks);
                 break;
             }
-            error = QString::fromUtf8("Не удалось опубликовать файл"); break;
+            if (result == EUCLEAN) { partial = true; error = atomicRenameError(result); }
+            else error = QString::fromUtf8("Не удалось опубликовать файл");
+            break;
         }
         if (!success) {
             if (error.isEmpty()) error = QString::fromUtf8("Не удалось выбрать свободное имя");

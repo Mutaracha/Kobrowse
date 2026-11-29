@@ -35,6 +35,11 @@ static int collideAtRename(int fromFd, const char *from, int toFd, const char *t
     return kernelRenameNoReplace(fromFd, from, toFd, to);
 }
 static int unsupportedRename(int, const char *, int, const char *) { return ENOSYS; }
+static void replaceReservation(int fd, const char *name) {
+    ::unlinkat(fd, name, 0);
+    const int replacement = ::openat(fd, name, O_WRONLY | O_CREAT | O_EXCL, 0600);
+    if (replacement >= 0) { ::write(replacement, "other", 5); ::close(replacement); }
+}
 static QString swapParent, swapMoved, swapOutside;
 static int swapDestinationParent(int fromFd, const char *from, int toFd, const char *to) {
     if (::rename(QFile::encodeName(swapParent).constData(), QFile::encodeName(swapMoved).constData()) != 0) return errno;
@@ -363,9 +368,17 @@ int main(int argc, char **argv) {
     QFile raceDest(root + "/race-dest");
     require(raceDest.open(QIODevice::ReadOnly) && raceDest.readAll() == "other" && QFileInfo(root + "/race-source").exists(),
             "concurrent collision preserves both files"); raceDest.close();
-    require(renameNoReplaceInRoot(root, root + "/race-source", root + "/unsupported-dest", unsupportedRename) == ENOSYS
-            && QFileInfo(root + "/race-source").exists() && !QFileInfo(root + "/unsupported-dest").exists(),
-            "unsupported atomic rename fails without touching source");
+    require(renameNoReplaceInRoot(root, root + "/race-source", root + "/fallback-target", unsupportedRename, replaceReservation) == ESTALE
+            && QFileInfo(root + "/race-source").exists(), "fallback detects substituted reservation");
+    QFile replacement(root + "/fallback-target"); require(replacement.open(QIODevice::ReadOnly) && replacement.readAll() == "other",
+            "fallback keeps substituted file"); replacement.close();
+    writeFile(root + "/fallback-source", "fallback");
+    require(renameNoReplaceInRoot(root, root + "/fallback-source", root + "/unsupported-dest", unsupportedRename) == 0
+            && !QFileInfo(root + "/fallback-source").exists() && QFileInfo(root + "/unsupported-dest").exists(),
+            "old-kernel fallback reserves and moves file");
+    require(QDir().mkdir(root + "/fallback-dir"), "fallback directory fixture");
+    require(renameNoReplaceInRoot(root, root + "/fallback-dir", root + "/fallback-moved", unsupportedRename) == 0
+            && QFileInfo(root + "/fallback-moved").isDir(), "old-kernel fallback reserves and moves directory");
     require(::symlink(QFile::encodeName(root + "/race-source").constData(), QFile::encodeName(root + "/race-link").constData()) == 0,
             "leaf link race fixture");
     require(renameNoReplaceInRoot(root, root + "/race-link", root + "/race-target") == EPERM,
