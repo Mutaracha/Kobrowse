@@ -6,6 +6,7 @@
 #include <QTouchDevice>
 #include <QStandardItemModel>
 #include <cstdlib>
+#include <utime.h>
 
 class FakeBrightness : public BrightnessBackend {
 public:
@@ -258,6 +259,36 @@ class SettingsUiTest {
         w.clearSelection();
         require(center->text().contains("local") && !free->isHidden(), "clearing selection restores build and free space");
         QFile::remove(first); QFile::remove(second); w.load();
+    }
+    static void testFileDates(KobrowseWindow &w) {
+        const QString file = w.m_root + "/date-file.txt", folder = w.m_root + "/date-folder";
+        QFile f(file); require(f.open(QIODevice::WriteOnly) && f.write("date") == 4, "date file fixture"); f.close();
+        require(QDir().mkdir(folder), "date folder fixture");
+        struct utimbuf times; times.actime = 946728000; times.modtime = 946728000;
+        require(::utime(QFile::encodeName(file).constData(), &times) == 0
+                && ::utime(QFile::encodeName(folder).constData(), &times) == 0, "set known modification dates");
+        w.m_path = w.m_root; w.clearSelection(); w.load();
+        for (const QString &path : QStringList() << file << folder) {
+            QTreeWidgetItem *row = nullptr;
+            for (int i = 0; i < w.m_list->topLevelItemCount(); ++i)
+                if (w.m_list->topLevelItem(i)->data(0, ROLE_PATH).toString() == path) row = w.m_list->topLevelItem(i);
+            const QDateTime modified = QFileInfo(path).lastModified();
+            require(row && modified.isValid()
+                    && row->data(0, ROLE_DATE).toString() == modified.toString("dd.MM.yy\nhh:mm")
+                    && row->data(0, ROLE_DETAIL).toString().startsWith(modified.toString("dd.MM.yyyy hh:mm")),
+                    "list and row details show modification time, not creation time");
+        }
+        w.m_info->hide(); w.m_marked.insert(folder); w.m_selectionOrder << folder; w.showInfo();
+        const QString folderInfo = w.m_info->text();
+        const QDateTime created = fileBirthTime(folder);
+        require(folderInfo.contains(QString::fromUtf8("Создана: ") + (created.isValid()
+                    ? created.toString("dd.MM.yyyy hh:mm") : QString::fromUtf8("недоступна")))
+                && folderInfo.contains(QString::fromUtf8("Изменена: ") + QFileInfo(folder).lastModified().toString("dd.MM.yyyy hh:mm")),
+                "folder info displays creation if available and actual modification separately");
+        w.clearSelection(); w.m_info->hide(); w.m_marked.insert(file); w.m_selectionOrder << file; w.showInfo();
+        require(w.m_info->text().contains(QString::fromUtf8("Изменён: ") + QFileInfo(file).lastModified().toString("dd.MM.yyyy hh:mm"))
+                && !w.m_info->text().contains(QString::fromUtf8("Создана:")), "file information shows modification");
+        w.clearSelection(); require(QFile::remove(file) && QDir().rmdir(folder), "clean date fixtures"); w.load();
     }
     static void testBookOpening(KobrowseWindow &w) {
         require(bookOpenAllowedFor("0", "x,x,4.38.23828") == false
@@ -783,6 +814,7 @@ public:
         w.m_path = w.m_root;
         w.m_clip.clear(); w.clearSelection();
         testSelection(w);
+        testFileDates(w);
         testSwipeWrap(w);
         testBrightness(w);
         testExtractAndLogging(w);

@@ -68,6 +68,7 @@
 #include "sleep_policy.h"
 #include "sleep_lifecycle.h"
 #include "file_policy.h"
+#include "file_dates.h"
 #include "file_mutations.h"
 #include "zip_writer.h"
 #include "zip_extract.h"
@@ -2895,7 +2896,13 @@ private:
         } else {
             t += u8("Размер: %1 (%2 байт)\n").arg(humanSize(fi.size())).arg(fi.size());
         }
-        t += u8("Изменён: ") + fi.lastModified().toString(u8("dd.MM.yyyy hh:mm")) + u8("\n");
+        if (fi.isDir() && !fi.isSymLink()) {
+            const QDateTime created = fileBirthTime(fi.absoluteFilePath());
+            t += u8("Создана: ") + (created.isValid() ? created.toString(u8("dd.MM.yyyy hh:mm")) : u8("недоступна")) + u8("\n");
+        }
+        const QDateTime modified = fi.lastModified();
+        t += (fi.isDir() && !fi.isSymLink() ? u8("Изменена: ") : u8("Изменён: "))
+            + (modified.isValid() ? modified.toString(u8("dd.MM.yyyy hh:mm")) : u8("недоступна")) + u8("\n");
         t += u8("Где: ") + fi.absolutePath();
         m_info->setText(t);
         m_info->show();

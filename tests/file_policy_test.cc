@@ -1,4 +1,5 @@
 #include "../src/file_policy.h"
+#include "../src/file_dates.h"
 #include "../src/file_mutations.h"
 #include "../src/pagination.h"
 #include "../src/home_folder.h"
@@ -46,12 +47,30 @@ static int swapDestinationParent(int fromFd, const char *from, int toFd, const c
     if (::symlink(QFile::encodeName(swapOutside).constData(), QFile::encodeName(swapParent).constData()) != 0) return errno;
     return kernelRenameNoReplace(fromFd, from, toFd, to);
 }
+static int birthFixtureMode = 0;
+static int fakeBirthTime(const QByteArray &, void *raw) {
+    if (birthFixtureMode == 1) return -1;
+    unsigned char *data = static_cast<unsigned char *>(raw);
+    const quint32 mask = birthFixtureMode == 2 ? 0 : 0x800U;
+    const qint64 seconds = birthFixtureMode == 4 ? std::numeric_limits<qint64>::max() : qint64(1600000000);
+    const quint32 nsec = birthFixtureMode == 3 ? 1000000000U : 123000000U;
+    std::memcpy(data, &mask, sizeof mask); std::memcpy(data + 0x50, &seconds, sizeof seconds);
+    std::memcpy(data + 0x58, &nsec, sizeof nsec);
+    return 0;
+}
 static bool contains(const QFileInfoList &entries, const QString &name) {
     for (const QFileInfo &item : entries) if (item.fileName() == name) return true;
     return false;
 }
 int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
+    birthFixtureMode = 0;
+    require(fileBirthTime("/fixture", fakeBirthTime).toMSecsSinceEpoch() == 1600000000123LL, "creation time reads statx birth timestamp");
+    for (int mode = 1; mode <= 4; ++mode) {
+        birthFixtureMode = mode;
+        require(!fileBirthTime("/fixture", fakeBirthTime).isValid(), "unsupported, missing or invalid birth time stays unavailable");
+    }
+    require(!fileBirthTime(QString::fromLatin1("a\0b", 3), fakeBirthTime).isValid(), "NUL path rejected");
     QString zipError;
     ZipPathManifest manifest;
     require(manifest.add("books/book.epub", false, false, zipError), "zip normal nested name");
