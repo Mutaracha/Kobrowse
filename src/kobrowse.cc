@@ -3080,7 +3080,7 @@ private:
         }
         QString err, warning;
         QStringList remaining;
-        int done = 0;
+        int done = 0, alreadyHere = 0;
         for (const QString &src : m_clip) {
             err.clear();
             const QFileInfo fi(src);
@@ -3093,7 +3093,7 @@ private:
                 warning = u8("Папку нельзя вставить в саму себя");
                 remaining << src; continue;
             }
-            if (m_clipCut && fi.absolutePath() == m_path) { ++done; continue; }
+            if (m_clipCut && fi.absolutePath() == m_path) { ++alreadyHere; continue; }
             if (!m_clipCut && !safeCopyTree(m_root, src)) {
                 warning = u8("Не удалось копировать: ссылка или недоступный файл в ") + fi.fileName();
                 remaining << src; continue;
@@ -3113,8 +3113,10 @@ private:
         klog(u8("paste %1: completed=%2 failed=%3")
              .arg(m_clipCut ? u8("move") : u8("copy")).arg(done).arg(remaining.size()));
         clearSelection(); load();
-        if (!remaining.isEmpty()) showMessage(u8("Не выполнено: %1 из %2. ").arg(remaining.size()).arg(done + remaining.size()) + warning);
+        if (!remaining.isEmpty()) showMessage(u8("Не выполнено: %1 из %2. ").arg(remaining.size()).arg(done + alreadyHere + remaining.size()) + warning);
         else if (!warning.isEmpty()) showMessage(warning);
+        else if (alreadyHere) showMessage(done ? u8("Перемещено: %1; уже в этой папке: %2").arg(done).arg(alreadyHere)
+                                              : u8("Уже в этой папке: %1").arg(alreadyHere));
         else showMessage(m_clipCut ? u8("Перемещено: %1").arg(done) : u8("Скопировано: %1").arg(done));
     }
 

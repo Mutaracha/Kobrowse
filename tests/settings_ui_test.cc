@@ -382,7 +382,14 @@ class SettingsUiTest {
         w.runMenuAction(KobrowseWindow::ActPaste);
         require(w.m_workText->text().contains(QString::fromUtf8("Перемещение")), "move progress distinguished");
         finishWork(w);
-        require(w.m_marked.isEmpty() && w.m_clip.isEmpty() && QFileInfo(source).exists(), "cut to same directory is safe and deselects");
+        require(w.m_marked.isEmpty() && w.m_clip.isEmpty() && QFileInfo(source).exists()
+                && w.m_footerNotice->text().contains(QString::fromUtf8("Уже в этой папке")), "cut to same directory is safe and reports no-op");
+        const QString missing = w.m_root + "/unavailable-cut";
+        w.m_clip = QStringList() << missing; w.m_clipCut = true;
+        w.m_marked.insert(selected); w.m_selectionOrder << selected;
+        w.runMenuAction(KobrowseWindow::ActPaste); finishWork(w);
+        require(w.m_marked.isEmpty() && w.m_clip == (QStringList() << missing)
+                && w.m_footerNotice->text().contains(QString::fromUtf8("Не выполнено")), "failed move retains clipboard for retry and clears selection");
 
         const bool previousTrash = TRASH_ENABLED; TRASH_ENABLED = true;
         require(!QFileInfo(w.m_trash).exists(), "trash initially absent in fixture");
