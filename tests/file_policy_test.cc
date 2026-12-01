@@ -40,6 +40,8 @@ static int collideAtRename(int fromFd, const char *from, int toFd, const char *t
     return kernelRenameNoReplace(fromFd, from, toFd, to);
 }
 static int unsupportedRename(int, const char *, int, const char *) { return ENOSYS; }
+static int failedMove(int, const char *, int, const char *) { return EIO; }
+static int crossDeviceMove(int, const char *, int, const char *) { return EXDEV; }
 static void replaceReservation(int fd, const char *name) {
     ::unlinkat(fd, name, 0);
     const int replacement = ::openat(fd, name, O_WRONLY | O_CREAT | O_EXCL, 0600);
@@ -297,6 +299,22 @@ int main(int argc, char **argv) {
     const QString sourceDir = root + "/Copy source";
     const QString destDir = root + "/Copy destination";
     require(QDir().mkpath(sourceDir + "/sub") && QDir().mkpath(destDir), "copy fixtures");
+    const QString moveSource = sourceDir + "/move-source", moveDest = destDir + "/moved";
+    writeFile(moveSource, "move contents");
+    QString moveError;
+    require(!moveLocalEntry(root, moveSource, moveDest, moveError, false, false, false, failedMove)
+            && QFileInfo(moveSource).isFile() && !QFileInfo(moveDest).exists(), "move failure preserves source without destination");
+    require(!moveLocalEntry(root, moveSource, moveDest, moveError, false, false, false, crossDeviceMove)
+            && QFileInfo(moveSource).isFile() && !QFileInfo(moveDest).exists(), "cross-device failure never deletes source");
+    writeFile(moveDest, "other contents");
+    require(!moveLocalEntry(root, moveSource, moveDest, moveError) && QFileInfo(moveSource).isFile(), "move collision preserves source");
+    QFile collision(moveDest);
+    require(collision.open(QIODevice::ReadOnly) && collision.readAll() == "other contents", "move collision preserves destination"); collision.close();
+    require(QFile::remove(moveDest), "remove move collision fixture");
+    require(moveLocalEntry(root, moveSource, moveDest, moveError) && !QFileInfo(moveSource).exists(), "rename move succeeds");
+    QFile moved(moveDest);
+    require(moved.open(QIODevice::ReadOnly) && moved.readAll() == "move contents", "renamed destination has original bytes"); moved.close();
+    require(QFile::remove(moveDest), "remove moved fixture");
     writeFile(sourceDir + "/first", "first");
     writeFile(sourceDir + "/sub/.hidden", "hidden");
     writeFile(destDir + "/result.kobrowse_tmp", "user data");

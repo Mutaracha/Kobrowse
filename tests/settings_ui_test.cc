@@ -133,6 +133,31 @@ class SettingsUiTest {
         require(QColor(address.pixel(0, address.height() / 2)) == QColor(Qt::black)
                 && QColor(address.pixel(3, address.height() / 2)) == QColor(80, 80, 80), "address has black outer and gray inner frame");
     }
+    static void testOperationDetails(KobrowseWindow &w) {
+        w.showOperationDetail(QString::fromUtf8("Короткое сообщение")); QApplication::processEvents();
+        require(w.m_operationInfo->isVisible(), "operation report appears");
+        const int shortHeight = w.m_operationInfo->height();
+        const int footerY = w.m_footerLine->y(), navY = w.m_nav->y();
+        const int gap = w.m_footerLine->y() - (w.m_operationInfo->y() + w.m_operationInfo->height());
+        QStringList lines;
+        for (int i = 0; i < 120; ++i) lines << QString::fromUtf8("Файл %1: длинная строка с результатом операции").arg(i);
+        const QString report = lines.join("\n");
+        w.showOperationDetail(report); QApplication::processEvents();
+        require(w.m_operationInfo->toPlainText() == report, "long operation report is not truncated");
+        require(w.m_operationInfo->height() > shortHeight && w.m_operationInfo->height() <= w.height() / 2,
+                "long report grows upwards to bounded height");
+        require(w.m_footerLine->y() == footerY && w.m_nav->y() == navY
+                && w.m_footerLine->y() - (w.m_operationInfo->y() + w.m_operationInfo->height()) == gap,
+                "report keeps footer and bottom spacing fixed");
+        require(w.m_operationInfo->verticalScrollBar()->maximum() > 0, "long report can scroll");
+        const QPoint p = w.m_operationInfo->viewport()->mapTo(&w, w.m_operationInfo->viewport()->rect().center());
+        touch(w, QEvent::TouchBegin, p); touch(w, QEvent::TouchUpdate, p - QPoint(0, 100));
+        touch(w, QEvent::TouchEnd, p - QPoint(0, 100));
+        require(w.m_operationInfo->verticalScrollBar()->value() > 0 && w.m_operationInfo->isVisible(),
+                "finger drag scrolls report without closing it");
+        touch(w, QEvent::TouchBegin, p); touch(w, QEvent::TouchEnd, p);
+        require(!w.m_operationInfo->isVisible(), "tap closes report");
+    }
     static void testFooter(KobrowseWindow &w) {
         const std::vector<int> originalPages = w.m_pageStarts;
         const int originalIndex = w.m_pageIndex, oldFiles = w.m_fileCount, oldDirs = w.m_dirCount;
@@ -516,6 +541,9 @@ class SettingsUiTest {
         require(w.m_marked.isEmpty() && QFileInfo(w.m_root + "/operation-source (2).txt").isFile()
                 && w.m_footerNotice->text().contains(QString::fromUtf8("Не выполнено: 1 из 2")),
                 "partial copy failure survives later success and clears selection");
+        require(w.m_operationInfo->isVisible() && w.m_operationInfo->toPlainText().contains("missing-source")
+                && w.m_operationInfo->toPlainText().contains("operation-source (2).txt"),
+                "partial report includes failed and completed entries");
         w.m_clip = QStringList() << source; w.m_clipCut = true;
         w.m_marked.insert(selected); w.m_selectionOrder << selected;
         w.runMenuAction(KobrowseWindow::ActPaste);
@@ -866,7 +894,7 @@ public:
                 "closing rename cancels selection without changing file");
         QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
         require(cancelledForm.isNull(), "cancelled form destroyed"); QFile::remove(renamePath);
-        testFolderIcons(w); testRowSeparators(w); testNames(w); testPathLabel(w); testFooter(w); testTouchFeedback(w);
+        testFolderIcons(w); testRowSeparators(w); testNames(w); testPathLabel(w); testFooter(w); testOperationDetails(w); testTouchFeedback(w);
         require(w.m_sortButtons.size() == 3 && w.m_sortButtons[0]->text().contains(QString::fromUtf8("↑")), "default sort header");
         const QPoint sortTap = w.m_sortButtons[1]->mapTo(&w, w.m_sortButtons[1]->rect().center());
         touch(w, QEvent::TouchBegin, sortTap); touch(w, QEvent::TouchEnd, sortTap); QApplication::processEvents();

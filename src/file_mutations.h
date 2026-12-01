@@ -118,7 +118,8 @@ inline bool trashDestination(const QString &trash, const QString &name, bool isD
 // Moves may target the normal user area, or the trash root for a trash action.
 // Trash contents may be moved out, but never the trash root or other protected entries.
 inline bool moveLocalEntry(const QString &root, const QString &source, const QString &dest,
-                           QString &error, bool toTrash = false, bool allowAdds = false, bool allowKobo = false) {
+                           QString &error, bool toTrash = false, bool allowAdds = false, bool allowKobo = false,
+                           AtomicRenameCall renameCall = nullptr) {
     const QString base = QDir::cleanPath(QFileInfo(root).absoluteFilePath());
     const QString src = QDir::cleanPath(QFileInfo(source).absoluteFilePath());
     const QString dst = QDir::cleanPath(QFileInfo(dest).absoluteFilePath());
@@ -133,7 +134,7 @@ inline bool moveLocalEntry(const QString &root, const QString &source, const QSt
         || (QFileInfo(src).isDir() && pathWithin(parent, src))) {
         error = QString::fromUtf8("Источник или место назначения защищены или недоступны"); return false;
     }
-    const int result = renameNoReplaceInRoot(base, src, dst);
+    const int result = renameNoReplaceInRoot(base, src, dst, renameCall);
     if (result) { error = atomicRenameError(result, dst); return false; }
     return true;
 }

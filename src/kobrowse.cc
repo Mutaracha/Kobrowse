@@ -34,6 +34,8 @@
 #include <QPainterPath>
 #include <QtMath>
 #include <QTextLayout>
+#include <QTextEdit>
+#include <QTextDocument>
 #include <QTextBoundaryFinder>
 #include <QPointer>
 #include <QPushButton>
@@ -2316,6 +2318,17 @@ public:
         m_info->hide();
         lay->addWidget(m_info);
 
+        // Long operation reports grow upwards and remain scrollable on e-ink.
+        m_operationInfo = new QTextEdit(this);
+        m_operationInfo->setObjectName(u8("operationInfo"));
+        m_operationInfo->setFont(fMsg); m_operationInfo->setReadOnly(true);
+        m_operationInfo->setTextInteractionFlags(Qt::NoTextInteraction);
+        m_operationInfo->setFocusPolicy(Qt::NoFocus);
+        m_operationInfo->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        m_operationInfo->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+        m_operationInfo->setStyleSheet(u8("QTextEdit#operationInfo{border:2px solid black;padding:10px;background:white;color:black;}"));
+        m_operationInfo->hide(); lay->addWidget(m_operationInfo);
+
         // Экран «Настройки» (kobrowse.ini): строки «название — значение — [−] [+]», внизу
         // Сохранить / По умолчанию / Отмена. Скрыт; на время показа прячутся список и кнопки.
         QFont settingsText = avenirFont();
@@ -2425,7 +2438,7 @@ public:
             load();
             m_busy = false; m_workOverlay->hide();
             if (!m_operationDetail.isEmpty()) {
-                m_info->setText(m_operationDetail.left(800)); m_info->show(); m_pageTimer.start(0);
+                showOperationDetail(m_operationDetail);
                 m_operationDetail.clear();
             }
             update(); if (m_list->isVisible()) m_list->viewport()->update();
@@ -2578,6 +2591,9 @@ protected:
             m_menuScrollStart = m_actions->verticalScrollBar()->value();
             m_settingsTouch = !m_confirm->isVisible() && m_settings->isVisible() && m_settingsScroll
                 && m_settingsScroll->viewport()->rect().contains(m_settingsScroll->viewport()->mapFrom(this, p));
+            m_operationInfoTouch = !m_confirm->isVisible() && m_operationInfo->isVisible()
+                && m_operationInfo->rect().contains(m_operationInfo->mapFrom(this, p));
+            if (m_operationInfoTouch) m_operationInfoScrollStart = m_operationInfo->verticalScrollBar()->value();
             m_activeSlider = nullptr;
             if (m_settingsTouch && !m_confirm->isVisible() && pts.size() == 1) {
                 QWidget *hit = childAt(p);
@@ -2646,6 +2662,11 @@ protected:
                 else m_activeSlider->move(m_activeSlider->mapFrom(this, p).x());
                 break;
             }
+            if (m_operationInfoTouch && !pts.isEmpty()) {
+                if ((p - m_pressPos).manhattanLength() > SWIPE_PX || pts.size() != 1) m_moved = true;
+                if (m_moved) m_operationInfo->verticalScrollBar()->setValue(m_operationInfoScrollStart - (p.y() - m_pressPos.y()));
+                break;
+            }
             if (m_settingsTouch && !pts.isEmpty()) {
                 if ((p - m_pressPos).manhattanLength() > SWIPE_PX) m_moved = true;
                 if (pts.size() >= 2) m_moved = true;
@@ -2699,6 +2720,10 @@ protected:
                 break;
             }
             m_holdTimer.stop(); m_holdPath.clear();
+            if (m_operationInfoTouch) {
+                if (!m_moved && !m_twoFinger && !pts.isEmpty()) { m_operationInfo->hide(); m_pageTimer.start(0); }
+                m_operationInfoTouch = false; m_twoFinger = false; break;
+            }
             if (m_twoFinger && m_swipeList) {
                 const int direction = pageSwipeDirection(0, int(m_twoCurrentY - m_twoStartY), SWIPE_PX);
                 if (direction) turnPage(direction, true);
@@ -2716,7 +2741,7 @@ protected:
             cancelBrightness(); m_brightnessConsumed = false;
             if (m_activeSlider) { m_activeSlider->cancel(); m_activeSlider = nullptr; }
             m_holdTimer.stop(); m_holdPath.clear();
-            m_twoFinger = false;
+            m_operationInfoTouch = false; m_twoFinger = false;
             break;
         }
         e->accept();
@@ -2898,6 +2923,7 @@ private:
 
     // Сведения об одном отмеченном файле/папке
     void showInfo() {
+        if (m_operationInfo->isVisible()) { m_operationInfo->hide(); m_pageTimer.start(0); return; }
         if (m_info->isVisible()) { m_info->hide(); return; }
         if (m_marked.size() > 1) {
             m_info->setText(u8("Выбрано элементов: %1").arg(m_marked.size()));
@@ -2974,7 +3000,7 @@ private:
     }
     void updateActions() {
         m_deviceStatus->setSelectionCount(m_marked.size());
-        m_info->hide();
+        m_info->hide(); m_operationInfo->hide();
         const bool show = m_menuRequested && !m_settings->isVisible() && !m_confirm->isVisible();
         if (!show) { if (m_actions->isVisible()) m_actions->hide(); return; }
         const int row = qMax(BTN_HEIGHT, QFontMetrics(m_actions->font()).height() + 24);
@@ -3093,8 +3119,22 @@ private:
             if (pathWithin(m_clip[i], path)) m_clip.removeAt(i);
     }
 
+    void showOperationDetail(const QString &text) {
+        m_info->hide();
+        m_operationInfo->setPlainText(text);
+        const int available = qMax(1, width() - 2 * GAP - 40);
+        const QRect bounds = QFontMetrics(m_operationInfo->font()).boundingRect(
+            QRect(0, 0, available, 10000000), Qt::TextWordWrap | Qt::AlignLeft, text);
+        const int minimum = QFontMetrics(m_operationInfo->font()).lineSpacing() + 28;
+        const int maximum = qMax(minimum, height() / 2);
+        m_operationInfo->setFixedHeight(qBound(minimum, bounds.height() + 28, maximum));
+        m_operationInfo->verticalScrollBar()->setValue(0);
+        m_operationInfo->show(); m_pageTimer.start(0);
+    }
+
     void startWork(const QString &text, const std::function<void()> &work) {
         if (m_busy) return;
+        m_operationInfo->hide();
         m_busy = true; m_work = work; m_operationDetail.clear(); m_holdTimer.stop();
         m_workText->setText(text); m_workOverlay->setGeometry(rect());
         m_workOverlay->show(); m_workOverlay->raise(); m_workOverlay->repaint();
@@ -3109,24 +3149,24 @@ private:
             clearSelection(); showMessage(u8("Сюда вставлять нельзя")); return;
         }
         QString err, warning;
-        QStringList remaining;
+        QStringList remaining, completedDetails, failedDetails;
         int done = 0, alreadyHere = 0;
         for (const QString &src : m_clip) {
             err.clear();
             const QFileInfo fi(src);
             if (!safeLocalPath(m_root, src) || readOnlyLocalEntry(m_root, m_trash, src, ALLOW_ADDS, m_allowKobo)) {
                 warning = u8("Недоступный или защищённый путь: ") + fi.fileName();
-                remaining << src; continue;
+                remaining << src; failedDetails << src + u8(" — ") + warning; continue;
             }
             const bool isDir = fi.isDir();
             if (isDir && pathWithin(m_path, src)) {
                 warning = u8("Папку нельзя вставить в саму себя");
-                remaining << src; continue;
+                remaining << src; failedDetails << src + u8(" — ") + warning; continue;
             }
             if (m_clipCut && fi.absolutePath() == m_path) { ++alreadyHere; continue; }
             if (!m_clipCut && !safeCopyTree(m_root, src)) {
                 warning = u8("Не удалось копировать: ссылка или недоступный файл в ") + fi.fileName();
-                remaining << src; continue;
+                remaining << src; failedDetails << src + u8(" — ") + warning; continue;
             }
             const QString dst = uniqueName(m_path, fi.fileName(), isDir);
             bool ok;
@@ -3135,16 +3175,23 @@ private:
             } else {
                 ok = copyStagedTree(m_root, src, dst, err, nullptr, ALLOW_ADDS, m_allowKobo);
             }
-            if (ok) { ++done; if (!err.isEmpty()) warning = err; }
-            else { remaining << src; warning = err; }
+            if (ok) {
+                ++done; completedDetails << src + u8(" → ") + dst;
+                if (!err.isEmpty()) { warning = err; failedDetails << err; }
+            } else { remaining << src; warning = err; failedDetails << src + u8(" — ") + err; }
         }
         ::sync();
         if (m_clipCut) m_clip = remaining;
         klog(u8("paste %1: completed=%2 failed=%3")
              .arg(m_clipCut ? u8("move") : u8("copy")).arg(done).arg(remaining.size()));
         clearSelection(); load();
-        if (!remaining.isEmpty()) showMessage(u8("Не выполнено: %1 из %2. ").arg(remaining.size()).arg(done + alreadyHere + remaining.size()) + warning);
-        else if (!warning.isEmpty()) showMessage(warning);
+        if (!failedDetails.isEmpty()) {
+            m_operationDetail = u8("Не выполнено или предупреждения:\n") + failedDetails.join(u8("\n"));
+            if (!completedDetails.isEmpty())
+                m_operationDetail += u8("\n\nВыполнено:\n") + completedDetails.join(u8("\n"));
+        }
+        if (!remaining.isEmpty()) showMessage(u8("Не выполнено: %1 из %2. Подробности выше").arg(remaining.size()).arg(done + alreadyHere + remaining.size()));
+        else if (!warning.isEmpty()) showMessage(u8("Выполнено с предупреждением; подробности выше"));
         else if (alreadyHere) showMessage(done ? u8("Перемещено: %1; уже в этой папке: %2").arg(done).arg(alreadyHere)
                                               : u8("Уже в этой папке: %1").arg(alreadyHere));
         else showMessage(m_clipCut ? u8("Перемещено: %1").arg(done) : u8("Скопировано: %1").arg(done));
@@ -3496,7 +3543,6 @@ private:
         if (!extractZipArchive(m_root, path, output, error, ALLOW_ADDS, nullptr, m_allowKobo)) {
             klog(u8("zip extract failed"));
             m_operationDetail = u8("Не удалось распаковать: ") + error;
-            if (m_operationDetail.size() > 800) m_operationDetail = m_operationDetail.left(760) + u8("… (подробности сокращены)");
             load(); showMessage(u8("Ошибка распаковки; подробности выше"));
         } else {
             ::sync(); klog(u8("zip extract complete"));
@@ -3852,7 +3898,7 @@ private:
         m_nav->setVisible(!on);
         m_toolbar->setVisible(!on);
         m_footerLine->setVisible(!on);
-        m_info->hide();
+        m_info->hide(); m_operationInfo->hide();
         if (m_footerNotice) m_footerNotice->setMessage(QString());
         if (m_settingsNotice) { m_settingsNotice->setMessage(QString()); m_settingsNotice->hide(); }
         m_settings->setVisible(on);
@@ -4048,6 +4094,9 @@ private:
     BrowserSort m_sort = SortName;
     bool m_sortAscending = true;
     QLabel       *m_info = nullptr;
+    QTextEdit    *m_operationInfo = nullptr;
+    bool          m_operationInfoTouch = false;
+    int           m_operationInfoScrollStart = 0;
     BrowserPathLabel *m_pathLabel = nullptr;
     FooterNotice *m_footerNotice = nullptr, *m_settingsNotice = nullptr;
     DeviceStatusBar *m_deviceStatus = nullptr;
