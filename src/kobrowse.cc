@@ -3273,6 +3273,10 @@ private:
         klog(u8("paste %1: completed=%2 failed=%3 cancelled=%4 suspended=%5")
              .arg(m_clipCut ? u8("move") : u8("copy")).arg(out.done).arg(out.failed)
              .arg(out.cancelled ? 1 : 0).arg(out.suspended ? 1 : 0));
+        // Причина отказа нужна в журнале: на устройстве пользователь видит
+        // только окно с итогом, а разбираться приходится по логу.
+        if (out.failed > 0 && !out.detail.isEmpty())
+            klog(u8("paste detail: %1").arg(QString(out.detail).replace(QLatin1Char('\n'), u8(" | "))));
         clearSelection(); load();
         if (!out.detail.isEmpty()) m_operationDetail = out.detail;
         if (out.suspended) {

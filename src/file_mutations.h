@@ -5,6 +5,7 @@
 #include <QTemporaryDir>
 #include <QDateTime>
 #include <cerrno>
+#include <cstring>
 
 // Walk and delete through directory descriptors, never following symlinks.
 // Concurrent leaf replacement can still race unlinkat; deletion is not atomic.
@@ -257,8 +258,17 @@ inline bool copyFileInChunks(const QString &src, const QString &dst, OperationCa
         if (hook) hook(cancel, total);
     }
     if (copyCancelled(cancel, error)) return false;
-    if (!output.flush() || !output.setPermissions(input.permissions())) {
-        error = QString::fromUtf8("Не удалось завершить копирование файла"); return false;
+    // Две причины различаются по тексту: на устройстве нужно знать, что именно
+    // не удалось — сбросить данные на карту или перенести права.
+    if (!output.flush()) {
+        error = QString::fromUtf8("Не удалось сбросить файл на диск (%1)")
+                .arg(QString::fromLocal8Bit(std::strerror(errno)));
+        return false;
+    }
+    if (!output.setPermissions(input.permissions())) {
+        error = QString::fromUtf8("Не удалось перенести права на файл (%1)")
+                .arg(QString::fromLocal8Bit(std::strerror(errno)));
+        return false;
     }
     return true;
 }

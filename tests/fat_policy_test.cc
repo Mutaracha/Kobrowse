@@ -130,6 +130,27 @@ int main(int argc, char **argv) {
     require(QDir().mkdir(root + "/old-kernel-dir")
             && renameNoReplaceInRoot(root, root + "/old-kernel-dir", root + "/old-kernel-dir-dest", oldKernel) == 0,
             "FAT old-kernel directory fallback works");
+    // Вставка на FAT: блочное копирование с токеном отмены — тот же путь, что
+    // и на устройстве: временный файл, сброс на диск, перенос прав, публикация.
+    {
+        require(QDir().mkpath(root + "/Books"), "copy destination on FAT");
+        QByteArray payload(1024 * 1024, 'c');
+        QFile copySource(root + "/copy-source.fb2");
+        require(copySource.open(QIODevice::WriteOnly) && copySource.write(payload) == payload.size(),
+                "chunked copy source on FAT");
+        copySource.close();
+        OperationCancel token;
+        QString copyError;
+        const bool copied = copyStagedTree(root, copySource.fileName(), root + "/Books/copied.fb2", copyError,
+                                           nullptr, false, false, &token, nullptr);
+        require(copied, copyError.toUtf8().constData());
+        QFile copyResult(root + "/Books/copied.fb2");
+        require(copyResult.open(QIODevice::ReadOnly) && copyResult.readAll() == payload,
+                "chunked copy keeps content on FAT");
+        copyResult.close();
+        require(QFile::remove(copyResult.fileName()) && QFile::remove(copySource.fileName()),
+                "chunked copy fixtures removed");
+    }
     require(sentinel.open(QIODevice::ReadOnly) && sentinel.readAll() == "keep", "sentinel unchanged");
     QTextStream(stdout) << "FAT protected-folder tests passed\n";
 }
