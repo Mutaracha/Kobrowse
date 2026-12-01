@@ -1952,9 +1952,6 @@ private:
             && t != QEvent::TouchCancel) return false;
         const QList<QTouchEvent::TouchPoint> pts = static_cast<QTouchEvent *>(e)->touchPoints();
         const QPoint p = pts.isEmpty() ? QPoint() : mapFromGlobal(pts.first().screenPos().toPoint());
-        // Новое касание снимает прошлое сообщение: замены по таймеру больше нет.
-        if (t == QEvent::TouchBegin && m_footerNotice && !m_footerNotice->text().isEmpty())
-            m_footerNotice->setMessage(QString());
         switch (t) {
         case QEvent::TouchBegin: {
             m_press.restart(); m_pressPos = p; m_moved = false; m_twoFinger = false;
@@ -2597,6 +2594,9 @@ protected:
         if (!touchEvent) return false;
         const QList<QTouchEvent::TouchPoint> pts = static_cast<QTouchEvent *>(e)->touchPoints();
         const QPoint p = pts.isEmpty() ? QPoint() : mapFromGlobal(pts.first().screenPos().toPoint());
+        // Новое касание снимает прошлое сообщение: замены по таймеру больше нет.
+        if (t == QEvent::TouchBegin && m_footerNotice && !m_footerNotice->text().isEmpty())
+            m_footerNotice->setMessage(QString());
         // Во время работы касания не доходят до списка. Отдельно распознаём
         // только кнопку отмены: она нужна сразу, а не после задержки.
         if (m_busy) {
