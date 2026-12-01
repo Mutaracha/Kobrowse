@@ -344,9 +344,54 @@ inline bool renameLocalEntry(const QString &root, const QString &source, const Q
     const QFileInfo fi(source);
     const QString dest = fi.absolutePath() + QLatin1Char('/') + name;
     if (dest == source) return true;
-    if (protectedLocalPath(root, dest, allowAdds, allowKobo) || !safeLocalPath(root, dest, true)
-        || QFileInfo(dest).exists() || QFileInfo(dest).isSymLink()) {
+    if (protectedLocalPath(root, dest, allowAdds, allowKobo) || !safeLocalPath(root, dest, true)) {
         error = QString::fromUtf8("Имя уже занято или недоступно"); return false;
+    }
+    if (QFileInfo(dest).exists() || QFileInfo(dest).isSymLink()) {
+        // On VFAT a case-only spelling resolves to the source itself. Never
+        // treat another directory entry (including a hard link) as that source.
+        const QString oldName = fi.fileName();
+        struct stat before, target;
+        QFileInfoList entries;
+        bool exactDestination = false, exactSource = false;
+        if (oldName.toCaseFolded() != name.toCaseFolded()
+            || !operationEntries(fi.absolutePath(), entries)
+            || ::lstat(QFile::encodeName(source).constData(), &before) != 0
+            || ::lstat(QFile::encodeName(dest).constData(), &target) != 0
+            || (!S_ISREG(before.st_mode) && !S_ISDIR(before.st_mode))
+            || before.st_dev != target.st_dev || before.st_ino != target.st_ino) {
+            error = QString::fromUtf8("Имя уже занято или недоступно"); return false;
+        }
+        for (const QFileInfo &entry : entries) {
+            if (entry.fileName() == name) exactDestination = true;
+            if (entry.fileName() == oldName) exactSource = true;
+        }
+        if (exactDestination || !exactSource) {
+            error = QString::fromUtf8("Имя уже занято или недоступно"); return false;
+        }
+        // Rename via a private directory: a direct case-only rename can be a
+        // no-op on VFAT. Preserve the staged entry if final rename and rollback
+        // both fail; never recursively remove it.
+        QTemporaryDir temporary(fi.absolutePath() + QLatin1String("/.kobrowse-rename-XXXXXX"));
+        if (!temporary.isValid()) { error = QString::fromUtf8("Не удалось создать временную папку"); return false; }
+        temporary.setAutoRemove(false);
+        const QString staged = temporary.path() + QLatin1String("/entry");
+        int result = renameNoReplaceInRoot(root, source, staged);
+        if (result) {
+            error = atomicRenameError(result, staged);
+            if (::rmdir(QFile::encodeName(temporary.path()).constData()) != 0) error += QString::fromUtf8("; временная папка: ") + temporary.path();
+            return false;
+        }
+        result = renameNoReplaceInRoot(root, staged, dest);
+        if (result) {
+            error = atomicRenameError(result, dest);
+            const int rollback = renameNoReplaceInRoot(root, staged, source);
+            if (rollback) error += QString::fromUtf8("; возврат не выполнен, проверьте: ") + staged;
+            else if (::rmdir(QFile::encodeName(temporary.path()).constData()) != 0) error += QString::fromUtf8("; временная папка: ") + temporary.path();
+            return false;
+        }
+        if (::rmdir(QFile::encodeName(temporary.path()).constData()) != 0) error = QString::fromUtf8("Переименовано, но осталась временная папка: ") + temporary.path();
+        return true;
     }
     const int result = renameNoReplaceInRoot(root, source, dest);
     if (result) { error = atomicRenameError(result, dest); return false; }

@@ -1532,7 +1532,8 @@ public:
         qApp->installEventFilter(this);
     }
     void startRename(const QString &name, const std::function<QString(const QString &)> &submit, const QString &title,
-                     const QString &action = u8("Готово"), const std::function<void()> &cancelled = std::function<void()>()) {
+                     const QString &action = u8("Готово"), const std::function<void()> &cancelled = std::function<void()>(),
+                     int initialCursor = -1) {
         m_rename = submit; m_cancelled = cancelled; m_title->setText(title); m_actionText = action;
         m_inputRow->removeWidget(m_closeBtn); m_titleRow->addWidget(m_closeBtn, 0, Qt::AlignRight);
         m_backspaceBtn->show();
@@ -1552,7 +1553,7 @@ public:
         const int controlSize = qMax(56, QFontMetrics(nameFont).height() + 24);
         m_field->setFixedHeight(controlSize); m_nativeField->setFixedHeight(controlSize);
         m_closeBtn->setFixedSize(controlSize, controlSize); m_backspaceBtn->setFixedSize(controlSize, controlSize);
-        m_field->setText(name); setCursorPos(name.size());
+        m_field->setText(name); setCursorPos(initialCursor < 0 ? name.size() : initialCursor);
         m_list->hide();
         setObjectName(u8("nameInputOverlay"));
         setAutoFillBackground(false);
@@ -2081,13 +2082,13 @@ public:
 
 static void krename_open(const QString &name, const std::function<QString(const QString &)> &submit,
                          const QString &title = u8("Переименовать"), const QString &action = u8("Готово"),
-                         const std::function<void()> &cancelled = std::function<void()>()) {
+                         const std::function<void()> &cancelled = std::function<void()>(), int initialCursor = -1) {
     if (g_search) return;
     QWidget *host = koboHostWindow();
     if (!host) return;
     g_search = new NameInputWindow(host);
     attachSleepWindow(g_search);
-    g_search->startRename(name, submit, title, action, cancelled);
+    g_search->startRename(name, submit, title, action, cancelled, initialCursor);
     g_search->setGeometry(host->rect());
     g_search->show(); g_search->raise();
 }
@@ -3017,7 +3018,12 @@ private:
             clearSelection(); showMessage(u8("Защищённый путь нельзя переименовать")); return;
         }
         QPointer<KobrowseWindow> self(this);
-        krename_open(QFileInfo(source).fileName(), [self, source](const QString &name) -> QString {
+        const QFileInfo sourceInfo(source);
+        const QString originalName = sourceInfo.fileName();
+        const int dot = originalName.lastIndexOf(QLatin1Char('.'));
+        const int initialCursor = sourceInfo.isFile() && dot > 0 && dot < originalName.size() - 1
+            ? dot : originalName.size();
+        krename_open(originalName, [self, source](const QString &name) -> QString {
             if (!self) return u8("Окно закрыто");
             QString error;
             if (!renameLocalEntry(self->m_root, source, name, error, ALLOW_ADDS, self->m_allowKobo)) {
@@ -3029,9 +3035,9 @@ private:
             for (int i = 0; i < self->m_clip.size(); ++i)
                 if (pathWithin(self->m_clip[i], source)) self->m_clip[i] = dest + self->m_clip[i].mid(source.size());
             self->m_marked.clear(); self->m_selectionOrder.clear(); self->load();
-            self->showMessage(u8("Переименовано: ") + name);
+            self->showMessage(error.isEmpty() ? u8("Переименовано: ") + name : error);
             return QString();
-        }, u8("Переименовать"), u8("Готово"), [self]() { if (self) self->clearSelection(); });
+        }, u8("Переименовать"), u8("Готово"), [self]() { if (self) self->clearSelection(); }, initialCursor);
     }
 
     void startCreateFolder() {

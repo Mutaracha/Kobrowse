@@ -82,6 +82,16 @@ int main(int argc, char **argv) {
     QFile unicodeStored(unicodePath);
     require(!unicodePath.isEmpty() && unicodeStored.open(QIODevice::ReadOnly) && unicodeStored.readAll() == "utf8",
             "FAT keeps unicode long filename and content"); unicodeStored.close();
+    QFile caseFile(root + "/two.txt");
+    require(caseFile.open(QIODevice::WriteOnly) && caseFile.write("two") == 3, "case-only FAT fixture"); caseFile.close();
+    require(renameLocalEntry(root, root + "/two.txt", "TWO.TXT", error), "case-only rename on FAT");
+    require(QDir(root).entryList(QDir::Files | QDir::Hidden).contains("TWO.TXT"), "case-only spelling changes on disk");
+    QFile upper(root + "/TWO.TXT"); require(upper.open(QIODevice::ReadOnly) && upper.readAll() == "two", "case-only rename preserves contents"); upper.close();
+    QFile collision(root + "/other.txt"); require(collision.open(QIODevice::WriteOnly) && collision.write("other") == 5, "collision fixture"); collision.close();
+    require(!renameLocalEntry(root, root + "/TWO.TXT", "OTHER.TXT", error), "case rename does not replace another file");
+    require(collision.open(QIODevice::ReadOnly) && collision.readAll() == "other", "case collision preserves destination"); collision.close();
+    require(QDir().mkdir(root + "/MixedDir") && renameLocalEntry(root, root + "/MixedDir", "MIXEDDIR", error)
+            && QDir(root).entryList(QDir::Dirs | QDir::NoDotAndDotDot).contains("MIXEDDIR"), "case-only directory rename on FAT");
     QFile raceFile(root + "/atomic-source"); require(raceFile.open(QIODevice::WriteOnly) && raceFile.write("source") == 6, "FAT atomic source"); raceFile.close();
     QFile raceDest(root + "/atomic-dest"); require(raceDest.open(QIODevice::WriteOnly) && raceDest.write("keep") == 4, "FAT atomic target"); raceDest.close();
     require(renameNoReplaceInRoot(root, raceFile.fileName(), raceDest.fileName()) == EEXIST, "FAT no-overwrite primitive supported");

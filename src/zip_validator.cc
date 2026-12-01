@@ -1,5 +1,6 @@
 #include "zip_validator.h"
 #include "zip_path_manifest.h"
+#include "zip_limits.h"
 #include <QByteArray>
 #include <QFile>
 #include <QtEndian>
@@ -11,10 +12,10 @@
 // ZIP32 bounds and record checks adapted from Kobalt's MIT-licensed
 // ZipResource (see res/KOBALT-LICENSE.txt). The optional sink must stage output.
 namespace {
-const quint64 maxDirectory = 4 * 1024 * 1024;
-const quint64 maxFile = 256 * 1024 * 1024;
-const quint64 maxTotal = 1024ULL * 1024 * 1024;
-const int maxEntries = 10000;
+using ZipLimits::maxDirectory;
+using ZipLimits::maxFile;
+using ZipLimits::maxTotal;
+using ZipLimits::maxEntries;
 const int block = 32768;
 
 quint16 u16(const QByteArray &b, int p) {

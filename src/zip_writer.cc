@@ -1,6 +1,8 @@
 #include "zip_writer.h"
 #include "file_policy.h"
 #include "atomic_file_ops.h"
+#include "zip_limits.h"
+#include "zip_validator.h"
 #include <QDataStream>
 #include <QDateTime>
 #include <QFile>
@@ -50,9 +52,11 @@ public:
         if (!safeLocalPath(root, path)) return fail("Недоступный путь или ссылка");
         QFileInfo info(path);
         if (!info.isDir() && !info.isFile()) return fail("Неподдерживаемый тип файла");
-        if (info.isFile() && info.size() >= ZIP_LIMIT) return fail("Файл превышает предел ZIP32");
+        if (info.isFile() && (info.size() < 0 || quint64(info.size()) > ZipLimits::maxFile))
+            return fail("Файл превышает предел распаковки: 256 МиБ");
         if (protectedLocalPath(root, path, allowAdds, allowKobo)) return fail("Служебные данные нельзя архивировать");
-        if (entries.size() >= 65535 || out.pos() >= ZIP_LIMIT) return fail("Архив превышает предел ZIP32");
+        if (entries.size() >= ZipLimits::maxEntries) return fail("В архиве больше 10000 записей");
+        if (out.pos() >= ZIP_LIMIT) return fail("Архив превышает предел ZIP32");
         Entry e = {};
         e.directory = info.isDir();
         e.name = (name + (e.directory ? QLatin1String("/") : QLatin1String(""))).toUtf8();
@@ -104,7 +108,9 @@ private:
             const qint64 n = input.read(reinterpret_cast<char *>(in), sizeof(in));
             if (n < 0) { ok = false; break; }
             inputSize += quint64(n);
-            if (inputSize >= quint64(ZIP_LIMIT)) { ok = false; break; }
+            if (inputSize > ZipLimits::maxFile) { deflateEnd(&z); return fail("Файл превышает предел распаковки: 256 МиБ"); }
+            totalBytes += quint64(n);
+            if (totalBytes > ZipLimits::maxTotal) { deflateEnd(&z); return fail("Общий размер файлов превышает предел распаковки: 1 ГиБ"); }
             crc = crc32(crc, in, uInt(n));
             z.next_in = in; z.avail_in = uInt(n);
             const int flush = n == 0 ? Z_FINISH : Z_NO_FLUSH;
@@ -125,6 +131,7 @@ private:
         return true;
     }
     QString root; QFile &out; QString &error; bool allowAdds, allowKobo; QVector<Entry> entries;
+    quint64 totalBytes = 0;
 };
 } // namespace
 
@@ -162,6 +169,13 @@ bool createZipArchive(const QString &root, const QString &destination,
     for (const QString &src : sources)
         if (!writer.add(src, QFileInfo(src).fileName())) return cleanup();
     if (!writer.finish()) return cleanup();
+    // Validate exactly as the extractor does, including payload CRC, paths and
+    // all limits. Keep the same open file and never publish a rejected archive.
+    QString validationError;
+    if (!validateZipArchive(temporary, validationError)) {
+        error = QString::fromUtf8("Архив не соответствует условиям распаковки: ") + validationError;
+        return cleanup();
+    }
     temporary.close();
     const int result = renameNoReplaceInRoot(root, temporary.fileName(), destination);
     if (result) { error = atomicRenameError(result, destination); return cleanup(); }

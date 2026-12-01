@@ -274,6 +274,13 @@ int main(int argc, char **argv) {
     require(!renameLocalEntry(root, root + "/Books/book.epub", "../bad", renameError), "rename traversal rejected");
     require(!renameLocalEntry(root, root + "/.kobo", "system", renameError), "rename system rejected");
     require(!renameLocalEntry(root, root + "/alias", "link2", renameError), "rename symlink rejected");
+    writeFile(root + "/Books/lower.txt", "case");
+    require(renameLocalEntry(root, root + "/Books/lower.txt", "LOWER.TXT", renameError), "case-only rename on case-sensitive filesystem");
+    require(QFileInfo(root + "/Books/LOWER.TXT").exists(), "case-only spelling preserved");
+    require(::link(QFile::encodeName(root + "/Books/LOWER.TXT").constData(),
+                   QFile::encodeName(root + "/Books/lower.txt").constData()) == 0, "hard link collision fixture");
+    require(!renameLocalEntry(root, root + "/Books/LOWER.TXT", "lower.txt", renameError), "case-only hard link is an occupied name");
+    require(QFileInfo(root + "/Books/LOWER.TXT").exists() && QFileInfo(root + "/Books/lower.txt").exists(), "both hard link names preserved");
     require(renameLocalEntry(root, root + "/Books/existing", "new name", renameError), "rename file");
     require(QFileInfo(root + "/Books/new name").exists(), "renamed file exists");
     require(renameLocalEntry(root, root + "/Excluded", "Renamed folder", renameError), "rename folder");

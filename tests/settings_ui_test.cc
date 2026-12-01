@@ -734,11 +734,14 @@ public:
         QApplication::processEvents(); input->submitInput();
         require(submits == 2 && input->isVisible(), "subsequent submit is allowed");
         delete input;
-        const QString renamePath = w.m_root + "/cancel-rename-fixture";
+        const QString renamePath = w.m_root + "/cancel-rename-fixture.epub";
         QFile renameFixture(renamePath); require(renameFixture.open(QIODevice::WriteOnly), "rename cancellation fixture"); renameFixture.close();
         w.m_marked.insert(renamePath); w.m_selectionOrder << renamePath;
         w.startRename();
         require(g_search && !w.m_marked.isEmpty(), "rename form opened for marked entry");
+        require(g_search->cursorPos() == QString("cancel-rename-fixture").size()
+                && g_search->m_nativeField->cursorPosition() == QString("cancel-rename-fixture").size(),
+                "rename cursor starts before extension in native and fallback input");
         QPointer<SearchWindow> cancelledForm(g_search); g_search->m_closeBtn->click();
         require(w.m_marked.isEmpty() && w.m_selectionOrder.isEmpty() && QFileInfo(renamePath).exists(),
                 "closing rename cancels selection without changing file");

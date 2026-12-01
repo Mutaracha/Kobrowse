@@ -69,6 +69,24 @@ class ZipTests(unittest.TestCase):
         self.assertEqual((folder / 'valid').read_bytes(), b'keep')
         self.assertTrue(os.path.exists(raw))
 
+    def test_extractor_incompatible_names_rejected_before_publication(self):
+        folder = self.root / 'books'
+        folder.mkdir()
+        (folder / 'name.txt').write_text('one')
+        (folder / 'NAME.TXT').write_text('two')
+        self.run_archive(folder, success=False)
+        self.assertFalse(self.dest.exists())
+        self.assertEqual((folder / 'name.txt').read_text(), 'one')
+        self.assertEqual((folder / 'NAME.TXT').read_text(), 'two')
+
+    def test_reject_file_over_extractor_limit(self):
+        source = self.root / 'large'
+        with source.open('wb') as stream:
+            stream.truncate(256 * 1024 * 1024 + 1)
+        self.run_archive(source, success=False)
+        self.assertFalse(self.dest.exists())
+        self.assertTrue(source.exists())
+
     def test_write_failure_leaves_source_and_no_partial_archive(self):
         source = self.root / 'data'
         source.write_bytes(os.urandom(128 * 1024))
