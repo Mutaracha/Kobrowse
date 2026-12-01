@@ -421,6 +421,47 @@ class SettingsUiTest {
         require(guard.isNull(), "USB closes pending work owner");
         testWorkState = SleepViewState(); workLifecycleState = queryNativeSleepView;
     }
+    static void testRunningWorkLifecycleOrdering() {
+        QWidget host; host.resize(768, 1024); host.show();
+        SleepViewState state(true, false, false, false, false);
+        SleepLifecycle life([&state]() { return state; });
+        int phase = 0; bool sleepDelivered = false, usbDelivered = false;
+        KobrowseWindow *browser = new KobrowseWindow(&host); g_win = browser; browser->show();
+        QPointer<KobrowseWindow> guard(browser);
+        life.attach(browser, 0);
+        browser->startWork("working", [&]() {
+            phase = 1;
+            QTimer::singleShot(0, &host, [&]() {
+                require(phase == 2, "queued sleep runs after synchronous operation returns");
+                sleepDelivered = true;
+                require(QMetaObject::invokeMethod(&life, "aboutToSleep", Qt::DirectConnection), "deliver simulated sleep");
+            });
+            require(!sleepDelivered && browser->m_busy, "queued sleep not processed during operation");
+            phase = 2;
+        });
+        browser->m_workTimer.stop(); QMetaObject::invokeMethod(&browser->m_workTimer, "timeout", Qt::DirectConnection);
+        require(phase == 2 && !sleepDelivered && !browser->m_busy, "operation completes before queued sleep");
+        QApplication::processEvents();
+        require(sleepDelivered && life.pending() && browser->isHidden(), "queued sleep delivered after work");
+        require(QMetaObject::invokeMethod(&life, "tryRestore", Qt::DirectConnection) && browser->isVisible(),
+                "browser restores after simulated sleep");
+        phase = 0;
+        browser->startWork("working", [&]() {
+            phase = 1;
+            QTimer::singleShot(0, &host, [&]() {
+                require(phase == 2, "queued USB closure runs after synchronous operation returns");
+                usbDelivered = true; closeForLifecycle();
+            });
+            require(!usbDelivered && browser->m_busy, "queued USB closure not processed during operation");
+            phase = 2;
+        });
+        browser->m_workTimer.stop(); QMetaObject::invokeMethod(&browser->m_workTimer, "timeout", Qt::DirectConnection);
+        require(phase == 2 && !usbDelivered && !browser->m_busy, "operation completes before queued USB closure");
+        QApplication::processEvents();
+        require(usbDelivered && !g_win, "queued USB closure closes browser after work");
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        require(guard.isNull(), "browser destroyed after queued USB closure");
+    }
     static void finishWork(KobrowseWindow &w) {
         require(w.m_workTimer.isActive(), "operation scheduled");
         w.m_workTimer.stop(); QMetaObject::invokeMethod(&w.m_workTimer, "timeout", Qt::DirectConnection);
@@ -1068,7 +1109,7 @@ public:
         w.close(); require(!w.m_allowKobo, "exit immediately revokes permission");
         KobrowseWindow fresh(nullptr);
         require(!fresh.m_allowKobo, "new browser starts without kobo permission");
-        testSuccessfulBookHandoff(); testExitCleanup(); testPendingWorkLifecycle();
+        testSuccessfulBookHandoff(); testExitCleanup(); testPendingWorkLifecycle(); testRunningWorkLifecycleOrdering();
     }
 };
 
