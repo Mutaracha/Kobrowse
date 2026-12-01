@@ -4,6 +4,7 @@
 #include <QTemporaryDir>
 #include <QTextStream>
 #include <QTouchDevice>
+#include <QSemaphore>
 #include <QStandardItemModel>
 #include <cstdlib>
 #include <utime.h>
@@ -628,8 +629,16 @@ class SettingsUiTest {
         require(QDir().rmdir(folder), "usb fixtures removed");
     }
 
+    // Замедление, которое держит поток внутри копирования, пока тест не отпустит.
+    // Так проверка отмены не зависит от того, успел ли поток завершиться.
+    static QSemaphore *&chunkEnteredSlot() { static QSemaphore *slot = nullptr; return slot; }
+    static QSemaphore *&chunkReleaseSlot() { static QSemaphore *slot = nullptr; return slot; }
+    static void gatedChunkHook(OperationCancel *, qint64) {
+        if (QSemaphore *entered = chunkEnteredSlot()) entered->release();
+        if (QSemaphore *release = chunkReleaseSlot()) release->tryAcquire(1, 10000);
+    }
+
     // Сон прерывает запись: пакет останавливают до погружения, а не после.
-    // Своё окно, как в USB-тесте: состояние главного окна не должно влиять.
     static void testSleepStopsPaste() {
         QWidget host; host.resize(768, 1024); host.show();
         KobrowseWindow *browser = new KobrowseWindow(&host); g_win = browser; browser->show();
@@ -643,37 +652,79 @@ class SettingsUiTest {
         big.close();
         browser->m_path = folder; browser->load();
         browser->m_clip = QStringList() << source; browser->m_clipCut = false;
-        browser->m_pasteHook = slowChunkHook;
+        QSemaphore entered, release;
+        chunkEnteredSlot() = &entered; chunkReleaseSlot() = &release;
+        browser->m_pasteHook = gatedChunkHook;
         browser->startPaste();
-        for (int i = 0; i < 500 && PasteRunner::activeJobs() == 0; ++i) QThread::msleep(1);
-        require(PasteRunner::activeJobs() > 0 && browser->m_paste && browser->m_busy,
-                "paste is running before sleep");
-        const QString before = QString("sleep: busy=%1 jobs=%2 state=%3")
-                .arg(browser->m_busy).arg(PasteRunner::activeJobs())
-                .arg(browser->m_paste ? int(browser->m_paste->cancel()->state()) : -1);
-        require(!browser->m_paste || !browser->m_paste->cancel()->requested(), before.toUtf8().constData());
-        SleepViewState state(true, false, false, false, false);
-        SleepLifecycle life([&state]() { return state; });
-        life.willSleep = [browser]() { browser->stopWorkForSleep(); };
-        require(QMetaObject::invokeMethod(&life, "aboutToSleep", Qt::DirectConnection), "simulate sleep during paste");
-        const QString after = QString("sleep: busy=%1 jobs=%2 paste=%3 state=%4")
-                .arg(browser->m_busy).arg(PasteRunner::activeJobs()).arg(browser->m_paste ? 1 : 0)
-                .arg(browser->m_paste ? int(browser->m_paste->cancel()->state()) : -1);
-        require(browser->m_paste && browser->m_paste->cancel()->requested(), after.toUtf8().constData());
+        // Поток гарантированно внутри копирования: он ждёт в замедлении.
+        require(entered.tryAcquire(1, 10000), "paste reaches the first chunk");
+        // Служба сна создаётся той же функцией, что и в плагине: так проверяется
+        // настоящая связка «сон → остановка пакета», а не локальная заглушка.
+        initSleepLifecycle();
+        require(g_sleepLifecycle != nullptr, "sleep lifecycle is created");
+        require(QMetaObject::invokeMethod(g_sleepLifecycle, "aboutToSleep", Qt::DirectConnection),
+                "simulate sleep during paste");
+        require(browser->m_paste && browser->m_paste->cancel()->requested(),
+                "sleep asks the paste to stop before standby");
+        release.release();
         finishWork(*browser);
         require(!QFileInfo(folder + "/sleep-source.bin").exists()
                 && QDir(folder).entryList(QStringList() << ".kobrowse-copy-*", QDir::Dirs | QDir::Hidden).isEmpty(),
                 "stopped-by-sleep paste publishes nothing and leaves no staging");
         require(QFileInfo(source).isFile(), "sleep stop keeps the source");
-        browser->m_pasteHook = nullptr;
-        require(QMetaObject::invokeMethod(&life, "tryRestore", Qt::DirectConnection), "restore after simulated sleep");
+        require(QMetaObject::invokeMethod(g_sleepLifecycle, "tryRestore", Qt::DirectConnection),
+                "restore after simulated sleep");
         QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
         require(PasteRunner::activeJobs() == 0, "stopped paste is released after sleep");
+        chunkEnteredSlot() = nullptr; chunkReleaseSlot() = nullptr;
         QFile::remove(source);
         require(QDir().rmdir(folder), "sleep fixtures removed");
         delete browser; g_win = nullptr;
         QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
         require(guard.isNull(), "sleep test window destroyed");
+    }
+
+    // Закрытие по USB не должно тянуться в следующую операцию: новый пакет
+    // после него копируется целиком, как обычный.
+    static void testPasteAfterUsbClosure() {
+        QWidget host; host.resize(768, 1024); host.show();
+        KobrowseWindow *first = new KobrowseWindow(&host); g_win = first; first->show();
+        QPointer<KobrowseWindow> firstGuard(first);
+        const QString folder = first->m_root + "/after-usb-destination";
+        const QString source = first->m_root + "/after-usb-source.bin";
+        require(QDir().mkpath(folder), "after-usb folder");
+        QFile big(source);
+        require(big.open(QIODevice::WriteOnly) && big.write(QByteArray(1024 * 1024, 'a')) == 1024 * 1024,
+                "after-usb fixture");
+        big.close();
+        first->m_path = folder; first->load();
+        first->m_clip = QStringList() << source; first->m_clipCut = false;
+        first->m_pasteHook = slowChunkHook;
+        first->startPaste();
+        for (int i = 0; i < 500 && PasteRunner::activeJobs() == 0; ++i) QThread::msleep(1);
+        require(first->m_paste && !first->m_paste->cancel()->requested(), "paste runs before USB");
+        closeForLifecycle();
+        require(firstGuard && first->m_paste && first->m_paste->cancel()->requested(),
+                "USB asks the running paste to stop");
+        finishWork(*first);
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        require(PasteRunner::activeJobs() == 0, "stopped paste is released before closing");
+        closeForLifecycle();
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        require(!g_win && firstGuard.isNull(), "USB closure completes once the paste stopped");
+        KobrowseWindow *second = new KobrowseWindow(&host); g_win = second; second->show();
+        QPointer<KobrowseWindow> secondGuard(second);
+        second->m_path = folder; second->load();
+        second->m_clip = QStringList() << source; second->m_clipCut = false;
+        second->startPaste();
+        finishWork(*second);
+        require(QFileInfo(folder + "/after-usb-source.bin").isFile(), "later paste copies normally");
+        QFile::remove(folder + "/after-usb-source.bin");
+        QFile::remove(source);
+        require(QDir().rmdir(folder), "after-usb fixtures removed");
+        delete second; g_win = nullptr;
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        require(secondGuard.isNull(), "after-usb window destroyed");
     }
 
     static void testFileOperations(KobrowseWindow &w) {
@@ -1049,7 +1100,7 @@ public:
                 "closing rename cancels selection without changing file");
         QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
         require(cancelledForm.isNull(), "cancelled form destroyed"); QFile::remove(renamePath);
-        testFolderIcons(w); testRowSeparators(w); testNames(w); testPathLabel(w); testFooter(w); testOperationDetails(w); testCancellablePaste(w); testUsbStopsPaste(); testSleepStopsPaste(); testTouchFeedback(w);
+        testFolderIcons(w); testRowSeparators(w); testNames(w); testPathLabel(w); testFooter(w); testOperationDetails(w); testCancellablePaste(w); testUsbStopsPaste(); testSleepStopsPaste(); testPasteAfterUsbClosure(); testTouchFeedback(w);
         require(w.m_sortButtons.size() == 3 && w.m_sortButtons[0]->text().contains(QString::fromUtf8("↑")), "default sort header");
         const QPoint sortTap = w.m_sortButtons[1]->mapTo(&w, w.m_sortButtons[1]->rect().center());
         touch(w, QEvent::TouchBegin, sortTap); touch(w, QEvent::TouchEnd, sortTap); QApplication::processEvents();

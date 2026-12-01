@@ -2521,10 +2521,11 @@ public:
     bool pasteRunning() const { return !m_paste.isNull(); }
     // Сон прерывает запись посреди блока, поэтому пакет останавливают заранее:
     // ожидание в хуке suspendDevice потребовало бы своего автомата состояний.
-    void stopWorkForSleep() {
-        if (!m_paste) return;
-        requestPasteCancel();
-        klog(u8("sleep: paste stopped before standby"));
+    bool stopWorkForSleep() {
+        if (!m_paste) return false;
+        const bool accepted = requestPasteCancel();
+        if (accepted) klog(u8("sleep: paste stopped before standby"));
+        return accepted;
     }
 
 protected:
@@ -3233,12 +3234,15 @@ private:
     }
     // Единственное действие отмены. Токен принадлежит запуску: касание,
     // относящееся к прошлой операции, уже не может остановить новую.
-    void requestPasteCancel() {
-        if (!m_paste || !m_paste->cancel()->request()) return;
+    // Возвращает true, если запрос принят: тест сна опирается на это, потому
+    // что завершившийся поток уже не отличить по состоянию токена.
+    bool requestPasteCancel() {
+        if (!m_paste || !m_paste->cancel()->request()) return false;
         m_workCancel->setText(u8("Останавливаю…"));
         m_workCancel->setEnabled(false); m_workCancel->setDown(false);
         m_workText->setText(u8("Останавливаю после текущего файла…"));
         m_workOverlay->repaint();
+        return true;
     }
     void pasteFinished() {
         PasteRunner *runner = m_paste;
@@ -4269,9 +4273,20 @@ static void closeForLifecycle() {
         if (!g_lifecycleClose->isActive()) g_lifecycleClose->start(200);
         return;
     }
+    // Ждать больше нечего: снимаем взведённое ожидание, иначе оно сработает
+    // позже и отменит пакет, запущенный уже после закрытия.
+    if (g_lifecycleClose && g_lifecycleClose->isActive()) g_lifecycleClose->stop();
     if (g_search || g_win) klog(u8("USB lifecycle: closing windows"));
     if (g_search) g_search->close();
     if (g_win) g_win->close();
+}
+// Единственная точка создания службы сна. Тест вызывает её же, поэтому связка
+// «сон → остановка пакета» проверяется без запуска всего плагина.
+static void initSleepLifecycle() {
+    if (g_sleepLifecycle) return;
+    g_sleepLifecycle = new SleepLifecycle(queryNativeSleepView, QCoreApplication::instance());
+    g_sleepLifecycle->didRestore = []() { klog(u8("sleep: restored after native views closed")); };
+    g_sleepLifecycle->willSleep = []() { if (g_win) g_win->stopWorkForSleep(); };
 }
 static void setupLifecycleSignals() {
     typedef QObject *(*Manager)();
@@ -4522,9 +4537,7 @@ static int kobrowse_init() {
         nh_log("uninstall requested; waiting for library failsafe");
         return 0;
     }
-    g_sleepLifecycle = new SleepLifecycle(queryNativeSleepView, QCoreApplication::instance());
-    g_sleepLifecycle->didRestore = []() { klog(u8("sleep: restored after native views closed")); };
-    g_sleepLifecycle->willSleep = []() { if (g_win) g_win->stopWorkForSleep(); };
+    initSleepLifecycle();
     g_lifecycleClose = new QTimer();
     g_lifecycleClose->setSingleShot(true); g_lifecycleClose->setInterval(0);
     QObject::connect(g_lifecycleClose, &QTimer::timeout, []() { closeForLifecycle(); });
