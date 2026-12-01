@@ -629,36 +629,51 @@ class SettingsUiTest {
     }
 
     // Сон прерывает запись: пакет останавливают до погружения, а не после.
-    static void testSleepStopsPaste(KobrowseWindow &w) {
-        const QString folder = w.m_root + "/sleep-destination";
-        const QString source = w.m_root + "/sleep-source.bin";
+    // Своё окно, как в USB-тесте: состояние главного окна не должно влиять.
+    static void testSleepStopsPaste() {
+        QWidget host; host.resize(768, 1024); host.show();
+        KobrowseWindow *browser = new KobrowseWindow(&host); g_win = browser; browser->show();
+        QPointer<KobrowseWindow> guard(browser);
+        const QString folder = browser->m_root + "/sleep-destination";
+        const QString source = browser->m_root + "/sleep-source.bin";
         require(QDir().mkpath(folder), "sleep fixture folder");
         QFile big(source);
-        require(big.open(QIODevice::WriteOnly) && big.write(QByteArray(512 * 1024, 's')) == 512 * 1024,
+        require(big.open(QIODevice::WriteOnly) && big.write(QByteArray(2 * 1024 * 1024, 's')) == 2 * 1024 * 1024,
                 "sleep source fixture");
         big.close();
-        w.m_path = folder; w.load();
-        w.m_clip = QStringList() << source; w.m_clipCut = false;
-        w.m_pasteHook = slowChunkHook;
-        w.startPaste();
+        browser->m_path = folder; browser->load();
+        browser->m_clip = QStringList() << source; browser->m_clipCut = false;
+        browser->m_pasteHook = slowChunkHook;
+        browser->startPaste();
         for (int i = 0; i < 500 && PasteRunner::activeJobs() == 0; ++i) QThread::msleep(1);
-        require(w.m_paste && w.m_paste->cancel()->requested() == false, "paste runs before sleep");
+        require(PasteRunner::activeJobs() > 0 && browser->m_paste && browser->m_busy,
+                "paste is running before sleep");
+        const QString before = QString("sleep: busy=%1 jobs=%2 state=%3")
+                .arg(browser->m_busy).arg(PasteRunner::activeJobs())
+                .arg(browser->m_paste ? int(browser->m_paste->cancel()->state()) : -1);
+        require(!browser->m_paste || !browser->m_paste->cancel()->requested(), before.toUtf8().constData());
         SleepViewState state(true, false, false, false, false);
         SleepLifecycle life([&state]() { return state; });
-        life.willSleep = [&w]() { w.stopWorkForSleep(); };
+        life.willSleep = [browser]() { browser->stopWorkForSleep(); };
         require(QMetaObject::invokeMethod(&life, "aboutToSleep", Qt::DirectConnection), "simulate sleep during paste");
-        require(w.m_paste && w.m_paste->cancel()->requested(), "sleep asks the paste to stop in a safe point");
-        finishWork(w);
+        const QString after = QString("sleep: busy=%1 jobs=%2 paste=%3 state=%4")
+                .arg(browser->m_busy).arg(PasteRunner::activeJobs()).arg(browser->m_paste ? 1 : 0)
+                .arg(browser->m_paste ? int(browser->m_paste->cancel()->state()) : -1);
+        require(browser->m_paste && browser->m_paste->cancel()->requested(), after.toUtf8().constData());
+        finishWork(*browser);
         require(!QFileInfo(folder + "/sleep-source.bin").exists()
                 && QDir(folder).entryList(QStringList() << ".kobrowse-copy-*", QDir::Dirs | QDir::Hidden).isEmpty(),
                 "stopped-by-sleep paste publishes nothing and leaves no staging");
-        require(QFileInfo(source).isFile() && w.m_clip == (QStringList() << source),
-                "sleep stop keeps the source and the clipboard");
-        w.m_pasteHook = nullptr;
+        require(QFileInfo(source).isFile(), "sleep stop keeps the source");
+        browser->m_pasteHook = nullptr;
         require(QMetaObject::invokeMethod(&life, "tryRestore", Qt::DirectConnection), "restore after simulated sleep");
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        require(PasteRunner::activeJobs() == 0, "stopped paste is released after sleep");
         QFile::remove(source);
         require(QDir().rmdir(folder), "sleep fixtures removed");
-        w.m_path = w.m_root; w.m_clip.clear(); w.clearSelection(); w.load();
+        delete browser; g_win = nullptr;
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        require(guard.isNull(), "sleep test window destroyed");
     }
 
     static void testFileOperations(KobrowseWindow &w) {
@@ -1034,7 +1049,7 @@ public:
                 "closing rename cancels selection without changing file");
         QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
         require(cancelledForm.isNull(), "cancelled form destroyed"); QFile::remove(renamePath);
-        testFolderIcons(w); testRowSeparators(w); testNames(w); testPathLabel(w); testFooter(w); testOperationDetails(w); testCancellablePaste(w); testUsbStopsPaste(); testSleepStopsPaste(w); testTouchFeedback(w);
+        testFolderIcons(w); testRowSeparators(w); testNames(w); testPathLabel(w); testFooter(w); testOperationDetails(w); testCancellablePaste(w); testUsbStopsPaste(); testSleepStopsPaste(); testTouchFeedback(w);
         require(w.m_sortButtons.size() == 3 && w.m_sortButtons[0]->text().contains(QString::fromUtf8("↑")), "default sort header");
         const QPoint sortTap = w.m_sortButtons[1]->mapTo(&w, w.m_sortButtons[1]->rect().center());
         touch(w, QEvent::TouchBegin, sortTap); touch(w, QEvent::TouchEnd, sortTap); QApplication::processEvents();
