@@ -45,7 +45,7 @@ inline BatteryStatus readBatteryStatus(const QString &directory) {
 class BatteryIcon : public QWidget {
 public:
     explicit BatteryIcon(QWidget *parent = nullptr) : QWidget(parent) { setScale(1); }
-    void setScale(qreal scale) { setFixedSize(qMax(1, qRound(32 * scale)), qMax(1, qRound(20 * scale))); }
+    void setScale(qreal scale) { setFixedSize(qMax(1, qRound(40 * scale)), qMax(1, qRound(25 * scale))); }
     void setBattery(BatteryStatus value) {
         if (status.percent != value.percent || status.charging != value.charging) { status = value; update(); }
     }
@@ -71,7 +71,7 @@ public:
         m_build->setObjectName(QLatin1String("statusBuild")); row->addWidget(m_build);
         m_free = new QLabel(this); m_free->setObjectName(QLatin1String("statusFree")); row->addWidget(m_free); row->addStretch(1);
         m_battery = new QLabel(this); m_battery->setObjectName(QLatin1String("statusBattery")); row->addWidget(m_battery);
-        m_icon = new BatteryIcon(this); row->addWidget(m_icon);
+        m_icon = new BatteryIcon(this); m_icon->setObjectName(QLatin1String("statusBatteryIcon")); row->addWidget(m_icon);
         connect(&timer, &QTimer::timeout, this, [this]() { refresh(); });
         if (QGuiApplication *app = qobject_cast<QGuiApplication *>(QCoreApplication::instance()))
             connect(app, &QGuiApplication::applicationStateChanged, this,
@@ -110,7 +110,7 @@ public:
         m_icon->setScale(scale);
         layout()->setSpacing(qMax(2, qRound(5 * scale)));
         // The outer window already supplies one unit of margin.
-        layout()->setContentsMargins(qRound(32 * scale), 0, qRound(32 * scale), 0);
+        layout()->setContentsMargins(qRound(32 * scale), 0, qRound(32 * scale), qMax(2, qRound(3 * scale)));
     }
     void refresh() {
         const QString now = QTime::currentTime().toString(QLatin1String("H:mm"));
@@ -129,6 +129,13 @@ public:
                 : QString::fromUtf8("Своб.: %1 МБ").arg(bytes / (1024.0 * 1024), 0, 'f', 0);
         }
         if (m_free->text() != freeText) m_free->setText(freeText);
+    }
+protected:
+    void paintEvent(QPaintEvent *event) override {
+        QWidget::paintEvent(event);
+        QPainter painter(this);
+        painter.fillRect(0, height() - qMax(1, layout()->contentsMargins().bottom() - 1),
+                         width(), qMax(1, layout()->contentsMargins().bottom() - 1), QColor(150, 150, 150));
     }
 private:
     void updateCenter() {

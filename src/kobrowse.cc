@@ -529,7 +529,7 @@ public:
         if (!mark) {
             const bool parentRow = idx.data(ROLE_PARENT).toBool();
             QPen separator(parentRow ? QColor(Qt::black) : QColor(150, 150, 150),
-                           qMax(1, qRound(1.5 * SCREEN_DPI / 300.0)),
+                           parentRow ? qMax(1, qRound(1.5 * SCREEN_DPI / 300.0)) : 1,
                            parentRow ? Qt::DashLine : Qt::SolidLine, Qt::FlatCap);
             p->setPen(separator);
             p->drawLine(opt.rect.bottomLeft(), opt.rect.bottomRight());
@@ -559,11 +559,17 @@ class BrowserColumnHeader : public QWidget {
 public:
     BrowserColumnHeader(QWidget *parent, const QFont &listFont) : QWidget(parent), m_listFont(listFont) {
         setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-        m_layout = new QHBoxLayout(this); m_layout->setContentsMargins(0, 0, 0, 0); m_layout->setSpacing(0);
+        m_layout = new QHBoxLayout(this); m_layout->setContentsMargins(0, 0, 0, 3); m_layout->setSpacing(0);
     }
     void addColumn(QPushButton *button) { m_columns << button; m_layout->addWidget(button); }
     void setListFont(const QFont &font) { m_listFont = font; applyWidths(); }
 protected:
+    void paintEvent(QPaintEvent *event) override {
+        QWidget::paintEvent(event);
+        QPainter painter(this);
+        painter.fillRect(0, height() - 3, width(), 1, QColor(150, 150, 150));
+        painter.fillRect(0, height() - 1, width(), 1, QColor(150, 150, 150));
+    }
     void resizeEvent(QResizeEvent *event) override { QWidget::resizeEvent(event); applyWidths(); }
 private:
     void applyWidths() {
@@ -2272,10 +2278,11 @@ public:
             button->setAccessibleName(u8(names[n]));
             QFont headerFont = statusFont; headerFont.setPixelSize(qRound(qMax(10, statusFont.pixelSize() * 3 / 4) * 1.5));
             button->setObjectName(u8("sortColumn_%1").arg(n)); button->setFont(headerFont);
+            button->setFocusPolicy(Qt::NoFocus); button->setAutoDefault(false);
             button->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
             button->setMinimumHeight(qMax(48, QFontMetrics(statusFont).lineSpacing() + 12));
             const int inset = qMax(6, qRound(8 * SCREEN_DPI / 300.0));
-            button->setStyleSheet(u8("QPushButton{border:1px solid black;background:white;color:black;text-align:left;padding-left:%1px;padding-right:%1px;} QPushButton:pressed{background:black;color:white;}").arg(inset));
+            button->setStyleSheet(u8("QPushButton{border:none;background:white;color:black;text-align:left;padding-left:%1px;padding-right:%1px;} QPushButton:pressed{background:black;color:white;}").arg(inset));
             m_sortButtons << button; m_columnHeader->addColumn(button);
             connect(button, &QPushButton::clicked, [this, n]() { setSort(static_cast<BrowserSort>(n)); });
         }
@@ -3336,6 +3343,8 @@ private:
         // дескрипторы на /mnt/onboard не удерживаются (важно для USB-режима)
         const QFileInfoList qtEntries = browserQtEntries(dir, m_showHidden);
         QFileInfoList entries = completeBrowserEntries(dir, qtEntries, m_showHidden);
+        for (int i = entries.size() - 1; i >= 0; --i)
+            if (hideRootBrowserDirectory(m_root, entries.at(i))) entries.removeAt(i);
         sortBrowserEntries(entries, m_sort, m_sortAscending);
         if (m_path == m_root && !m_rootDiagLogged) {
             m_rootDiagLogged = true;

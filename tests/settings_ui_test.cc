@@ -56,7 +56,8 @@ class SettingsUiTest {
         QStyleOptionViewItem option; option.rect = QRect(0, 0, 400, 90);
         QImage normal(400, 90, QImage::Format_RGB32); normal.fill(Qt::white);
         QPainter normalPainter(&normal); w.m_fileDelegate->paint(&normalPainter, option, index); normalPainter.end();
-        require(QColor(normal.pixel(200, 89)) == QColor(150, 150, 150), "ordinary row separator is gray");
+        require(QColor(normal.pixel(200, 89)) == QColor(150, 150, 150)
+                && QColor(normal.pixel(200, 88)) == QColor(Qt::white), "ordinary row separator is one gray pixel");
         model.setData(index, true, ROLE_DIR); model.setData(index, true, ROLE_PARENT);
         QImage parent(400, 90, QImage::Format_RGB32); parent.fill(Qt::white);
         QPainter parentPainter(&parent); w.m_fileDelegate->paint(&parentPainter, option, index); parentPainter.end();
@@ -130,7 +131,7 @@ class SettingsUiTest {
         if (!defaultListFont().isEmpty()) require(font.family() == defaultListFont(), "address uses Avenir when available");
         QImage address(w.m_pathLabel->size(), QImage::Format_RGB32); address.fill(Qt::white); w.m_pathLabel->render(&address);
         require(QColor(address.pixel(0, address.height() / 2)) == QColor(Qt::black)
-                && QColor(address.pixel(3, address.height() / 2)) == QColor(80, 80, 80), "address has black outer and dark gray inner frame");
+                && QColor(address.pixel(3, address.height() / 2)) == QColor(Qt::white), "address has only one outer frame");
     }
     static void testFooter(KobrowseWindow &w) {
         const std::vector<int> originalPages = w.m_pageStarts;
@@ -467,6 +468,34 @@ class SettingsUiTest {
         w.m_workTimer.stop(); QMetaObject::invokeMethod(&w.m_workTimer, "timeout", Qt::DirectConnection);
         require(!w.m_busy, "operation completed");
     }
+    static void testHiddenSystemDirectories(KobrowseWindow &w) {
+        const QString system = w.m_root + "/System Volume Information";
+        const QString nested = w.m_root + "/visible/System Volume Information";
+        require(QDir().mkpath(system) && QDir().mkpath(nested) && QDir().mkpath(w.m_trash), "hidden system directory fixtures");
+        QFile stored(w.m_trash + "/recover.txt");
+        require(stored.open(QIODevice::WriteOnly) && stored.write("data") == 4, "trash content fixture"); stored.close();
+        const bool oldHidden = w.m_showHidden;
+        for (int hidden = 0; hidden < 2; ++hidden) {
+            w.m_showHidden = hidden; w.m_path = w.m_root; w.load();
+            for (int i = 0; i < w.m_list->topLevelItemCount(); ++i) {
+                const QString name = w.m_list->topLevelItem(i)->text(0);
+                require(name != "System Volume Information" && name != ".kobrowse_trash", "system folders never in root listing");
+            }
+        }
+        w.m_path = w.m_root + "/visible"; w.load();
+        bool found = false;
+        for (int i = 0; i < w.m_list->topLevelItemCount(); ++i)
+            if (w.m_list->topLevelItem(i)->text(0) == "System Volume Information") found = true;
+        require(found, "similarly named nested user folder remains visible");
+        w.m_path = w.m_root; w.openTrash();
+        found = false;
+        for (int i = 0; i < w.m_list->topLevelItemCount(); ++i)
+            if (w.m_list->topLevelItem(i)->text(0) == "recover.txt") found = true;
+        require(found && QFileInfo(stored.fileName()).exists(), "trash button opens preserved contents");
+        w.m_path = w.m_root; w.m_showHidden = oldHidden; w.load();
+        require(QFile::remove(stored.fileName()) && QDir().rmdir(w.m_trash)
+                && QDir().rmdir(system) && QDir().rmdir(nested) && QDir().rmdir(w.m_root + "/visible"), "remove isolated fixtures");
+    }
     static void testFileOperations(KobrowseWindow &w) {
         const QString source = w.m_root + "/operation-source.txt", selected = w.m_root + "/operation-selected.txt";
         QFile sourceFile(source); require(sourceFile.open(QIODevice::WriteOnly) && sourceFile.write("source") == 6, "operation source"); sourceFile.close();
@@ -683,6 +712,18 @@ public:
         require(w.m_deviceStatus->layout()->contentsMargins().left() == 32
                 && w.m_deviceStatus->layout()->contentsMargins().right() == 32, "status edges have extra margins");
         require(w.m_pathLabel->geometry().bottom() + 1 == w.m_columnHeader->geometry().top(), "path and columns touch");
+        QWidget *batteryIcon = w.m_deviceStatus->findChild<QWidget *>("statusBatteryIcon");
+        require(batteryIcon && batteryIcon->size() == QSize(40, 25), "battery icon enlarged without increasing status row beyond its labels");
+        QImage statusImage(w.m_deviceStatus->size(), QImage::Format_RGB32); statusImage.fill(Qt::white);
+        w.m_deviceStatus->render(&statusImage);
+        require(QColor(statusImage.pixel(2, statusImage.height() - 1)) == QColor(150, 150, 150), "status row has a gray separator");
+        QImage header(w.m_columnHeader->size(), QImage::Format_RGB32); header.fill(Qt::white);
+        w.m_columnHeader->render(&header);
+        require(QColor(header.pixel(2, header.height()-1)) == QColor(150, 150, 150)
+                && QColor(header.pixel(2, header.height()-2)) == QColor(Qt::white)
+                && QColor(header.pixel(2, header.height()-3)) == QColor(150, 150, 150), "header has two thin gray bottom lines");
+        for (QPushButton *button : w.m_sortButtons)
+            require(button->focusPolicy() == Qt::NoFocus && button->styleSheet().contains("border:none"), "sort buttons do not acquire focus or draw borders");
         require(w.m_sortButtons[0]->text() == QString::fromUtf8("↑  Название")
                 && w.m_sortButtons[1]->text() == QString::fromUtf8("Дата")
                 && w.m_sortButtons[2]->text() == QString::fromUtf8("Размер"), "headers show labels and left-aligned active arrow");
@@ -900,6 +941,7 @@ public:
         testSwipeWrap(w);
         testBrightness(w);
         testExtractAndLogging(w);
+        testHiddenSystemDirectories(w);
         testFileOperations(w);
         w.openTrash(); QApplication::processEvents();
         require(w.m_emptyTrashButton->isVisible(), "empty trash button appears in trash");

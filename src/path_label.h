@@ -42,13 +42,6 @@ public:
     void setPath(const QString &root, const QString &path) { m_root = root; m_path = path; refresh(); }
 protected:
     void resizeEvent(QResizeEvent *event) override { QLabel::resizeEvent(event); refresh(); }
-    void paintEvent(QPaintEvent *event) override {
-        QLabel::paintEvent(event);
-        QPainter painter(this);
-        painter.setPen(QPen(QColor(80, 80, 80), 1));
-        painter.setBrush(Qt::NoBrush);
-        painter.drawRect(rect().adjusted(3, 3, -4, -4));
-    }
 private:
     void refresh() {
         const QString text = displayBrowserPath(m_root, m_path, font(), qMax(0, contentsRect().width() - 14));

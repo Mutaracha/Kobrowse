@@ -73,6 +73,15 @@ inline QFileInfoList browserEntries(const QDir &dir, bool showHidden) {
     return completeBrowserEntries(dir, browserQtEntries(dir, showHidden), showHidden);
 }
 
+// Display policy only: keep operational traversal and trash access unchanged.
+// The two system directories live at the root; user directories with these
+// names elsewhere and all contents inside the trash remain visible.
+inline bool hideRootBrowserDirectory(const QString &root, const QFileInfo &item) {
+    if (QDir::cleanPath(item.absolutePath()) != QDir::cleanPath(QFileInfo(root).absoluteFilePath()) || !item.isDir()) return false;
+    return item.fileName().compare(QLatin1String(".kobrowse_trash"), Qt::CaseInsensitive) == 0
+        || item.fileName().compare(QLatin1String("System Volume Information"), Qt::CaseInsensitive) == 0;
+}
+
 // Operations must not silently accept a partial listing. Browsing can fall
 // back to Qt's view, but copying, deletion and ZIP creation must fail closed
 // on opendir/readdir/closedir errors or names Qt cannot round-trip faithfully.
