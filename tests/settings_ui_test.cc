@@ -592,6 +592,42 @@ class SettingsUiTest {
         w.m_path = w.m_root; w.m_clip.clear(); w.m_clipCut = false; w.clearSelection(); w.load();
         require(w.m_pasteHook == nullptr && !w.m_busy && w.m_paste.isNull(), "cancel test leaves no running work");
     }
+    // USB не должен ждать окончания записи: пакет просят остановиться в первой
+    // безопасной точке, и только после остановки окна закрываются.
+    static void testUsbStopsPaste() {
+        QWidget host; host.resize(768, 1024); host.show();
+        KobrowseWindow *browser = new KobrowseWindow(&host); g_win = browser; browser->show();
+        QPointer<KobrowseWindow> guard(browser);
+        const QString folder = browser->m_root + "/usb-destination";
+        const QString source = browser->m_root + "/usb-source.bin";
+        require(QDir().mkpath(folder), "usb fixture folder");
+        QFile big(source);
+        require(big.open(QIODevice::WriteOnly) && big.write(QByteArray(512 * 1024, 'u')) == 512 * 1024,
+                "usb source fixture");
+        big.close();
+        browser->m_path = folder; browser->load();
+        browser->m_clip = QStringList() << source; browser->m_clipCut = false;
+        browser->m_pasteHook = slowChunkHook;
+        browser->startPaste();
+        for (int i = 0; i < 500 && PasteRunner::activeJobs() == 0; ++i) QThread::msleep(1);
+        require(PasteRunner::activeJobs() > 0 && browser->m_paste, "paste is running before USB");
+        closeForLifecycle();
+        require(g_win == browser && browser->m_paste && browser->m_paste->cancel()->requested(),
+                "USB asks the running paste to stop instead of closing at once");
+        finishWork(*browser);
+        require(!QFileInfo(folder + "/usb-source.bin").exists()
+                && QDir(folder).entryList(QStringList() << ".kobrowse-copy-*", QDir::Dirs | QDir::Hidden).isEmpty(),
+                "USB stop publishes nothing and leaves no staging");
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        require(PasteRunner::activeJobs() == 0, "stopped paste is released");
+        closeForLifecycle();
+        require(!g_win, "USB closes the browser once the paste stopped");
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        require(guard.isNull(), "browser destroyed after the USB closure");
+        QFile::remove(source);
+        require(QDir().rmdir(folder), "usb fixtures removed");
+    }
+
     static void testFileOperations(KobrowseWindow &w) {
         const QString source = w.m_root + "/operation-source.txt", selected = w.m_root + "/operation-selected.txt";
         QFile sourceFile(source); require(sourceFile.open(QIODevice::WriteOnly) && sourceFile.write("source") == 6, "operation source"); sourceFile.close();
@@ -965,7 +1001,7 @@ public:
                 "closing rename cancels selection without changing file");
         QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
         require(cancelledForm.isNull(), "cancelled form destroyed"); QFile::remove(renamePath);
-        testFolderIcons(w); testRowSeparators(w); testNames(w); testPathLabel(w); testFooter(w); testOperationDetails(w); testCancellablePaste(w); testTouchFeedback(w);
+        testFolderIcons(w); testRowSeparators(w); testNames(w); testPathLabel(w); testFooter(w); testOperationDetails(w); testCancellablePaste(w); testUsbStopsPaste(); testTouchFeedback(w);
         require(w.m_sortButtons.size() == 3 && w.m_sortButtons[0]->text().contains(QString::fromUtf8("↑")), "default sort header");
         const QPoint sortTap = w.m_sortButtons[1]->mapTo(&w, w.m_sortButtons[1]->rect().center());
         touch(w, QEvent::TouchBegin, sortTap); touch(w, QEvent::TouchEnd, sortTap); QApplication::processEvents();
