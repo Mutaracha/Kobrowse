@@ -16,6 +16,8 @@ public:
     static int holders();
     // Страховка от утечки токена: дольше предела устройство не удерживается.
     static const long long limitMs = 30 * 60 * 1000;
+    // Сколько миллисекунд длится текущее удержание; -1 — никто не удерживает.
+    static long long heldMs();
     // Решение для хука Nickel: обычное разрешение && нет активных операций.
     static bool allowSuspend(bool nativeAllowed);
 

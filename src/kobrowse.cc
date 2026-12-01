@@ -60,6 +60,7 @@
 #include <QWindow>
 
 #include <unistd.h> // sync()
+#include <atomic>   // счётчики защиты от standby читаются из хука
 #include <dlfcn.h>  // dlsym — функции Nickel
 #include <link.h>   // dl_iterate_phdr — проверка загруженного Kobalt
 #include <cstring>
@@ -2167,6 +2168,8 @@ private:
 static SleepViewState (*workLifecycleState)() = queryNativeSleepView;
 // Определена ниже: держит хук canSuspend и связку с Kobalt (см. раздел standby).
 static void ensureStandbyHook();
+// Определена ниже: сводка последнего решения canSuspend для строки о сне.
+static QString standbyState();
 // Без Q_OBJECT: только сигналы Qt + лямбды, moc не нужен
 class KobrowseWindow : public QWidget {
 #ifdef KOBROWSE_SETTINGS_TEST
@@ -4305,7 +4308,12 @@ static void initSleepLifecycle() {
     if (g_sleepLifecycle) return;
     g_sleepLifecycle = new SleepLifecycle(queryNativeSleepView, QCoreApplication::instance());
     g_sleepLifecycle->didRestore = []() { klog(u8("sleep: restored after native views closed")); };
-    g_sleepLifecycle->willSleep = []() { if (g_win) g_win->stopWorkForSleep(); };
+    g_sleepLifecycle->willSleep = []() {
+        // Реальный уход в сон отмечается рядом с последним решением canSuspend:
+        // так видно, спрашивал ли Nickel вообще и что ему ответили.
+        klog(u8("sleep: aboutToSleep; %1").arg(standbyState()));
+        if (g_win) g_win->stopWorkForSleep();
+    };
 }
 static void setupLifecycleSignals() {
     typedef QObject *(*Manager)();
@@ -4588,13 +4596,48 @@ static int kobrowse_init() {
 // прежний владелец вызывается из нашего хука — Kobalt или другой плагин,
 // независимо от порядка загрузки и без привязки к именам его символов.
 typedef bool (*CanSuspendFn)(void *);
-static CanSuspendFn canSuspendChain = nullptr;  // кого зовёт наш хук дальше
+// Хук может быть вызван не из того потока, где ставился, поэтому указатель
+// цепочки — атомарный: чтение в хуке не должно видеть полузаписанное значение.
+static std::atomic<CanSuspendFn> canSuspendChain(nullptr); // кого зовёт наш хук дальше
+static std::atomic<bool> canSuspendChainForeign(false);    // в цепочке чужой хук, а не Nickel
 static bool standbyHookInstalled = false;
+// Диагностика: решение хука нужно сопоставлять с реальным сном и с работой
+// Kobalt. Без неё гонку «разрешение выдано до старта работы» не отличить от
+// обхода проверки со стороны Nickel.
+static std::atomic<int> canSuspendCalls(0);
+static std::atomic<long long> canSuspendDecisionMs(-1);
+static std::atomic<int> canSuspendDecision(-1);   // 1 — разрешено, 0 — запрещено
+static std::atomic<int> canSuspendAnswer(-1);     // что ответила предыдущая функция
+
+// Сводка последнего решения для строки о реальном уходе в сон.
+static QString standbyState() {
+    const int calls = canSuspendCalls.load();
+    if (calls <= 0) return u8("canSuspend не вызывался ни разу");
+    const long long at = canSuspendDecisionMs.load(), now = StandbyGuard::nowMs();
+    const long long age = (at > 0 && now >= at) ? now - at : -1;
+    return u8("canSuspend: вызовов %1, последний %2 мс назад: %3 (дальше по цепочке %4, держателей %5)")
+        .arg(calls).arg(age)
+        .arg(canSuspendDecision.load() > 0 ? u8("разрешено") : u8("запрещено"))
+        .arg(canSuspendAnswer.load() > 0 ? u8("разрешено") : u8("запрещено"))
+        .arg(StandbyGuard::holders());
+}
 
 extern "C" __attribute__((visibility("default"))) bool kobrowse_can_suspend(void *manager) {
-    const CanSuspendFn chain = canSuspendChain;
-    const bool native = chain ? chain(manager) : true;
-    return StandbyGuard::allowSuspend(native);
+    const CanSuspendFn chain = canSuspendChain.load();
+    const bool previous = chain ? chain(manager) : true;
+    const bool allow = StandbyGuard::allowSuspend(previous);
+    canSuspendDecisionMs.store(StandbyGuard::nowMs());
+    canSuspendDecision.store(allow ? 1 : 0);
+    canSuspendAnswer.store(previous ? 1 : 0);
+    const int call = canSuspendCalls.fetch_add(1) + 1;
+    // Журнал тот же, что у операций: иначе решение не сопоставить ни с работой
+    // Kobalt, ни с нашей собственной защитой.
+    klog(u8("standby: canSuspend #%1 -> %2; chain=%3 answered %4; holders=%5 held=%6 ms")
+         .arg(call).arg(allow ? u8("allow") : u8("deny"))
+         .arg(canSuspendChainForeign.load() ? u8("foreign hook") : u8("native"))
+         .arg(previous ? u8("allow") : u8("deny"))
+         .arg(StandbyGuard::holders()).arg(StandbyGuard::heldMs()));
+    return allow;
 }
 
 extern "C" void *nh_dlhook(void *, const char *, void *);
@@ -4680,30 +4723,43 @@ static CanSuspendFn findKobaltHook() {
 static void ensureStandbyHook() {
     void *lib = dlopen("libnickel.so.1.0.0", RTLD_LAZY | RTLD_NOLOAD);
     if (!lib) {
-        if (!standbyHookInstalled) nh_log("standby: libnickel not loaded; no hook");
+        if (!standbyHookInstalled) klog(u8("standby: libnickel not loaded; no hook"));
         return;
     }
     void **slot = findCanSuspendSlot();
     void *owner = slot ? *slot : nullptr;  // кто владел слотом до нас
+    if (owner == reinterpret_cast<void *>(kobrowse_can_suspend)) {
+        // Слот уже наш. Повторный nh_dlhook ничего не добавляет, а раньше
+        // сбрасывал собранную цепочку к исходной функции Nickel: следующий
+        // вызов canSuspend обходил Kobalt, и его защита молча исчезала.
+        dlclose(lib);
+        return;
+    }
     void *previous = nh_dlhook(lib, "_ZN12PowerManager10canSuspendEv",
                                reinterpret_cast<void *>(kobrowse_can_suspend));
     dlclose(lib);
     if (!previous) {
-        if (!standbyHookInstalled) nh_log("standby: canSuspend not found; no hook");
+        if (!standbyHookInstalled) klog(u8("standby: canSuspend not found; no hook"));
         return;
     }
     CanSuspendFn native = reinterpret_cast<CanSuspendFn>(previous);
+    CanSuspendFn current = canSuspendChain.load();
     CanSuspendFn chain = reinterpret_cast<CanSuspendFn>(hookChainAfterPatch(
-            owner, reinterpret_cast<void *>(kobrowse_can_suspend), previous));
+            owner, reinterpret_cast<void *>(kobrowse_can_suspend), previous,
+            reinterpret_cast<void *>(current)));
     if (chain == native && !slot) {
         // Слот прочитать не удалось — не оставляем чужую защиту снятой.
         if (CanSuspendFn kobalt = findKobaltHook()) chain = kobalt;
     }
-    canSuspendChain = chain;
+    canSuspendChain.store(chain);
+    canSuspendChainForeign.store(chain != native);
     if (!standbyHookInstalled) {
         standbyHookInstalled = true;
-        nh_log(chain != native ? "standby: hook installed, chained to previous hook"
-                               : "standby: hook installed");
+        klog(u8("standby: hook installed; chain=%1")
+             .arg(chain == native ? u8("native") : u8("foreign hook")));
+    } else if (chain != current) {
+        klog(u8("standby: chain changed -> %1")
+             .arg(chain == native ? u8("native") : u8("foreign hook")));
     }
 }
 

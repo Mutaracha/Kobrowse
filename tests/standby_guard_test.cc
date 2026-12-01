@@ -51,16 +51,35 @@ int main() {
     require(suspendOccurred(5000, 40000), "a long gap is reported as sleep");
     require(!suspendOccurred(5000, 1500), "clock going backwards is not a sleep");
 
+    // Удержание измеряется для журнала: по нему видно, сколько защита держится.
+    {
+        StandbyGuard guard;
+        require(StandbyGuard::heldMs() == 0, "a fresh hold reports zero");
+        fakeNow += 1500;
+        require(StandbyGuard::heldMs() == 1500, "a hold reports its own age");
+    }
+    require(StandbyGuard::heldMs() == -1, "no owners means no hold time");
+
     // Цепочка хуков: чужой перехватчик остаётся в цепочке, свой — никогда.
     static int raw = 0, ours = 0, original = 0;
     require(hookChainAfterPatch(&raw, &ours, &original) == &raw,
             "the previous owner of the slot stays in the chain");
     require(hookChainAfterPatch(&ours, &ours, &original) == &original,
-            "re-installing never chains the hook to itself");
+            "re-installing without a chain falls back to the original function");
+    // Главное: повторная установка не должна терять уже собранную цепочку,
+    // иначе хук Kobalt перестаёт вызываться и его защита исчезает.
+    require(hookChainAfterPatch(&ours, &ours, &original, &raw) == &raw,
+            "re-installing keeps the foreign hook in the chain");
+    require(hookChainAfterPatch(nullptr, &ours, &original, &raw) == &raw,
+            "an unread slot keeps the chain that was already found");
+    require(hookChainAfterPatch(&ours, &ours, &original, &ours) == &original,
+            "a chain that points at our own hook is never used");
     require(hookChainAfterPatch(nullptr, &ours, &original) == &original,
             "an unread slot falls back to the original function");
     require(hookChainAfterPatch(&raw, &ours, nullptr) == &raw,
             "a missing original does not disturb chaining");
+    require(hookChainAfterPatch(&raw, &ours, nullptr, &ours) == &raw,
+            "a foreign slot wins over a stale chain of our own");
 
     std::cout << "Standby guard tests passed\n";
 }

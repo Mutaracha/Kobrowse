@@ -13,9 +13,19 @@
 // raw      — адрес, лежавший в слоте до нашего патча (nullptr, если слот не найден)
 // self     — адрес нашего хука
 // original — исходная функция Nickel (то, что вернул nh_dlhook)
-inline void *hookChainAfterPatch(void *raw, void *self, void *original) {
+// current  — цепочка, собранная ранее (nullptr, если её ещё нет)
+inline void *hookChainAfterPatch(void *raw, void *self, void *original, void *current = nullptr) {
     // Предыдущий владелец слота остаётся в цепочке: его решение учитывается.
     if (raw && raw != self) return raw;
-    // В слоте уже наш хук (повторная установка) — звать себя нельзя, это рекурсия.
+    // В слоте уже наш хук (повторная установка). Звать себя нельзя, это
+    // рекурсия, но и сбрасывать уже собранную цепочку нельзя: иначе чужой хук
+    // (Kobalt) переставал вызываться до следующей его переустановки, и его
+    // защита молча исчезала.
+    if (raw == self) {
+        if (current && current != self) return current;
+        return original;
+    }
+    // Слот прочитать не удалось: сохраняем то, что уже знали, иначе — исходную.
+    if (current && current != self) return current;
     return original;
 }

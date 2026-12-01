@@ -29,6 +29,13 @@ StandbyGuard::~StandbyGuard() {
 
 int StandbyGuard::holders() { return ownerCount.load(); }
 
+long long StandbyGuard::heldMs() {
+    if (ownerCount.load() <= 0) return -1;
+    const long long start = since.load();
+    if (start <= 0) return -1;
+    return nowMs() - start;
+}
+
 long long StandbyGuard::nowMs() {
     if (testClock) return testClock();
     return realClock();
