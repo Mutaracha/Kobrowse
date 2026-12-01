@@ -29,6 +29,9 @@ public:
     bool pending() const { return pending_; }
     bool connected() const { return !manager_.isNull(); }
     std::function<void()> didRestore;
+    // Вызывается в начале aboutToSleep: работа, которую нельзя прерывать сном,
+    // должна успеть остановиться в безопасной точке.
+    std::function<void()> willSleep;
 protected:
     bool eventFilter(QObject *obj, QEvent *event) override;
 private slots:

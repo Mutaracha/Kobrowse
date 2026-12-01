@@ -93,6 +93,7 @@ void SleepLifecycle::hideWindows() {
     }
 }
 void SleepLifecycle::aboutToSleep() {
+    if (willSleep) willSleep();
     retry_.stop();
     if (!pending_) observedSuspended_ = false;
     pending_ = true;

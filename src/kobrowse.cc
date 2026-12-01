@@ -2518,6 +2518,13 @@ public:
     // Пакет уже пишет файлы в отдельном потоке: закрытие окна не убивает его,
     // но просит остановиться в ближайшей безопасной точке.
     bool pasteRunning() const { return !m_paste.isNull(); }
+    // Сон прерывает запись посреди блока, поэтому пакет останавливают заранее:
+    // ожидание в хуке suspendDevice потребовало бы своего автомата состояний.
+    void stopWorkForSleep() {
+        if (!m_paste) return;
+        requestPasteCancel();
+        klog(u8("sleep: paste stopped before standby"));
+    }
 
 protected:
     // Отпустить пакет без ожидания: кнопка отмены больше не нужна, поток сам
@@ -4516,6 +4523,7 @@ static int kobrowse_init() {
     }
     g_sleepLifecycle = new SleepLifecycle(queryNativeSleepView, QCoreApplication::instance());
     g_sleepLifecycle->didRestore = []() { klog(u8("sleep: restored after native views closed")); };
+    g_sleepLifecycle->willSleep = []() { if (g_win) g_win->stopWorkForSleep(); };
     g_lifecycleClose = new QTimer();
     g_lifecycleClose->setSingleShot(true); g_lifecycleClose->setInterval(0);
     QObject::connect(g_lifecycleClose, &QTimer::timeout, []() { closeForLifecycle(); });
