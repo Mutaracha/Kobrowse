@@ -331,8 +331,14 @@ inline bool createLocalDirectory(const QString &root, const QString &parent, con
     return true;
 }
 
+// Injectable only for failure-path tests; production uses renameNoReplaceInRoot.
+typedef int (*CaseRenameCall)(const QString &, const QString &, const QString &);
+inline int caseRenameMove(const QString &root, const QString &source, const QString &destination, CaseRenameCall call) {
+    return call ? call(root, source, destination) : renameNoReplaceInRoot(root, source, destination);
+}
 // Rename one local, non-protected entry; never replace an existing destination.
-inline bool renameLocalEntry(const QString &root, const QString &source, const QString &name, QString &error, bool allowAdds = false, bool allowKobo = false) {
+inline bool renameLocalEntry(const QString &root, const QString &source, const QString &name, QString &error,
+                             bool allowAdds = false, bool allowKobo = false, CaseRenameCall caseMove = nullptr) {
     error.clear();
     if (name.isEmpty() || name == QLatin1String(".") || name == QLatin1String("..")
         || name.contains(QLatin1Char('/')) || name.contains(QLatin1Char('\\'))
@@ -376,17 +382,19 @@ inline bool renameLocalEntry(const QString &root, const QString &source, const Q
         QTemporaryDir temporary(fi.absolutePath() + QLatin1String("/.kobrowse-rename-XXXXXX"));
         if (!temporary.isValid()) { error = QString::fromUtf8("Не удалось создать временную папку"); return false; }
         temporary.setAutoRemove(false);
-        const QString staged = temporary.path() + QLatin1String("/entry");
-        int result = renameNoReplaceInRoot(root, source, staged);
+        // Preserve the original leaf name inside the staging directory, so it
+        // remains identifiable after an interruption before the final rename.
+        const QString staged = QDir(temporary.path()).filePath(oldName);
+        int result = caseRenameMove(root, source, staged, caseMove);
         if (result) {
             error = atomicRenameError(result, staged);
             if (::rmdir(QFile::encodeName(temporary.path()).constData()) != 0) error += QString::fromUtf8("; временная папка: ") + temporary.path();
             return false;
         }
-        result = renameNoReplaceInRoot(root, staged, dest);
+        result = caseRenameMove(root, staged, dest, caseMove);
         if (result) {
             error = atomicRenameError(result, dest);
-            const int rollback = renameNoReplaceInRoot(root, staged, source);
+            const int rollback = caseRenameMove(root, staged, source, caseMove);
             if (rollback) error += QString::fromUtf8("; возврат не выполнен, проверьте: ") + staged;
             else if (::rmdir(QFile::encodeName(temporary.path()).constData()) != 0) error += QString::fromUtf8("; временная папка: ") + temporary.path();
             return false;

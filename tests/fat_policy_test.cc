@@ -10,6 +10,13 @@
 #include <unistd.h>
 
 static int oldKernel(int, const char *, int, const char *) { return ENOSYS; }
+static int renameCalls = 0;
+static bool failRollback = false;
+static int failCaseRename(const QString &root, const QString &source, const QString &destination) {
+    ++renameCalls;
+    if (renameCalls == 2 || (renameCalls == 3 && failRollback)) return EIO;
+    return renameNoReplaceInRoot(root, source, destination, oldKernel);
+}
 static void require(bool ok, const char *message) {
     if (!ok) { QTextStream(stderr) << "FAIL: " << message << '\n'; std::exit(1); }
 }
@@ -93,6 +100,24 @@ int main(int argc, char **argv) {
     require(collision.open(QIODevice::ReadOnly) && collision.readAll() == "other", "case collision preserves destination"); collision.close();
     require(QDir().mkdir(root + "/MixedDir") && renameLocalEntry(root, root + "/MixedDir", "MIXEDDIR", error)
             && QDir(root).entryList(QDir::Dirs | QDir::NoDotAndDotDot).contains("MIXEDDIR"), "case-only directory rename on FAT");
+    QFile rollbackFile(root + "/rollback.txt");
+    require(rollbackFile.open(QIODevice::WriteOnly) && rollbackFile.write("rollback") == 8, "rollback fixture"); rollbackFile.close();
+    renameCalls = 0; failRollback = false;
+    require(!renameLocalEntry(root, rollbackFile.fileName(), "ROLLBACK.TXT", error, false, false, failCaseRename)
+            && renameCalls == 3, "failed final rename invokes rollback");
+    require(rollbackFile.open(QIODevice::ReadOnly) && rollbackFile.readAll() == "rollback", "rollback restores original data"); rollbackFile.close();
+    require(QDir(root).entryList(QStringList() << ".kobrowse-rename-*", QDir::Dirs | QDir::Hidden).isEmpty(), "successful rollback removes empty stage");
+    QFile retainedFile(root + "/retain.txt");
+    require(retainedFile.open(QIODevice::WriteOnly) && retainedFile.write("important") == 9, "retained fixture"); retainedFile.close();
+    renameCalls = 0; failRollback = true;
+    require(!renameLocalEntry(root, retainedFile.fileName(), "RETAIN.TXT", error, false, false, failCaseRename)
+            && renameCalls == 3, "failed rollback reported");
+    const QStringList retainedDirs = QDir(root).entryList(QStringList() << ".kobrowse-rename-*", QDir::Dirs | QDir::Hidden);
+    require(retainedDirs.size() == 1, "failed rollback keeps stage directory");
+    const QString retainedPath = root + QLatin1Char('/') + retainedDirs.first() + QLatin1String("/retain.txt");
+    QFile retained(retainedPath);
+    require(error.contains(retainedPath) && retained.open(QIODevice::ReadOnly) && retained.readAll() == "important",
+            "failed rollback reports original name and retains data"); retained.close();
     QFile raceFile(root + "/atomic-source"); require(raceFile.open(QIODevice::WriteOnly) && raceFile.write("source") == 6, "FAT atomic source"); raceFile.close();
     QFile raceDest(root + "/atomic-dest"); require(raceDest.open(QIODevice::WriteOnly) && raceDest.write("keep") == 4, "FAT atomic target"); raceDest.close();
     require(renameNoReplaceInRoot(root, raceFile.fileName(), raceDest.fileName()) == EEXIST, "FAT no-overwrite primitive supported");
