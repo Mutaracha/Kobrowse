@@ -582,7 +582,8 @@ class SettingsUiTest {
         QFile::remove(folder + "/cancel-source (1).bin");
         QFile::remove(source);
         require(QDir().rmdir(folder), "cancel fixtures removed");
-        w.m_path = w.m_root; w.load();
+        w.m_path = w.m_root; w.m_clip.clear(); w.m_clipCut = false; w.clearSelection(); w.load();
+        require(w.m_pasteHook == nullptr && !w.m_busy && w.m_paste.isNull(), "cancel test leaves no running work");
     }
     static void testFileOperations(KobrowseWindow &w) {
         const QString source = w.m_root + "/operation-source.txt", selected = w.m_root + "/operation-selected.txt";
