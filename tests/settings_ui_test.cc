@@ -64,9 +64,15 @@ class SettingsUiTest {
         model.setData(index, true, ROLE_DIR); model.setData(index, true, ROLE_PARENT);
         QImage parent(400, 90, QImage::Format_RGB32); parent.fill(Qt::white);
         QPainter parentPainter(&parent); w.m_fileDelegate->paint(&parentPainter, option, index); parentPainter.end();
-        require(QColor(parent.pixel(200, 89)) == QColor(150, 150, 150)
-                && QColor(parent.pixel(200, 88)) == QColor(Qt::white),
-                "parent row separator matches ordinary rows");
+        int dashed = 0, gap = 0, dark = 0;
+        for (int x = 100; x < 390; ++x) {
+            const QColor pixel(parent.pixel(x, 89));
+            if (pixel == QColor(150, 150, 150)) ++dashed;
+            if (pixel == QColor(Qt::white)) ++gap;
+            if (pixel.red() < 100) ++dark;
+        }
+        require(dashed > 0 && gap > 0 && dark == 0,
+                "parent row separator is a gray dashed line");
         model.setData(index, false, ROLE_PARENT); model.setData(index, false, ROLE_DIR);
         model.setData(index, QString::fromUtf8("01.01.26\n12:34"), ROLE_DATE);
         QImage date(400, 90, QImage::Format_RGB32); date.fill(Qt::white);
@@ -180,10 +186,9 @@ class SettingsUiTest {
         w.m_fileCount = oldFiles; w.m_dirCount = oldDirs; w.updatePageInfo();
         // Сообщение не исчезает само: его снимает только новое касание.
         w.showMessage(QString::fromUtf8("Проверка колонтитула"));
-        w.m_msgTimer.stop();
-        QMetaObject::invokeMethod(&w.m_msgTimer, "timeout", Qt::DirectConnection);
+        QApplication::processEvents();
         require(w.m_footerNotice->text() == QString::fromUtf8("Проверка колонтитула"),
-                "footer message survives the old timer");
+                "footer message waits for the next touch");
         const QPoint blank = w.m_list->viewport()->mapTo(&w, QPoint(w.m_list->viewport()->width() - 8,
                                                                   w.m_list->viewport()->height() - 8));
         touch(w, QEvent::TouchBegin, blank); touch(w, QEvent::TouchEnd, blank);
@@ -615,13 +620,19 @@ class SettingsUiTest {
         big.close();
         browser->m_path = folder; browser->load();
         browser->m_clip = QStringList() << source; browser->m_clipCut = false;
-        browser->m_pasteHook = slowChunkHook;
+        QSemaphore entered, release;
+        chunkEnteredSlot() = &entered; chunkReleaseSlot() = &release;
+        browser->m_pasteHook = gatedChunkHook;
         browser->startPaste();
-        for (int i = 0; i < 500 && PasteRunner::activeJobs() == 0; ++i) QThread::msleep(1);
-        require(PasteRunner::activeJobs() > 0 && browser->m_paste, "paste is running before USB");
+        // Поток держится внутри копирования, поэтому запрос отмены виден
+        // обязательно: проверка не зависит от того, успел ли поток завершиться.
+        require(entered.tryAcquire(1, 10000), "paste reaches the first chunk before USB");
+        require(browser->m_paste && !browser->m_paste->cancel()->requested(), "paste runs before USB");
         closeForLifecycle();
         require(g_win == browser && browser->m_paste && browser->m_paste->cancel()->requested(),
                 "USB asks the running paste to stop instead of closing at once");
+        release.release();
+        chunkEnteredSlot() = nullptr; chunkReleaseSlot() = nullptr;
         finishWork(*browser);
         require(!QFileInfo(folder + "/usb-source.bin").exists()
                 && QDir(folder).entryList(QStringList() << ".kobrowse-copy-*", QDir::Dirs | QDir::Hidden).isEmpty(),
@@ -962,8 +973,7 @@ public:
         w.m_columnHeader->render(&header);
         require(QColor(header.pixel(2, header.height()-1)) == QColor(150, 150, 150)
                 && QColor(header.pixel(2, header.height()-2)) == QColor(150, 150, 150)
-                && QColor(header.pixel(2, header.height()-3)) == QColor(150, 150, 150)
-                && QColor(header.pixel(2, header.height()-4)) == QColor(Qt::white), "header ends with one thick gray line");
+                && QColor(header.pixel(2, header.height()-3)) == QColor(Qt::white), "header ends with one 2px gray line");
         for (QPushButton *button : w.m_sortButtons)
             require(button->focusPolicy() == Qt::NoFocus && button->styleSheet().contains("border:none"), "sort buttons do not acquire focus or draw borders");
         require(w.m_sortButtons[0]->text() == QString::fromUtf8("↑  Название")
@@ -973,8 +983,10 @@ public:
                 && w.m_sortButtons[0]->styleSheet().contains("text-align:left")
                 && w.m_sortButtons[0]->styleSheet().contains("padding-right:8px"), "header font enlarged 1.5 times with larger side padding");
         require(w.m_sortButtons[1]->styleSheet().contains("text-align:left")
-                && w.m_sortButtons[2]->styleSheet().contains("text-align:right"),
-                "size header is right-aligned like its values");
+                && w.m_sortButtons[1]->styleSheet().contains("padding-left:3px")
+                && w.m_sortButtons[2]->styleSheet().contains("text-align:right")
+                && w.m_sortButtons[2]->styleSheet().contains("padding-right:3px"),
+                "date and size headers stand exactly over their values");
         require(LIST_DETAIL_PX == ptToPx(8.5 * .75 - .5), "date and size use three quarters of the default list size minus half a point");
         require(!w.m_pageStarts.empty() && !w.m_pageTimer.isActive(), "visible load paginates before a deferred repaint");
         for (int n = 1; n < 3; ++n) {

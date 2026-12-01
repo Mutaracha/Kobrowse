@@ -341,6 +341,8 @@ static qreal layoutText(const QString &text, const QFont &f, qreal width,
 
 // Share exact pixel boundaries between header hit areas and painted rows.
 struct BrowserColumns { int name, date, size; };
+// Отступ текста внутри колонки: заголовок встаёт ровно над значениями.
+static const int COLUMN_TEXT_INSET = 3;
 static BrowserColumns browserColumns(int width, const QFont &listFont) {
     QFont detail = listFont; detail.setPixelSize(qMax(10, LIST_DETAIL_PX));
     const QFontMetrics fm(detail);
@@ -501,8 +503,10 @@ public:
         const BrowserColumns columns = browserColumns(opt.rect.width(), m_font);
         const int dateLeft = opt.rect.left() + columns.name;
         const int sizeLeft = dateLeft + columns.date;
-        const QRect dateRect(dateLeft + 3, opt.rect.top() + PAD_V, qMax(1, sizeLeft - dateLeft - 6), opt.rect.height() - 2 * PAD_V);
-        const QRect sizeRect(sizeLeft + 3, opt.rect.top() + PAD_V, qMax(1, opt.rect.right() - sizeLeft - 6), opt.rect.height() - 2 * PAD_V);
+        const QRect dateRect(dateLeft + COLUMN_TEXT_INSET, opt.rect.top() + PAD_V,
+                             qMax(1, sizeLeft - dateLeft - 2 * COLUMN_TEXT_INSET), opt.rect.height() - 2 * PAD_V);
+        const QRect sizeRect(sizeLeft + COLUMN_TEXT_INSET, opt.rect.top() + PAD_V,
+                             qMax(1, opt.rect.right() - sizeLeft - 2 * COLUMN_TEXT_INSET), opt.rect.height() - 2 * PAD_V);
         QFont dateFont = detailFont();
         const QString date = idx.data(ROLE_DATE).toString();
         const QStringList dateLines = date.split(QLatin1Char('\n'));
@@ -521,8 +525,12 @@ public:
         p->drawText(sizeRect, Qt::AlignVCenter | Qt::AlignRight,
                     QFontMetrics(sizeFont).elidedText(size, Qt::ElideRight, sizeRect.width()));
         if (!mark) {
-            // Строка «..» отделяется так же, как обычные: серый сплошной линией.
-            p->setPen(QPen(QColor(150, 150, 150), 1, Qt::SolidLine, Qt::FlatCap));
+            // Строка «..» остаётся пунктиром прежней толщины, но того же серого,
+            // что и сплошные разделители остальных строк.
+            const bool parentRow = idx.data(ROLE_PARENT).toBool();
+            p->setPen(QPen(QColor(150, 150, 150),
+                           parentRow ? qMax(1, qRound(1.5 * SCREEN_DPI / 300.0)) : 1,
+                           parentRow ? Qt::DashLine : Qt::SolidLine, Qt::FlatCap));
             p->drawLine(opt.rect.bottomLeft(), opt.rect.bottomRight());
         }
         p->restore();
@@ -558,8 +566,8 @@ protected:
     void paintEvent(QPaintEvent *event) override {
         QWidget::paintEvent(event);
         QPainter painter(this);
-        // Одна толстая линия: две тонкие на e-ink читались как двойной разделитель.
-        painter.fillRect(0, height() - 3, width(), 3, QColor(150, 150, 150));
+        // Одна линия вместо двух: две тонкие на e-ink читались как двойной разделитель.
+        painter.fillRect(0, height() - 2, width(), 2, QColor(150, 150, 150));
     }
     void resizeEvent(QResizeEvent *event) override { QWidget::resizeEvent(event); applyWidths(); }
 private:
@@ -2275,10 +2283,13 @@ public:
             button->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
             button->setMinimumHeight(qMax(48, QFontMetrics(statusFont).lineSpacing() + 12));
             const int inset = qMax(6, qRound(8 * SCREEN_DPI / 300.0));
-            // Числовая колонка прижата к правому краю, как и её значения.
+            // Заголовок встаёт над значениями своей колонки: «Дата» слева, как и
+            // даты, «Размер» справа, как числа; отступ тот же, что в ячейке.
+            const int leftInset = n == 1 ? COLUMN_TEXT_INSET : inset;
+            const int rightInset = n == 2 ? COLUMN_TEXT_INSET : inset;
             const char *align = n == 2 ? "text-align:right;" : "text-align:left;";
-            button->setStyleSheet(u8("QPushButton{border:none;background:white;color:black;%1padding-left:%2px;padding-right:%2px;} QPushButton:pressed{background:black;color:white;}")
-                                  .arg(QLatin1String(align)).arg(inset));
+            button->setStyleSheet(u8("QPushButton{border:none;background:white;color:black;%1padding-left:%2px;padding-right:%3px;} QPushButton:pressed{background:black;color:white;}")
+                                  .arg(QLatin1String(align)).arg(leftInset).arg(rightInset));
             m_sortButtons << button; m_columnHeader->addColumn(button);
             connect(button, &QPushButton::clicked, [this, n]() { setSort(static_cast<BrowserSort>(n)); });
         }
@@ -2332,14 +2343,6 @@ public:
         buildSettings(settingsText, settingsButton);
         lay->addWidget(m_settings, 1);
 
-        m_msgTimer.setSingleShot(true);
-        m_msgTimer.setInterval(4000);
-        // Подсказку в настройках скрываем по времени, как раньше. Сообщение и
-        // текст журнала в нижнем колонтитуле висят до следующего касания:
-        // на e-ink пользователь может не успеть прочитать их за пару секунд.
-        connect(&m_msgTimer, &QTimer::timeout, this, [this]() {
-            if (m_settingsNotice) { m_settingsNotice->setMessage(QString()); m_settingsNotice->hide(); }
-        });
 
         // Диагностика настроек: геометрия строк через 0,4 с после показа
         m_setGeom.setSingleShot(true);
@@ -2544,7 +2547,7 @@ protected:
     }
     void closeEvent(QCloseEvent *event) override {
         m_allowKobo = false;
-        m_msgTimer.stop(); m_ensure.stop(); m_setGeom.stop(); m_holdTimer.stop(); m_pageTimer.stop(); m_workTimer.stop();
+        m_ensure.stop(); m_setGeom.stop(); m_holdTimer.stop(); m_pageTimer.stop(); m_workTimer.stop();
         m_work = std::function<void()>(); m_busy = false;
         releasePaste();
         qApp->removeEventFilter(this); cancelBrightness();
@@ -2594,9 +2597,8 @@ protected:
         if (!touchEvent) return false;
         const QList<QTouchEvent::TouchPoint> pts = static_cast<QTouchEvent *>(e)->touchPoints();
         const QPoint p = pts.isEmpty() ? QPoint() : mapFromGlobal(pts.first().screenPos().toPoint());
-        // Новое касание снимает прошлое сообщение: замены по таймеру больше нет.
-        if (t == QEvent::TouchBegin && m_footerNotice && !m_footerNotice->text().isEmpty())
-            m_footerNotice->setMessage(QString());
+        // Новое касание снимает прошлые сообщения: замены по таймеру нет.
+        if (t == QEvent::TouchBegin) clearMessagesForTouch();
         // Во время работы касания не доходят до списка. Отдельно распознаём
         // только кнопку отмены: она нужна сразу, а не после задержки.
         if (m_busy) {
@@ -2968,10 +2970,15 @@ private:
         if (ButtonFace *f = b->findChild<ButtonFace *>()) f->setFace(ic, text);
     }
 
+    void clearMessagesForTouch() {
+        if (m_footerNotice && !m_footerNotice->text().isEmpty()) m_footerNotice->setMessage(QString());
+        if (m_settingsNotice && m_settingsNotice->isVisible()) {
+            m_settingsNotice->setMessage(QString()); m_settingsNotice->hide();
+        }
+    }
     void showMessage(const QString &text) {
         if (m_settings && m_settings->isVisible() && m_settingsNotice) {
             m_settingsNotice->setMessage(text); m_settingsNotice->show();
-            m_msgTimer.start();
         } else if (m_footerNotice) {
             m_footerNotice->setMessage(text);   // держится до следующего касания
         }
@@ -4170,7 +4177,7 @@ private:
     bool m_brightnessTracking = false, m_brightnessConsumed = false;
     bool          m_rootDiagLogged = false;
     int           m_logLeft = LOG_EVENTS;
-    QTimer        m_msgTimer, m_ensure, m_setGeom, m_holdTimer, m_pageTimer, m_workTimer;
+    QTimer        m_ensure, m_setGeom, m_holdTimer, m_pageTimer, m_workTimer;
     QWidget *m_workOverlay = nullptr;
     QLabel *m_workText = nullptr;
     QPushButton *m_workCancel = nullptr;
