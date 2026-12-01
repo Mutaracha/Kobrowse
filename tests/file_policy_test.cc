@@ -5,6 +5,7 @@
 #include "../src/home_folder.h"
 #include "../src/file_kind.h"
 #include "../src/zip_path_manifest.h"
+#include "../src/paste_batch.h"
 #include <QCoreApplication>
 #include <QFile>
 #include <QBuffer>
@@ -24,6 +25,10 @@ static void writeFile(const QString &path, const QByteArray &data) {
     require(f.write(data) == data.size(), "write fixture");
 }
 static int cancelChunks = 0;
+static int batchChunks = 0;
+static void cancelAfterSecondBatchChunk(OperationCancel *cancel, qint64) {
+    if (++batchChunks > 2) cancel->request();
+}
 static void cancelAfterChunk(OperationCancel *cancel, qint64 bytes) {
     if (bytes > 0) { ++cancelChunks; cancel->request(); }
 }
@@ -292,7 +297,9 @@ int main(int argc, char **argv) {
     require(renameLocalEntry(root, root + "/Excluded", "Renamed folder", renameError), "rename folder");
     require(QFileInfo(root + "/Renamed folder").isDir(), "renamed folder exists");
     OperationCancel tapRace;
-    require(tapRace.beginPublication() && !tapRace.request(), "late cancellation cannot interrupt publication");
+    require(tapRace.beginPublication() && tapRace.request() && tapRace.state() == OperationCancel::PublishingRequested,
+            "request during publication is deferred");
+    tapRace.endPublication(); require(tapRace.requested(), "deferred request takes effect after publication");
     tapRace.finish(); require(!tapRace.request() && tapRace.state() == OperationCancel::Finished, "completed operation ignores stale request");
     OperationCancel cancelWins;
     require(cancelWins.request() && !cancelWins.beginPublication(), "requested cancellation prevents publication");
@@ -339,9 +346,45 @@ int main(int argc, char **argv) {
     require(QDir(destDir).entryList(QStringList() << ".kobrowse-copy-*", QDir::Dirs | QDir::Hidden).isEmpty(), "cancelled stage cleaned");
     OperationCancel noCancel;
     require(copyStagedTree(root, bigCopy, destDir + "/chunk-success", copyError, nullptr, false, false, &noCancel)
-            && noCancel.state() == OperationCancel::Finished && !noCancel.request(), "chunked copy succeeds and rejects stale cancellation");
+            && !noCancel.requested() && QFileInfo(destDir + "/chunk-success").isFile(),
+            "chunked copy publishes without cancellation");
+    noCancel.finish(); require(!noCancel.request(), "finished batch rejects a stale request");
     QFile bigResult(destDir + "/chunk-success");
     require(bigResult.open(QIODevice::ReadOnly) && bigResult.readAll() == bigBytes, "chunked copy preserves complete contents"); bigResult.close();
+    // Пакет: отмена посреди второго элемента оставляет первый готовым,
+    // недо-копированный элемент не публикуется, буфер сохраняет остаток.
+    {
+        PasteRequest batch;
+        batch.root = root; batch.trash = root + "/.kobrowse_trash"; batch.directory = destDir;
+        const QString batchFirst = root + "/batch-first", batchSecond = root + "/batch-second";
+        writeFile(batchFirst, "batch first");
+        writeFile(batchSecond, QByteArray(400000, 'b'));
+        batch.sources << batchFirst << batchSecond;
+        batch.hook = cancelAfterSecondBatchChunk;
+        batchChunks = 0;
+        OperationCancel batchCancel;
+        const PasteOutcome stopped = runPaste(batch, &batchCancel);
+        require(stopped.cancelled && stopped.done == 1 && stopped.failed == 0
+                && stopped.remaining == (QStringList() << batchSecond),
+                "batch stops after the completed element and keeps the rest");
+        require(QFileInfo(destDir + "/batch-first").isFile() && !QFileInfo(destDir + "/batch-second").exists(),
+                "cancelled batch publishes only completed elements");
+        require(QDir(destDir).entryList(QStringList() << ".kobrowse-copy-*", QDir::Dirs | QDir::Hidden).isEmpty(),
+                "cancelled batch leaves no staging directory");
+        require(stopped.summary.contains(QString::fromUtf8("Остановлено")), "batch reports the stop");
+        batchCancel.finish();
+        require(!batchCancel.request(), "finished batch ignores a late tap");
+
+        PasteRequest moveBatch;
+        moveBatch.root = root; moveBatch.trash = root + "/.kobrowse_trash"; moveBatch.directory = destDir;
+        moveBatch.cut = true;
+        moveBatch.sources << batchFirst;
+        OperationCancel moveCancel; moveCancel.request();
+        const PasteOutcome moved = runPaste(moveBatch, &moveCancel);
+        require(moved.cancelled && moved.done == 0 && QFileInfo(batchFirst).isFile()
+                && !QFileInfo(destDir + "/batch-first (1)").exists(), "cancelled move leaves the source in place");
+        require(moved.remaining == (QStringList() << batchFirst), "cancelled move keeps the clipboard entry");
+    }
     copiesBeforeFailure = 1;
     require(!copyStagedTree(root, sourceDir, destDir + "/result", copyError, copyWithFailure), "failed copy reported");
     require(!QFileInfo(destDir + "/result").exists(), "failure leaves no partial destination");

@@ -18,9 +18,9 @@ int main() {
     nextOperation.finish();
     require(!nextOperation.request(), "finished cancellation rejects new requests");
 
-    // Race cancellation and publication on distinct threads. Exactly one of
-    // the atomic transitions must win. This tests the token, not touch routing
-    // or whether the e-ink screen has physically refreshed.
+    // Race cancellation and publication on distinct threads. If cancellation
+    // wins first publication is blocked; if publication wins, the request is
+    // deferred until its end. This does not test touch or physical refresh.
     for (int i = 0; i < 1000; ++i) {
         OperationCancel operation;
         std::atomic<int> ready(0);
@@ -39,9 +39,15 @@ int main() {
         while (ready.load() != 2) std::this_thread::yield();
         go.store(true);
         cancel.join(); publish.join();
-        require(cancelled != published, "exactly one competing transition wins");
-        require(operation.state() == (cancelled ? OperationCancel::Requested : OperationCancel::Publishing),
-                "token state matches winning transition");
+        require(cancelled, "a request is accepted unless the batch already finished");
+        require(operation.state() == (published ? OperationCancel::PublishingRequested
+                                                : OperationCancel::Requested),
+                "request is either immediate or deferred, never lost");
+        if (published) {
+            operation.endPublication();
+            require(!operation.beginPublication(), "deferred request blocks publication of the next item");
+        }
+        require(operation.requested(), "cancellation remains visible after publication ends");
         operation.finish();
         require(!operation.request() && !operation.beginPublication(), "finished operation rejects both transitions");
     }

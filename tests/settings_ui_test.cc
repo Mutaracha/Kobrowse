@@ -489,9 +489,14 @@ class SettingsUiTest {
         require(guard.isNull(), "browser destroyed after queued USB closure");
     }
     static void finishWork(KobrowseWindow &w) {
-        require(w.m_workTimer.isActive(), "operation scheduled");
-        w.m_workTimer.stop(); QMetaObject::invokeMethod(&w.m_workTimer, "timeout", Qt::DirectConnection);
-        require(!w.m_busy, "operation completed");
+        require(w.m_workTimer.isActive() || w.m_busy, "operation scheduled");
+        if (w.m_workTimer.isActive()) {
+            w.m_workTimer.stop(); QMetaObject::invokeMethod(&w.m_workTimer, "timeout", Qt::DirectConnection);
+        }
+        // Пакетная вставка выполняется в отдельном потоке: ждём его завершения,
+        // не блокируя главный поток (иначе не пришло бы событие finished).
+        for (int i = 0; i < 6000 && w.m_busy; ++i) { QThread::msleep(2); QCoreApplication::processEvents(); }
+        require(!w.m_busy && w.m_paste.isNull(), "operation completed");
     }
     static void testHiddenSystemDirectories(KobrowseWindow &w) {
         const QString system = w.m_root + "/System Volume Information";
@@ -520,6 +525,64 @@ class SettingsUiTest {
         w.m_path = w.m_root; w.m_showHidden = oldHidden; w.load();
         require(QFile::remove(stored.fileName()) && QDir().rmdir(w.m_trash)
                 && QDir().rmdir(system) && QDir().rmdir(nested) && QDir().rmdir(w.m_root + "/visible"), "remove isolated fixtures");
+    }
+    static void slowChunkHook(OperationCancel *, qint64) { QThread::msleep(60); }
+
+    // Отмена пакета: кнопка видна сразу, токен принадлежит запуску, уже готовые
+    // элементы сохраняются, недокопированный элемент не публикуется, а
+    // завершающее касание не попадает в список под ещё не обновлённым экраном.
+    static void testCancellablePaste(KobrowseWindow &w) {
+        const QString folder = w.m_root + "/cancel-destination";
+        const QString source = w.m_root + "/cancel-source.bin";
+        require(QDir().mkpath(folder), "cancel fixture folder");
+        QFile big(source);
+        require(big.open(QIODevice::WriteOnly) && big.write(QByteArray(512 * 1024, 'c')) == 512 * 1024, "cancel source fixture");
+        big.close();
+        w.m_path = folder; w.load();
+        w.show(); QApplication::processEvents();
+        w.m_clip = QStringList() << source; w.m_clipCut = false;
+        w.m_pasteHook = slowChunkHook;
+        w.startPaste();
+        require(w.m_busy && w.m_paste && !w.m_workTimer.isActive(), "paste starts without a ten-second delay");
+        require(w.m_workCancel->isVisible() && w.m_workCancel->isEnabled(), "cancel button is available immediately");
+        const QPoint cancelPoint = w.m_workCancel->mapTo(&w, w.m_workCancel->rect().center());
+        touch(w, QEvent::TouchBegin, cancelPoint);
+        require(w.m_busy, "touch during work does not reach the list");
+        touch(w, QEvent::TouchEnd, cancelPoint);
+        require(w.m_paste && w.m_paste->cancel()->requested(), "confirmed tap requests cancellation");
+        require(w.m_workCancel->text().contains(QString::fromUtf8("Останавливаю")), "cancel is acknowledged visibly");
+        finishWork(w);
+        require(!w.m_workCancel->isVisible(), "cancel button disappears after the run");
+        require(!QFileInfo(folder + "/cancel-source.bin").exists()
+                && QDir(folder).entryList(QStringList() << ".kobrowse-copy-*", QDir::Dirs | QDir::Hidden).isEmpty(),
+                "cancelled copy publishes nothing and leaves no staging");
+        require(w.m_footerNotice->text().contains(QString::fromUtf8("Остановлено")), "cancellation is reported");
+        require(w.m_operationInfo->isVisible() && w.m_operationInfo->toPlainText().contains("cancel-source.bin"),
+                "cancelled run lists what was not done");
+        require(w.m_clip == (QStringList() << source), "cancelled copy keeps the clipboard");
+        w.requestPasteCancel();
+        require(!w.m_busy && w.m_paste.isNull(), "cancel request after completion does nothing");
+
+        // Запоздалое касание под уже убранной кнопкой не должно открыть строку:
+        // палец опускается во время работы, пакет завершается, палец поднимается.
+        w.m_clip = QStringList() << source; w.m_clipCut = false;
+        w.m_pasteHook = slowChunkHook;
+        w.startPaste();
+        QApplication::processEvents();
+        touch(w, QEvent::TouchBegin, cancelPoint);
+        require(w.m_busyTouches == 1, "finger is tracked while working");
+        for (int i = 0; i < 6000 && w.m_busy; ++i) { QThread::msleep(2); QCoreApplication::processEvents(); }
+        require(!w.m_busy && w.m_overlayHidePending && w.m_workOverlay->isVisible(),
+                "work screen stays while the finger is still down");
+        touch(w, QEvent::TouchEnd, cancelPoint);
+        require(!w.m_overlayHidePending && !w.m_workOverlay->isVisible(), "ending touch is consumed and hides the screen");
+        require(QFileInfo(folder + "/cancel-source.bin").isFile(), "completed copy is kept after the stale touch");
+        w.m_pasteHook = nullptr;
+        QFile::remove(folder + "/cancel-source.bin");
+        QFile::remove(folder + "/cancel-source (1).bin");
+        QFile::remove(source);
+        require(QDir().rmdir(folder), "cancel fixtures removed");
+        w.m_path = w.m_root; w.load();
     }
     static void testFileOperations(KobrowseWindow &w) {
         const QString source = w.m_root + "/operation-source.txt", selected = w.m_root + "/operation-selected.txt";
@@ -894,7 +957,7 @@ public:
                 "closing rename cancels selection without changing file");
         QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
         require(cancelledForm.isNull(), "cancelled form destroyed"); QFile::remove(renamePath);
-        testFolderIcons(w); testRowSeparators(w); testNames(w); testPathLabel(w); testFooter(w); testOperationDetails(w); testTouchFeedback(w);
+        testFolderIcons(w); testRowSeparators(w); testNames(w); testPathLabel(w); testFooter(w); testOperationDetails(w); testCancellablePaste(w); testTouchFeedback(w);
         require(w.m_sortButtons.size() == 3 && w.m_sortButtons[0]->text().contains(QString::fromUtf8("↑")), "default sort header");
         const QPoint sortTap = w.m_sortButtons[1]->mapTo(&w, w.m_sortButtons[1]->rect().center());
         touch(w, QEvent::TouchBegin, sortTap); touch(w, QEvent::TouchEnd, sortTap); QApplication::processEvents();

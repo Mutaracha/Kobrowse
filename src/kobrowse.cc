@@ -72,6 +72,8 @@
 #include "file_policy.h"
 #include "file_dates.h"
 #include "file_mutations.h"
+#include "paste_batch.h"
+#include "paste_job.h"
 #include "zip_writer.h"
 #include "zip_extract.h"
 #include "pagination.h"
@@ -301,19 +303,6 @@ static QString humanSize(qint64 b) {
 }
 
 // ---------- файловые операции ----------
-
-// Свободное имя в папке dir: «name», «name (1)», «name (2).epub» …
-static QString uniqueName(const QString &dir, const QString &name, bool isDir) {
-    QString base = name, ext;
-    if (!isDir) {
-        const int dot = name.lastIndexOf(QLatin1Char('.'));
-        if (dot > 0) { base = name.left(dot); ext = name.mid(dot); }
-    }
-    QString cand = dir + u8("/") + name;
-    for (int n = 1; QFileInfo(cand).exists() || QFileInfo(cand).isSymLink(); ++n)
-        cand = dir + u8("/") + base + u8(" (%1)").arg(n) + ext;
-    return cand;
-}
 
 // Данные строки списка
 static const int ROLE_PATH = Qt::UserRole,     // полный путь
@@ -2421,7 +2410,18 @@ public:
         m_workText = new QLabel(m_workOverlay); m_workText->setFont(fMsg);
         m_workText->setAlignment(Qt::AlignCenter); m_workText->setWordWrap(true);
         m_workText->setStyleSheet(u8("background:white;border:2px solid black;padding:20px;"));
-        workLayout->addStretch(1); workLayout->addWidget(m_workText, 0, Qt::AlignHCenter); workLayout->addStretch(1);
+        // Кнопка отмены видна сразу, без задержки: она относится к запуску и
+        // проверяется по атомарному токену, а не по времени.
+        m_workCancel = new QPushButton(u8("Отменить"), m_workOverlay);
+        m_workCancel->setObjectName(u8("workCancel"));
+        m_workCancel->setAccessibleName(u8("Отменить операцию"));
+        m_workCancel->setFont(settingsButton.font());
+        m_workCancel->setMinimumSize(qRound(BTN_HEIGHT * 2.2), qRound(BTN_HEIGHT * 1.3));
+        m_workCancel->setStyleSheet(u8("QPushButton{background:white;border:2px solid black;padding:8px 24px;}"));
+        m_workCancel->hide();
+        connect(m_workCancel, &QPushButton::clicked, [this]() { requestPasteCancel(); });
+        workLayout->addStretch(1); workLayout->addWidget(m_workText, 0, Qt::AlignHCenter);
+        workLayout->addWidget(m_workCancel, 0, Qt::AlignHCenter); workLayout->addStretch(1);
         m_workOverlay->hide();
         m_workTimer.setSingleShot(true);
         connect(&m_workTimer, &QTimer::timeout, this, [this]() {
@@ -2505,14 +2505,33 @@ public:
         qApp->installEventFilter(this);
     }
 
-    ~KobrowseWindow() { klog(u8("window closed")); cancelBrightness(); qApp->removeEventFilter(this); }
+    ~KobrowseWindow() {
+        klog(u8("window closed"));
+        releasePaste();
+        cancelBrightness(); qApp->removeEventFilter(this);
+    }
     void resumeDeferredWork() { if (m_busy && m_work && !m_workTimer.isActive()) m_workTimer.start(600); }
+    // Пакет уже пишет файлы в отдельном потоке: закрытие окна не убивает его,
+    // но просит остановиться в ближайшей безопасной точке.
+    bool pasteRunning() const { return !m_paste.isNull(); }
 
 protected:
+    // Отпустить пакет без ожидания: кнопка отмены больше не нужна, поток сам
+    // завершит текущий элемент и удалит себя в главном потоке.
+    void releasePaste() {
+        if (!m_paste) return;
+        disconnect(m_paste, nullptr, this, nullptr);
+        m_paste->requestCancel();
+        // Если поток уже завершился, сигнал finished больше не придёт.
+        if (m_paste->isFinished()) m_paste->deleteLater();
+        else connect(m_paste, &QThread::finished, m_paste, &QObject::deleteLater, Qt::QueuedConnection);
+        m_paste = nullptr;
+    }
     void closeEvent(QCloseEvent *event) override {
         m_allowKobo = false;
         m_msgTimer.stop(); m_ensure.stop(); m_setGeom.stop(); m_holdTimer.stop(); m_pageTimer.stop(); m_workTimer.stop();
         m_work = std::function<void()>(); m_busy = false;
+        releasePaste();
         qApp->removeEventFilter(this); cancelBrightness();
         browserClosed(this);
         QWidget::closeEvent(event);
@@ -2555,14 +2574,39 @@ protected:
     // не зависят от того, какому виджету Qt доставил событие.
     bool handleTouch(QEvent *e) {
         const QEvent::Type t = e->type();
-        if (m_busy && (t == QEvent::TouchBegin || t == QEvent::TouchUpdate || t == QEvent::TouchEnd || t == QEvent::TouchCancel)) {
-            e->accept(); return true;
-        }
-        if (t != QEvent::TouchBegin && t != QEvent::TouchUpdate && t != QEvent::TouchEnd
-            && t != QEvent::TouchCancel)
-            return false;
+        const bool touchEvent = t == QEvent::TouchBegin || t == QEvent::TouchUpdate
+                                || t == QEvent::TouchEnd || t == QEvent::TouchCancel;
+        if (!touchEvent) return false;
         const QList<QTouchEvent::TouchPoint> pts = static_cast<QTouchEvent *>(e)->touchPoints();
         const QPoint p = pts.isEmpty() ? QPoint() : mapFromGlobal(pts.first().screenPos().toPoint());
+        // Во время работы касания не доходят до списка. Отдельно распознаём
+        // только кнопку отмены: она нужна сразу, а не после задержки.
+        if (m_busy) {
+            if (t == QEvent::TouchBegin) {
+                m_busyTouches = qMax(m_busyTouches, pts.size());
+                m_cancelTouch = m_workCancel->isVisible() && m_workCancel->isEnabled()
+                    && m_workCancel->rect().contains(m_workCancel->mapFrom(this, p));
+                if (m_cancelTouch) { m_workCancel->setDown(true); m_workCancel->repaint(); }
+            } else if (t == QEvent::TouchEnd || t == QEvent::TouchCancel) {
+                m_busyTouches = 0;
+                const bool pressed = m_cancelTouch;
+                m_cancelTouch = false;
+                if (m_workCancel->isDown()) { m_workCancel->setDown(false); m_workCancel->repaint(); }
+                if (pressed && t == QEvent::TouchEnd && m_workCancel->isEnabled()
+                    && m_workCancel->rect().contains(m_workCancel->mapFrom(this, p)))
+                    requestPasteCancel();
+            }
+            e->accept(); return true;
+        }
+        // Пакет завершился, пока палец был на стекле. Экран работы остаётся до
+        // поднятия последнего пальца, а завершающее касание не попадает в список.
+        if (m_overlayHidePending) {
+            // TouchEnd в Qt приходит, когда поднят последний палец.
+            if (t == QEvent::TouchEnd || t == QEvent::TouchCancel) {
+                m_busyTouches = 0; m_overlayHidePending = false; finishWorkUi();
+            }
+            e->accept(); return true;
+        }
         switch (t) {
         case QEvent::TouchBegin:
             setTouchButton(nullptr);
@@ -3136,65 +3180,91 @@ private:
         if (m_busy) return;
         m_operationInfo->hide();
         m_busy = true; m_work = work; m_operationDetail.clear(); m_holdTimer.stop();
-        m_workText->setText(text); m_workOverlay->setGeometry(rect());
+        m_workText->setText(text);
+        if (m_workCancel) m_workCancel->hide();
+        m_workOverlay->setGeometry(rect());
         m_workOverlay->show(); m_workOverlay->raise(); m_workOverlay->repaint();
         // Allow the e-ink compositor to present the overlay before synchronous I/O.
         m_workTimer.start(600);
     }
 
-    // Вставить буфер в текущую папку
-    void paste() { startWork(m_clipCut ? u8("Перемещение файлов…") : u8("Копирование файлов…"), [this]() { pasteWork(); }); }
+    // Вставить буфер. Копирование и перенос идут в отдельном потоке, поэтому
+    // кнопка отмены успевает получить касание; остальные операции синхронны.
+    void paste() { startPaste(); }
+    PasteRequest pasteRequest() const {
+        PasteRequest request;
+        request.root = m_root; request.trash = m_trash; request.directory = m_path;
+        request.sources = m_clip; request.cut = m_clipCut;
+        request.allowAdds = ALLOW_ADDS; request.allowKobo = m_allowKobo;
+        request.hook = m_pasteHook;
+        return request;
+    }
+    void startPaste() {
+        if (m_busy || m_clip.isEmpty() || m_paste) return;
+        if (!safeLocalPath(m_root, m_path) || !writableLocalDirectory(m_root, m_path, ALLOW_ADDS, m_allowKobo)) {
+            clearSelection(); showMessage(u8("Сюда вставлять нельзя")); return;
+        }
+        m_busy = true; m_busyTouches = 0; m_cancelTouch = false; m_overlayHidePending = false;
+        m_work = std::function<void()>(); m_operationDetail.clear(); m_holdTimer.stop();
+        m_operationInfo->hide();
+        m_paste = new PasteRunner(pasteRequest());
+        connect(m_paste, &QThread::finished, this, [this]() { pasteFinished(); }, Qt::QueuedConnection);
+        m_workText->setText(m_clipCut ? u8("Перемещение файлов…") : u8("Копирование файлов…"));
+        m_workCancel->setText(u8("Отменить"));
+        m_workCancel->setEnabled(true); m_workCancel->setDown(false);
+        m_workCancel->setVisible(true);
+        m_workOverlay->setGeometry(rect());
+        m_workOverlay->show(); m_workOverlay->raise(); m_workOverlay->repaint();
+        m_paste->start();
+    }
+    // Единственное действие отмены. Токен принадлежит запуску: касание,
+    // относящееся к прошлой операции, уже не может остановить новую.
+    void requestPasteCancel() {
+        if (!m_paste || !m_paste->cancel()->request()) return;
+        m_workCancel->setText(u8("Останавливаю…"));
+        m_workCancel->setEnabled(false); m_workCancel->setDown(false);
+        m_workText->setText(u8("Останавливаю после текущего файла…"));
+        m_workOverlay->repaint();
+    }
+    void pasteFinished() {
+        PasteRunner *runner = m_paste;
+        if (!runner) return;
+        const PasteOutcome out = runner->outcome();
+        m_paste = nullptr;
+        runner->deleteLater();
+        m_busy = false;
+        m_cancelTouch = false;
+        m_workCancel->setDown(false); m_workCancel->setVisible(false);
+        applyPasteOutcome(out);
+        // Экран работы не убираем, пока палец на стекле: иначе TouchEnd попал
+        // бы в строку под ещё не обновлённым изображением.
+        m_workText->setText(out.summary);
+        if (m_busyTouches > 0) m_overlayHidePending = true;
+        else finishWorkUi();
+    }
+    void finishWorkUi() {
+        m_workOverlay->hide();
+        if (!m_operationDetail.isEmpty()) {
+            showOperationDetail(m_operationDetail);
+            m_operationDetail.clear();
+        }
+        update(); if (m_list->isVisible()) m_list->viewport()->update();
+    }
+    void applyPasteOutcome(const PasteOutcome &out) {
+        if (m_clipCut) m_clip = out.remaining;
+        klog(u8("paste %1: completed=%2 failed=%3 cancelled=%4")
+             .arg(m_clipCut ? u8("move") : u8("copy")).arg(out.done).arg(out.failed)
+             .arg(out.cancelled ? 1 : 0));
+        clearSelection(); load();
+        if (!out.detail.isEmpty()) m_operationDetail = out.detail;
+        showMessage(out.summary);
+    }
+    // Синхронный вариант для тестов и для вызовов без окна.
     void pasteWork() {
         if (!safeLocalPath(m_root, m_path) || !writableLocalDirectory(m_root, m_path, ALLOW_ADDS, m_allowKobo)) {
             clearSelection(); showMessage(u8("Сюда вставлять нельзя")); return;
         }
-        QString err, warning;
-        QStringList remaining, completedDetails, failedDetails;
-        int done = 0, alreadyHere = 0;
-        for (const QString &src : m_clip) {
-            err.clear();
-            const QFileInfo fi(src);
-            if (!safeLocalPath(m_root, src) || readOnlyLocalEntry(m_root, m_trash, src, ALLOW_ADDS, m_allowKobo)) {
-                warning = u8("Недоступный или защищённый путь: ") + fi.fileName();
-                remaining << src; failedDetails << src + u8(" — ") + warning; continue;
-            }
-            const bool isDir = fi.isDir();
-            if (isDir && pathWithin(m_path, src)) {
-                warning = u8("Папку нельзя вставить в саму себя");
-                remaining << src; failedDetails << src + u8(" — ") + warning; continue;
-            }
-            if (m_clipCut && fi.absolutePath() == m_path) { ++alreadyHere; continue; }
-            if (!m_clipCut && !safeCopyTree(m_root, src)) {
-                warning = u8("Не удалось копировать: ссылка или недоступный файл в ") + fi.fileName();
-                remaining << src; failedDetails << src + u8(" — ") + warning; continue;
-            }
-            const QString dst = uniqueName(m_path, fi.fileName(), isDir);
-            bool ok;
-            if (m_clipCut) {
-                ok = moveLocalEntry(m_root, src, dst, err, false, ALLOW_ADDS, m_allowKobo);
-            } else {
-                ok = copyStagedTree(m_root, src, dst, err, nullptr, ALLOW_ADDS, m_allowKobo);
-            }
-            if (ok) {
-                ++done; completedDetails << src + u8(" → ") + dst;
-                if (!err.isEmpty()) { warning = err; failedDetails << err; }
-            } else { remaining << src; warning = err; failedDetails << src + u8(" — ") + err; }
-        }
-        ::sync();
-        if (m_clipCut) m_clip = remaining;
-        klog(u8("paste %1: completed=%2 failed=%3")
-             .arg(m_clipCut ? u8("move") : u8("copy")).arg(done).arg(remaining.size()));
-        clearSelection(); load();
-        if (!failedDetails.isEmpty()) {
-            m_operationDetail = u8("Не выполнено или предупреждения:\n") + failedDetails.join(u8("\n"));
-            if (!completedDetails.isEmpty())
-                m_operationDetail += u8("\n\nВыполнено:\n") + completedDetails.join(u8("\n"));
-        }
-        if (!remaining.isEmpty()) showMessage(u8("Не выполнено: %1 из %2. Подробности выше").arg(remaining.size()).arg(done + alreadyHere + remaining.size()));
-        else if (!warning.isEmpty()) showMessage(u8("Выполнено с предупреждением; подробности выше"));
-        else if (alreadyHere) showMessage(done ? u8("Перемещено: %1; уже в этой папке: %2").arg(done).arg(alreadyHere)
-                                              : u8("Уже в этой папке: %1").arg(alreadyHere));
-        else showMessage(m_clipCut ? u8("Перемещено: %1").arg(done) : u8("Скопировано: %1").arg(done));
+        applyPasteOutcome(runPaste(pasteRequest(), nullptr));
     }
 
     // Архив создаётся рядом с выбранными элементами, исходники не меняются.
@@ -4064,8 +4134,14 @@ private:
     QTimer        m_msgTimer, m_ensure, m_setGeom, m_holdTimer, m_pageTimer, m_workTimer;
     QWidget *m_workOverlay = nullptr;
     QLabel *m_workText = nullptr;
+    QPushButton *m_workCancel = nullptr;
     bool m_busy = false;
     std::function<void()> m_work;
+    QPointer<PasteRunner> m_paste;      // пакетное копирование/перенос в отдельном потоке
+    int  m_busyTouches = 0;             // сколько пальцев на стекле во время работы
+    bool m_cancelTouch = false;         // касание началось на кнопке отмены
+    bool m_overlayHidePending = false;  // экран работы ждёт поднятия пальца
+    CopyChunkHook m_pasteHook = nullptr; // тестовое замедление копирования
     QString       m_holdPath, m_operationDetail;
     QStringList   m_deleteSnapshot;
     bool          m_menuTouch = false;
@@ -4159,6 +4235,14 @@ static void attachSleepWindow(QWidget *window) {
     klog(connected ? u8("sleep: lifecycle connected") : u8("sleep: lifecycle signals or native queries unavailable"));
 }
 static void closeForLifecycle() {
+    // USB и сон не должны разрывать уже начатую запись: сначала завершается
+    // пакет (в своём потоке), затем окна закрываются в исходном порядке.
+    if (PasteRunner::activeJobs() > 0) {
+        klog(u8("USB lifecycle: waiting for running paste"));
+        if (!g_lifecycleClose) g_lifecycleClose = new QTimer();
+        if (!g_lifecycleClose->isActive()) g_lifecycleClose->start(200);
+        return;
+    }
     if (g_search || g_win) klog(u8("USB lifecycle: closing windows"));
     if (g_search) g_search->close();
     if (g_win) g_win->close();

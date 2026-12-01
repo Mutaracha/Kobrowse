@@ -288,7 +288,13 @@ inline bool copyStagedContents(const QString &root, const QString &src, const QS
 inline bool copyStagedTree(const QString &root, const QString &src, const QString &dst,
                            QString &error, CopyFileOperation copyFile = nullptr, bool allowAdds = false, bool allowKobo = false,
                            OperationCancel *cancel = nullptr, CopyChunkHook hook = nullptr) {
-    struct FinishToken { OperationCancel *token; ~FinishToken() { if (token) token->finish(); } } finishToken = { cancel };
+    // Публикация одного элемента не прерывает пакет: токен возвращается в
+    // рабочее состояние, чтобы запрос во время публикации остановил следующий
+    // элемент. Вызывающий завершает токен сам (см. PasteRunner).
+    struct PublicationToken {
+        OperationCancel *token; bool active;
+        ~PublicationToken() { if (token && active) token->endPublication(); }
+    } publication = { cancel, false };
     if (copyCancelled(cancel, error)) return false;
     const QFileInfo source(src), target(dst);
     const QString parent = target.absolutePath();
@@ -323,6 +329,7 @@ inline bool copyStagedTree(const QString &root, const QString &src, const QStrin
     if (cancel && !cancel->beginPublication()) {
         error = QString::fromUtf8("Копирование отменено"); cleanup(); return false;
     }
+    publication.active = cancel != nullptr;
     const int result = renameNoReplaceInRoot(root, staged, dst);
     if (result) {
         error = atomicRenameError(result, dst);
