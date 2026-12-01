@@ -768,19 +768,25 @@ class SettingsUiTest {
         require(w.m_operationInfo->isVisible() && w.m_operationInfo->toPlainText().contains("missing-source")
                 && w.m_operationInfo->toPlainText().contains("operation-source (2).txt"),
                 "partial report includes failed and completed entries");
+        // Завершённый ранее поток копирования освобождается отложенно.
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        const int runnersBeforeMove = PasteRunner::activeJobs();
         w.m_clip = QStringList() << source; w.m_clipCut = true;
         w.m_marked.insert(selected); w.m_selectionOrder << selected;
         w.runMenuAction(KobrowseWindow::ActPaste);
         // Перемещение — это переименование: экрана работы, отмены и потока нет.
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
         require(!w.m_busy && !w.m_workOverlay->isVisible() && w.m_paste.isNull()
-                && PasteRunner::activeJobs() == 0, "move completes at once without cancel UI");
+                && PasteRunner::activeJobs() == runnersBeforeMove,
+                "move completes at once without cancel UI");
         require(w.m_marked.isEmpty() && w.m_clip.isEmpty() && QFileInfo(source).exists()
                 && w.m_footerNotice->text().contains(QString::fromUtf8("Уже в этой папке")), "cut to same directory is safe and reports no-op");
         const QString missing = w.m_root + "/unavailable-cut";
         w.m_clip = QStringList() << missing; w.m_clipCut = true;
         w.m_marked.insert(selected); w.m_selectionOrder << selected;
         w.runMenuAction(KobrowseWindow::ActPaste);
-        require(!w.m_busy && PasteRunner::activeJobs() == 0, "failed move also stays synchronous");
+        require(!w.m_busy && w.m_paste.isNull() && PasteRunner::activeJobs() == runnersBeforeMove,
+                "failed move also stays synchronous");
         require(w.m_marked.isEmpty() && w.m_clip == (QStringList() << missing)
                 && w.m_footerNotice->text().contains(QString::fromUtf8("Не выполнено")), "failed move retains clipboard for retry and clears selection");
 
