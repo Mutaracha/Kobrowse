@@ -144,6 +144,9 @@ int main(int argc, char **argv) {
         const bool copied = copyStagedTree(root, copySource.fileName(), root + "/Books/copied.fb2", copyError,
                                            nullptr, false, false, &token, nullptr);
         require(copied, copyError.toUtf8().constData());
+        // На FAT режим синтезируется из опций монтирования, терять нечего:
+        // предупреждение о правах здесь было бы ложным на каждой копии.
+        require(copyError.isEmpty(), "chunked copy on FAT reports no permission warning");
         QFile copyResult(root + "/Books/copied.fb2");
         require(copyResult.open(QIODevice::ReadOnly) && copyResult.readAll() == payload,
                 "chunked copy keeps content on FAT");

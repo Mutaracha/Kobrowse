@@ -231,6 +231,28 @@ inline bool copyCancelled(OperationCancel *cancel, QString &error) {
     if (!cancel || !cancel->requested()) return false;
     error = QString::fromUtf8("Копирование отменено"); return true;
 }
+// Режим исходника переносим по пути: у QFile, открытого готовым дескриптором,
+// нет имени, и Qt в этом случае применяет chmod к пустому пути — на прошивке
+// это ENOENT, то есть предупреждение на каждой копии. Сначала сравниваем
+// фактические режимы: на FAT они синтезируются из опций монтирования, поэтому
+// у копии те же биты и менять нечего. Предупреждаем только о реальной потере
+// исполняемости, а не о любом отказе chmod.
+inline void carryFilePermissions(const QString &src, const QString &dst, QString &warning) {
+    const QByteArray srcPath = QFile::encodeName(src), dstPath = QFile::encodeName(dst);
+    struct stat source, target;
+    if (::stat(srcPath.constData(), &source) != 0 || ::stat(dstPath.constData(), &target) != 0) return;
+    // Только биты прав: setuid/setgid копии не нужны и небезопасны.
+    const mode_t mask = 0777;
+    if ((source.st_mode & mask) == (target.st_mode & mask)) return;
+    if (::chmod(dstPath.constData(), source.st_mode & mask) == 0) return;
+    const int code = errno;
+    // Отказ chmod ещё не означает потерю: проверяем, что получилось на диске.
+    if (::stat(dstPath.constData(), &target) == 0
+        && ((source.st_mode ^ target.st_mode) & 0111) == 0) return;
+    const QString note = QString::fromUtf8("Права на запуск не перенесены (%1); файл скопирован")
+                             .arg(QString::fromLocal8Bit(std::strerror(code)));
+    warning = warning.isEmpty() ? note : warning + QString::fromUtf8("; ") + note;
+}
 inline bool copyFileInChunks(const QString &src, const QString &dst, OperationCancel *cancel,
                              QString &error, CopyChunkHook hook) {
     QFile input(src);
@@ -276,12 +298,7 @@ inline bool copyFileInChunks(const QString &src, const QString &dst, OperationCa
     // На FAT права синтезируются из опций монтирования, и смена режима там может
     // быть запрещена. Отказ chmod не отменяет уже готовую копию: переносим права
     // по возможности и предупреждаем только о потере исполнимости.
-    const QFile::Permissions sourceMode = input.permissions();
-    if (!output.setPermissions(sourceMode)
-        && (sourceMode & (QFile::ExeOwner | QFile::ExeGroup | QFile::ExeOther))) {
-        error = QString::fromUtf8("Права на запуск не перенесены (%1); файл скопирован")
-                .arg(QString::fromLocal8Bit(std::strerror(errno)));
-    }
+    carryFilePermissions(src, dst, error);
     return true;
 }
 inline bool copyStagedContents(const QString &root, const QString &src, const QString &dst,

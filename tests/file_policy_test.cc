@@ -349,6 +349,23 @@ int main(int argc, char **argv) {
             && !noCancel.requested() && QFileInfo(destDir + "/chunk-success").isFile(),
             "chunked copy publishes without cancellation");
     noCancel.finish(); require(!noCancel.request(), "finished batch rejects a stale request");
+    // Права переносятся по пути: у QFile, открытого дескриптором, нет имени, и
+    // Qt применяет chmod к пустой строке. Раньше это давало ENOENT и
+    // предупреждение на каждой копии с битом исполнения.
+    {
+        const QString execSource = root + "/exec-source.sh";
+        writeFile(execSource, "#!/bin/sh\ntrue\n");
+        require(::chmod(QFile::encodeName(execSource).constData(), 0755) == 0, "exec source mode");
+        const QString execCopy = destDir + "/exec-copy.sh";
+        OperationCancel execCancel;
+        QString execError;
+        require(copyStagedTree(root, execSource, execCopy, execError, nullptr, false, false, &execCancel)
+                && execError.isEmpty(), "executable copy reports no warning");
+        struct stat copied;
+        require(::stat(QFile::encodeName(execCopy).constData(), &copied) == 0
+                && (copied.st_mode & 0111) == 0111, "executable copy keeps exec bits");
+        execCancel.finish();
+    }
     QFile bigResult(destDir + "/chunk-success");
     require(bigResult.open(QIODevice::ReadOnly) && bigResult.readAll() == bigBytes, "chunked copy preserves complete contents"); bigResult.close();
     // Пакет: отмена посреди второго элемента оставляет первый готовым,
