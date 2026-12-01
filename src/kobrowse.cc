@@ -2170,6 +2170,8 @@ static SleepViewState (*workLifecycleState)() = queryNativeSleepView;
 static void ensureStandbyHook();
 // Определена ниже: сводка последнего решения canSuspend для строки о сне.
 static QString standbyState();
+// Определена ниже: карта GOT-слотов canSuspend в загруженных модулях.
+static QString describeCanSuspendSlots();
 // Без Q_OBJECT: только сигналы Qt + лямбды, moc не нужен
 class KobrowseWindow : public QWidget {
 #ifdef KOBROWSE_SETTINGS_TEST
@@ -4322,11 +4324,14 @@ static void closeForLifecycle() {
 static void initSleepLifecycle() {
     if (g_sleepLifecycle) return;
     g_sleepLifecycle = new SleepLifecycle(queryNativeSleepView, QCoreApplication::instance());
-    g_sleepLifecycle->didRestore = []() { klog(u8("sleep: restored after native views closed")); };
+    g_sleepLifecycle->didRestore = []() {
+        klog(u8("sleep: restored after native views closed; slots=%1").arg(describeCanSuspendSlots()));
+    };
     g_sleepLifecycle->willSleep = []() {
         // Реальный уход в сон отмечается рядом с последним решением canSuspend:
         // так видно, спрашивал ли Nickel вообще и что ему ответили.
-        klog(u8("sleep: aboutToSleep; %1").arg(standbyState()));
+        klog(u8("sleep: aboutToSleep; slots=%1; %2")
+             .arg(describeCanSuspendSlots()).arg(standbyState()));
         if (g_win) g_win->stopWorkForSleep();
     };
 }
@@ -4715,49 +4720,94 @@ struct CanSuspendSlot {
     void **slot;
 };
 
-static int findCanSuspendSlotInObject(struct dl_phdr_info *info, size_t, void *data) {
-    CanSuspendSlot *search = static_cast<CanSuspendSlot *>(data);
-    rememberModuleRange(info);
-    const char *name = info->dlpi_name ? info->dlpi_name : "";
-    const char *slash = std::strrchr(name, '/');
-    if (std::strcmp(slash ? slash + 1 : name, "libnickel.so.1.0.0")) return 0;
+static const char *const kCanSuspendSymbol = "_ZN12PowerManager10canSuspendEv";
+// Исходная функция Nickel: по ней отличаем «в слоте сам Nickel» от чужого хука.
+static void *g_nativeCanSuspend = nullptr;
+
+struct JmpRelTable {
+    const ElfW(Sym) *symtab;
+    const char *strtab;
+    const ElfW(Rel) *jmp;  // Rela — надмножество Rel: общие поля совпадают
+    size_t size;
+    size_t entry;
+};
+
+static bool readJmpRelTable(const struct dl_phdr_info *info, JmpRelTable &table) {
+    table = JmpRelTable();
     const ElfW(Dyn) *dyn = nullptr;
     for (int i = 0; i < info->dlpi_phnum; ++i) {
         if (info->dlpi_phdr[i].p_type != PT_DYNAMIC) continue;
         dyn = reinterpret_cast<const ElfW(Dyn) *>(info->dlpi_addr + info->dlpi_phdr[i].p_vaddr);
         break;
     }
-    if (!dyn) return 1;
-    const ElfW(Sym) *symtab = nullptr;
-    const char *strtab = nullptr;
-    const ElfW(Rel) *jmp = nullptr;  // Rela — надмножество Rel: общие поля совпадают
-    size_t jmpSize = 0, entrySize = 0;
+    if (!dyn) return false;
     for (; dyn->d_tag != DT_NULL; ++dyn) {
         switch (dyn->d_tag) {
-        case DT_SYMTAB: symtab = reinterpret_cast<const ElfW(Sym) *>(dyn->d_un.d_ptr); break;
-        case DT_STRTAB: strtab = reinterpret_cast<const char *>(dyn->d_un.d_ptr); break;
-        case DT_JMPREL: jmp = reinterpret_cast<const ElfW(Rel) *>(dyn->d_un.d_ptr); break;
-        case DT_PLTRELSZ: jmpSize = dyn->d_un.d_val; break;
-        case DT_RELENT: if (!entrySize) entrySize = dyn->d_un.d_val; break;
-        case DT_RELAENT: if (!entrySize) entrySize = dyn->d_un.d_val; break;
+        case DT_SYMTAB: table.symtab = reinterpret_cast<const ElfW(Sym) *>(dyn->d_un.d_ptr); break;
+        case DT_STRTAB: table.strtab = reinterpret_cast<const char *>(dyn->d_un.d_ptr); break;
+        case DT_JMPREL: table.jmp = reinterpret_cast<const ElfW(Rel) *>(dyn->d_un.d_ptr); break;
+        case DT_PLTRELSZ: table.size = dyn->d_un.d_val; break;
+        case DT_RELENT: if (!table.entry) table.entry = dyn->d_un.d_val; break;
+        case DT_RELAENT: if (!table.entry) table.entry = dyn->d_un.d_val; break;
         default: break;
         }
     }
-    if (!symtab || !strtab || !jmp || !entrySize) return 1;
-    for (size_t offset = 0; offset + entrySize <= jmpSize; offset += entrySize) {
+    return table.symtab && table.strtab && table.jmp && table.entry;
+}
+
+// GOT-слот этого объекта для символа, если объект сам его вызывает (PLT).
+static void **slotOfSymbol(const struct dl_phdr_info *info, const char *symbol) {
+    JmpRelTable table;
+    if (!readJmpRelTable(info, table)) return nullptr;
+    for (size_t offset = 0; offset + table.entry <= table.size; offset += table.entry) {
         const ElfW(Rel) *rel = reinterpret_cast<const ElfW(Rel) *>(
-                reinterpret_cast<const char *>(jmp) + offset);
-        const char *symbol = strtab + symtab[KOBROWSE_R_SYM(rel->r_info)].st_name;
-        if (std::strcmp(symbol, search->symbol)) continue;
-        search->slot = reinterpret_cast<void **>(info->dlpi_addr + rel->r_offset);
-        return 1;
+                reinterpret_cast<const char *>(table.jmp) + offset);
+        const char *name = table.strtab + table.symtab[KOBROWSE_R_SYM(rel->r_info)].st_name;
+        if (std::strcmp(name, symbol)) continue;
+        return reinterpret_cast<void **>(info->dlpi_addr + rel->r_offset);
     }
+    return nullptr;
+}
+
+static int findCanSuspendSlotInObject(struct dl_phdr_info *info, size_t, void *data) {
+    CanSuspendSlot *search = static_cast<CanSuspendSlot *>(data);
+    rememberModuleRange(info);
+    const char *name = info->dlpi_name ? info->dlpi_name : "";
+    const char *slash = std::strrchr(name, '/');
+    if (std::strcmp(slash ? slash + 1 : name, "libnickel.so.1.0.0")) return 0;
+    search->slot = slotOfSymbol(info, search->symbol);
     return 1;
+}
+
+// Карта всех GOT-слотов canSuspend в процессе. Нужна, чтобы по журналу видеть,
+// куда именно попал хук Kobalt: Nickel вызывает символ только из libnickel, а
+// слот в собственной библиотеке Kobalt обслуживает лишь его собственные вызовы.
+static int describeSlotsInObject(struct dl_phdr_info *info, size_t, void *data) {
+    QString *text = static_cast<QString *>(data);
+    const char *name = info->dlpi_name ? info->dlpi_name : "";
+    if (!name[0]) return 0;
+    void **slot = slotOfSymbol(info, kCanSuspendSymbol);
+    if (!slot) return 0;
+    const void *owner = *slot;
+    const char *kind = !owner ? "empty"
+                     : owner == reinterpret_cast<void *>(kobrowse_can_suspend) ? "self"
+                     : owner == g_nativeCanSuspend ? "native" : "foreign";
+    const char *slash = std::strrchr(name, '/');
+    if (!text->isEmpty()) *text += QLatin1String(", ");
+    *text += QString::fromLatin1(slash ? slash + 1 : name) + QLatin1Char('=')
+             + QString::fromLatin1(kind);
+    return 0;
+}
+
+static QString describeCanSuspendSlots() {
+    QString text;
+    dl_iterate_phdr(describeSlotsInObject, &text);
+    return text.isEmpty() ? QString::fromLatin1("none") : text;
 }
 
 // Только чтение: адрес GOT-слота, через который libnickel вызывает canSuspend.
 static void **findCanSuspendSlot() {
-    CanSuspendSlot search = { "_ZN12PowerManager10canSuspendEv", nullptr };
+    CanSuspendSlot search = { kCanSuspendSymbol, nullptr };
     dl_iterate_phdr(findCanSuspendSlotInObject, &search);
     return search.slot;
 }
@@ -4794,7 +4844,7 @@ static void ensureStandbyHook() {
         dlclose(lib);
         return;
     }
-    void *previous = nh_dlhook(lib, "_ZN12PowerManager10canSuspendEv",
+    void *previous = nh_dlhook(lib, kCanSuspendSymbol,
                                reinterpret_cast<void *>(kobrowse_can_suspend));
     dlclose(lib);
     if (!previous) {
@@ -4802,6 +4852,7 @@ static void ensureStandbyHook() {
         return;
     }
     CanSuspendFn native = reinterpret_cast<CanSuspendFn>(previous);
+    g_nativeCanSuspend = previous;
     CanSuspendFn current = canSuspendChain.load();
     CanSuspendFn chain = reinterpret_cast<CanSuspendFn>(hookChainAfterPatch(
             owner, reinterpret_cast<void *>(kobrowse_can_suspend), previous,
@@ -4814,11 +4865,13 @@ static void ensureStandbyHook() {
     canSuspendChainForeign.store(chain != native);
     if (!standbyHookInstalled) {
         standbyHookInstalled = true;
-        klog(u8("standby: hook installed; chain=%1")
-             .arg(chain == native ? u8("native") : u8("foreign hook")));
+        klog(u8("standby: hook installed; chain=%1; slots=%2")
+             .arg(chain == native ? u8("native") : u8("foreign hook"))
+             .arg(describeCanSuspendSlots()));
     } else if (chain != current) {
-        klog(u8("standby: chain changed -> %1")
-             .arg(chain == native ? u8("native") : u8("foreign hook")));
+        klog(u8("standby: chain changed -> %1; slots=%2")
+             .arg(chain == native ? u8("native") : u8("foreign hook"))
+             .arg(describeCanSuspendSlots()));
     }
 }
 
