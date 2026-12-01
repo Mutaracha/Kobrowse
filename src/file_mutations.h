@@ -222,10 +222,49 @@ inline bool cleanupAppInstall(const QString &root, const QString &plugin, QStrin
 }
 
 // Copy into an isolated sibling directory; publish the completed entry only.
-// The optional file operation allows deterministic failure injection in tests.
+// Optional hooks allow deterministic failure/cancellation injection in tests.
 typedef bool (*CopyFileOperation)(const QString &, const QString &);
+typedef void (*CopyChunkHook)(OperationCancel *, qint64);
+inline bool copyCancelled(OperationCancel *cancel, QString &error) {
+    if (!cancel || !cancel->requested()) return false;
+    error = QString::fromUtf8("Копирование отменено"); return true;
+}
+inline bool copyFileInChunks(const QString &src, const QString &dst, OperationCancel *cancel,
+                             QString &error, CopyChunkHook hook) {
+    QFile input(src);
+    if (!input.open(QIODevice::ReadOnly)) { error = QString::fromUtf8("Не удалось прочитать файл"); return false; }
+    const int fd = ::open(QFile::encodeName(dst).constData(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+    if (fd < 0) { error = QString::fromUtf8("Не удалось создать временный файл"); return false; }
+    QFile output;
+    if (!output.open(fd, QIODevice::WriteOnly, QFile::AutoCloseHandle)) {
+        ::close(fd); error = QString::fromUtf8("Не удалось открыть временный файл"); return false;
+    }
+    char bytes[32768]; qint64 total = 0;
+    for (;;) {
+        if (copyCancelled(cancel, error)) return false;
+        const qint64 size = input.read(bytes, sizeof(bytes));
+        if (size < 0) { error = QString::fromUtf8("Ошибка чтения файла"); return false; }
+        if (!size) break;
+        qint64 written = 0;
+        while (written < size) {
+            if (copyCancelled(cancel, error)) return false;
+            const qint64 n = output.write(bytes + written, size - written);
+            if (n <= 0) { error = QString::fromUtf8("Ошибка записи файла"); return false; }
+            written += n;
+        }
+        total += size;
+        if (hook) hook(cancel, total);
+    }
+    if (copyCancelled(cancel, error)) return false;
+    if (!output.flush() || !output.setPermissions(input.permissions())) {
+        error = QString::fromUtf8("Не удалось завершить копирование файла"); return false;
+    }
+    return true;
+}
 inline bool copyStagedContents(const QString &root, const QString &src, const QString &dst,
-                               QString &error, CopyFileOperation copyFile) {
+                               QString &error, CopyFileOperation copyFile, OperationCancel *cancel = nullptr,
+                               CopyChunkHook hook = nullptr) {
+    if (copyCancelled(cancel, error)) return false;
     if (!safeLocalPath(root, src)) { error = QString::fromUtf8("Источник недоступен"); return false; }
     const QFileInfo fi(src);
     if (fi.isDir()) {
@@ -234,48 +273,59 @@ inline bool copyStagedContents(const QString &root, const QString &src, const QS
         QFileInfoList children;
         if (!operationEntries(src, children)) { error = QString::fromUtf8("Не удалось прочитать содержимое папки"); return false; }
         for (const QFileInfo &child : children)
-            if (!copyStagedContents(root, child.absoluteFilePath(), dst + QLatin1Char('/') + child.fileName(), error, copyFile))
+            if (!copyStagedContents(root, child.absoluteFilePath(), dst + QLatin1Char('/') + child.fileName(), error, copyFile, cancel, hook))
                 return false;
-        return true;
+        return !copyCancelled(cancel, error);
     }
-    if (!fi.isFile() || !(copyFile ? copyFile(src, dst) : QFile::copy(src, dst))) {
-        error = QString::fromUtf8("Не удалось скопировать: ") + fi.fileName();
-        return false;
+    if (!fi.isFile()) { error = QString::fromUtf8("Не удалось скопировать: ") + fi.fileName(); return false; }
+    if (cancel && !copyFile) return copyFileInChunks(src, dst, cancel, error, hook);
+    if (!(copyFile ? copyFile(src, dst) : QFile::copy(src, dst))) {
+        error = QString::fromUtf8("Не удалось скопировать: ") + fi.fileName(); return false;
     }
-    return true;
+    return !copyCancelled(cancel, error);
 }
 inline bool copyStagedTree(const QString &root, const QString &src, const QString &dst,
-                           QString &error, CopyFileOperation copyFile = nullptr, bool allowAdds = false, bool allowKobo = false) {
+                           QString &error, CopyFileOperation copyFile = nullptr, bool allowAdds = false, bool allowKobo = false,
+                           OperationCancel *cancel = nullptr, CopyChunkHook hook = nullptr) {
+    struct FinishToken { OperationCancel *token; ~FinishToken() { if (token) token->finish(); } } finishToken = { cancel };
+    if (copyCancelled(cancel, error)) return false;
     const QFileInfo source(src), target(dst);
     const QString parent = target.absolutePath();
     const QString trash = QDir::cleanPath(QFileInfo(root).absoluteFilePath()) + QLatin1String("/.kobrowse_trash");
-    if (readOnlyLocalEntry(root, trash, src, allowAdds, allowKobo) || !safeCopyTree(root, src)
+    if (readOnlyLocalEntry(root, trash, src, allowAdds, allowKobo) || !safeCopyTree(root, src, cancel)
         || !safeLocalPath(root, parent) || !QFileInfo(parent).isDir()
         || !writableLocalDirectory(root, parent, allowAdds, allowKobo)
         || protectedLocalPath(root, dst, allowAdds, allowKobo)
         || !safeLocalPath(root, dst, true) || target.exists() || target.isSymLink()
         || (source.isDir() && pathWithin(parent, source.absoluteFilePath()))) {
-        error = QString::fromUtf8("Источник или место назначения недоступны"); return false;
+        if (!copyCancelled(cancel, error)) error = QString::fromUtf8("Источник или место назначения недоступны");
+        return false;
     }
     QTemporaryDir temporary(parent + QLatin1String("/.kobrowse-copy-XXXXXX"));
     if (!temporary.isValid() || !safeLocalPath(root, temporary.path())) {
         error = QString::fromUtf8("Не удалось создать временную папку"); return false;
     }
-    const QString staged = temporary.path() + QLatin1String("/entry");
-    if (!copyStagedContents(root, src, staged, error, copyFile)) {
+    temporary.setAutoRemove(false);
+    const auto cleanup = [&temporary, &error]() {
         if (!temporary.remove()) error += QString::fromUtf8("; временную папку не удалось удалить: ") + temporary.path();
-        return false;
+    };
+    const QString staged = temporary.path() + QLatin1String("/entry");
+    if (!copyStagedContents(root, src, staged, error, copyFile, cancel, hook)) {
+        cleanup(); return false;
     }
     if (!safeLocalPath(root, dst, true) || QFileInfo(dst).exists() || QFileInfo(dst).isSymLink()) {
         error = QString::fromUtf8("Не удалось сохранить копию");
-        if (!temporary.remove()) error += QString::fromUtf8("; временную папку не удалось удалить: ") + temporary.path();
-        return false;
+        cleanup(); return false;
+    }
+    // A cancellation can win until publication starts. After this atomic
+    // hand-off a late request cannot relabel a published file as cancelled.
+    if (cancel && !cancel->beginPublication()) {
+        error = QString::fromUtf8("Копирование отменено"); cleanup(); return false;
     }
     const int result = renameNoReplaceInRoot(root, staged, dst);
     if (result) {
         error = atomicRenameError(result, dst);
-        if (!temporary.remove()) error += QString::fromUtf8("; временную папку не удалось удалить: ") + temporary.path();
-        return false;
+        cleanup(); return false;
     }
     if (!temporary.remove()) {
         error = QString::fromUtf8("Копия создана, но временную папку не удалось удалить: ") + temporary.path();

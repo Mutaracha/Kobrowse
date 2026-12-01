@@ -23,6 +23,10 @@ static void writeFile(const QString &path, const QByteArray &data) {
     require(f.open(QIODevice::WriteOnly), "create fixture");
     require(f.write(data) == data.size(), "write fixture");
 }
+static int cancelChunks = 0;
+static void cancelAfterChunk(OperationCancel *cancel, qint64 bytes) {
+    if (bytes > 0) { ++cancelChunks; cancel->request(); }
+}
 static int copiesBeforeFailure = 0;
 static bool copyWithFailure(const QString &src, const QString &dst) {
     if (copiesBeforeFailure-- <= 0) return false;
@@ -285,6 +289,11 @@ int main(int argc, char **argv) {
     require(QFileInfo(root + "/Books/new name").exists(), "renamed file exists");
     require(renameLocalEntry(root, root + "/Excluded", "Renamed folder", renameError), "rename folder");
     require(QFileInfo(root + "/Renamed folder").isDir(), "renamed folder exists");
+    OperationCancel tapRace;
+    require(tapRace.beginPublication() && !tapRace.request(), "late cancellation cannot interrupt publication");
+    tapRace.finish(); require(!tapRace.request() && tapRace.state() == OperationCancel::Finished, "completed operation ignores stale request");
+    OperationCancel cancelWins;
+    require(cancelWins.request() && !cancelWins.beginPublication(), "requested cancellation prevents publication");
     const QString sourceDir = root + "/Copy source";
     const QString destDir = root + "/Copy destination";
     require(QDir().mkpath(sourceDir + "/sub") && QDir().mkpath(destDir), "copy fixtures");
@@ -292,6 +301,29 @@ int main(int argc, char **argv) {
     writeFile(sourceDir + "/sub/.hidden", "hidden");
     writeFile(destDir + "/result.kobrowse_tmp", "user data");
     QString copyError;
+    const QString bigCopy = root + "/big-copy-source";
+    const QByteArray bigBytes(100000, 'x'); writeFile(bigCopy, bigBytes);
+    OperationCancel cancelBefore; require(cancelBefore.request(), "cancel before copy");
+    require(!copyStagedTree(root, bigCopy, destDir + "/cancel-before", copyError, nullptr, false, false, &cancelBefore)
+            && copyError.contains(QString::fromUtf8("отменено")) && !QFileInfo(destDir + "/cancel-before").exists(),
+            "cancel before copy leaves no result");
+    OperationCancel cancelDuring; cancelChunks = 0;
+    require(!copyStagedTree(root, bigCopy, destDir + "/cancel-during", copyError, nullptr, false, false, &cancelDuring, cancelAfterChunk)
+            && cancelChunks == 1 && copyError.contains(QString::fromUtf8("отменено"))
+            && !QFileInfo(destDir + "/cancel-during").exists(), "cancel during chunked copy prevents publication");
+    OperationCancel cancelTree; cancelChunks = 0;
+    require(!copyStagedTree(root, sourceDir, destDir + "/cancel-tree", copyError, nullptr, false, false, &cancelTree, cancelAfterChunk)
+            && cancelChunks == 1 && !QFileInfo(destDir + "/cancel-tree").exists()
+            && QFileInfo(sourceDir + "/first").exists() && QFileInfo(sourceDir + "/sub/.hidden").exists(),
+            "cancel nested tree leaves sources and publishes no partial tree");
+    QFile bigOriginal(bigCopy);
+    require(bigOriginal.open(QIODevice::ReadOnly) && bigOriginal.readAll() == bigBytes, "cancelled copy preserves original"); bigOriginal.close();
+    require(QDir(destDir).entryList(QStringList() << ".kobrowse-copy-*", QDir::Dirs | QDir::Hidden).isEmpty(), "cancelled stage cleaned");
+    OperationCancel noCancel;
+    require(copyStagedTree(root, bigCopy, destDir + "/chunk-success", copyError, nullptr, false, false, &noCancel)
+            && noCancel.state() == OperationCancel::Finished && !noCancel.request(), "chunked copy succeeds and rejects stale cancellation");
+    QFile bigResult(destDir + "/chunk-success");
+    require(bigResult.open(QIODevice::ReadOnly) && bigResult.readAll() == bigBytes, "chunked copy preserves complete contents"); bigResult.close();
     copiesBeforeFailure = 1;
     require(!copyStagedTree(root, sourceDir, destDir + "/result", copyError, copyWithFailure), "failed copy reported");
     require(!QFileInfo(destDir + "/result").exists(), "failure leaves no partial destination");

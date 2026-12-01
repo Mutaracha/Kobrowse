@@ -11,6 +11,7 @@
 #include <dirent.h>
 #include <sys/stat.h>
 #include <cerrno>
+#include "operation_cancel.h"
 
 // Qt on some Kobo firmware omits entries even with QDir::Hidden. Supplement
 // the Qt listing from readdir only when hidden items are requested. Never use
@@ -174,16 +175,16 @@ inline bool readOnlyLocalEntry(const QString &root, const QString &trash, const 
 }
 
 // Preflight copies before creating anything; never follow links, including nested ones.
-inline bool safeCopyTree(const QString &root, const QString &path) {
-    if (!safeLocalPath(root, path)) return false;
+inline bool safeCopyTree(const QString &root, const QString &path, const OperationCancel *cancel = nullptr) {
+    if ((cancel && cancel->requested()) || !safeLocalPath(root, path)) return false;
     const QFileInfo info(path);
     if (info.isFile()) return true;
     if (!info.isDir() || !QDir(path).isReadable()) return false;
     QFileInfoList children;
     if (!operationEntries(path, children)) return false;
     for (const QFileInfo &child : children)
-        if (!safeCopyTree(root, child.absoluteFilePath())) return false;
-    return true;
+        if (!safeCopyTree(root, child.absoluteFilePath(), cancel)) return false;
+    return !cancel || !cancel->requested();
 }
 
 #endif

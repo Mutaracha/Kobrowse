@@ -131,7 +131,7 @@ class SettingsUiTest {
         if (!defaultListFont().isEmpty()) require(font.family() == defaultListFont(), "address uses Avenir when available");
         QImage address(w.m_pathLabel->size(), QImage::Format_RGB32); address.fill(Qt::white); w.m_pathLabel->render(&address);
         require(QColor(address.pixel(0, address.height() / 2)) == QColor(Qt::black)
-                && QColor(address.pixel(3, address.height() / 2)) == QColor(Qt::white), "address has only one outer frame");
+                && QColor(address.pixel(3, address.height() / 2)) == QColor(80, 80, 80), "address has black outer and gray inner frame");
     }
     static void testFooter(KobrowseWindow &w) {
         const std::vector<int> originalPages = w.m_pageStarts;
