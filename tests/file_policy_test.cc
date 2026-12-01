@@ -301,17 +301,17 @@ int main(int argc, char **argv) {
     require(QDir().mkpath(sourceDir + "/sub") && QDir().mkpath(destDir), "copy fixtures");
     const QString moveSource = sourceDir + "/move-source", moveDest = destDir + "/moved";
     writeFile(moveSource, "move contents");
-    QString moveError;
-    require(!moveLocalEntry(root, moveSource, moveDest, moveError, false, false, false, failedMove)
+    QString injectedMoveError;
+    require(!moveLocalEntry(root, moveSource, moveDest, injectedMoveError, false, false, false, failedMove)
             && QFileInfo(moveSource).isFile() && !QFileInfo(moveDest).exists(), "move failure preserves source without destination");
-    require(!moveLocalEntry(root, moveSource, moveDest, moveError, false, false, false, crossDeviceMove)
+    require(!moveLocalEntry(root, moveSource, moveDest, injectedMoveError, false, false, false, crossDeviceMove)
             && QFileInfo(moveSource).isFile() && !QFileInfo(moveDest).exists(), "cross-device failure never deletes source");
     writeFile(moveDest, "other contents");
-    require(!moveLocalEntry(root, moveSource, moveDest, moveError) && QFileInfo(moveSource).isFile(), "move collision preserves source");
+    require(!moveLocalEntry(root, moveSource, moveDest, injectedMoveError) && QFileInfo(moveSource).isFile(), "move collision preserves source");
     QFile collision(moveDest);
     require(collision.open(QIODevice::ReadOnly) && collision.readAll() == "other contents", "move collision preserves destination"); collision.close();
     require(QFile::remove(moveDest), "remove move collision fixture");
-    require(moveLocalEntry(root, moveSource, moveDest, moveError) && !QFileInfo(moveSource).exists(), "rename move succeeds");
+    require(moveLocalEntry(root, moveSource, moveDest, injectedMoveError) && !QFileInfo(moveSource).exists(), "rename move succeeds");
     QFile moved(moveDest);
     require(moved.open(QIODevice::ReadOnly) && moved.readAll() == "move contents", "renamed destination has original bytes"); moved.close();
     require(QFile::remove(moveDest), "remove moved fixture");
