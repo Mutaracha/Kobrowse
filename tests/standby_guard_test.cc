@@ -2,6 +2,7 @@
 // Сборка без Qt: это чистая логика решения, а не проверка хука Nickel.
 #include "../src/standby_guard.h"
 #include "../src/suspend_watch.h"
+#include "../src/hook_chain.h"
 #include <cstdlib>
 #include <iostream>
 
@@ -49,6 +50,17 @@ int main() {
     require(!suspendOccurred(5000, 5200) , "small divergence is not a sleep");
     require(suspendOccurred(5000, 40000), "a long gap is reported as sleep");
     require(!suspendOccurred(5000, 1500), "clock going backwards is not a sleep");
+
+    // Цепочка хуков: чужой перехватчик остаётся в цепочке, свой — никогда.
+    static int raw = 0, ours = 0, original = 0;
+    require(hookChainAfterPatch(&raw, &ours, &original) == &raw,
+            "the previous owner of the slot stays in the chain");
+    require(hookChainAfterPatch(&ours, &ours, &original) == &original,
+            "re-installing never chains the hook to itself");
+    require(hookChainAfterPatch(nullptr, &ours, &original) == &original,
+            "an unread slot falls back to the original function");
+    require(hookChainAfterPatch(&raw, &ours, nullptr) == &raw,
+            "a missing original does not disturb chaining");
 
     std::cout << "Standby guard tests passed\n";
 }

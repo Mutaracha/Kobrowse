@@ -63,6 +63,7 @@
 #include <dlfcn.h>  // dlsym — функции Nickel
 #include <link.h>   // dl_iterate_phdr — проверка загруженного Kobalt
 #include <cstring>
+#include "hook_chain.h"
 #include <functional>
 
 #include <NickelHook.h>
@@ -4548,27 +4549,87 @@ static int kobrowse_init() {
 
 // ---------- запрет автоматического standby на время файловой операции ----------
 
-// Kobalt перехватывает PowerManager::canSuspend тем же NickelHook, но цепочки
-// хуков нет: nh_dlhook берёт исходную функцию через dlsym и перезаписывает
-// GOT-слот. Поэтому, если Kobalt уже перехватил символ, наш хук вызывает его
-// экспортированную точку входа: его защита сохранений и экрана сна продолжает
-// действовать. Реализация при этом наша и работает без Kobalt.
+// Kobalt перехватывает PowerManager::canSuspend тем же NickelHook, а тот не
+// связывает хуки: nh_dlhook записывает в GOT-слот адрес перехватчика и отдаёт
+// исходную функцию из dlsym, игнорируя того, кто стоял в слоте раньше. Чтобы
+// не снимать чужую защиту, слот читается до патча (только чтение), и его
+// прежний владелец вызывается из нашего хука — Kobalt или другой плагин,
+// независимо от порядка загрузки и без привязки к именам его символов.
 typedef bool (*CanSuspendFn)(void *);
-static CanSuspendFn nativeCanSuspend = nullptr;
-static CanSuspendFn kobaltCanSuspend = nullptr;
+static CanSuspendFn canSuspendChain = nullptr;  // кого зовёт наш хук дальше
 static bool standbyHookInstalled = false;
 
 extern "C" __attribute__((visibility("default"))) bool kobrowse_can_suspend(void *manager) {
-    const bool native = kobaltCanSuspend ? kobaltCanSuspend(manager)
-                       : (nativeCanSuspend ? nativeCanSuspend(manager) : true);
+    const CanSuspendFn chain = canSuspendChain;
+    const bool native = chain ? chain(manager) : true;
     return StandbyGuard::allowSuspend(native);
 }
 
 extern "C" void *nh_dlhook(void *, const char *, void *);
 
-// Экспортированы только точки входа хуков Kobalt (`kobalt_*`); его внутренние
-// символы скрыты. Дескриптор не закрываем: адрес функции должен оставаться
-// действительным до конца процесса.
+// glibc объявляет dl_iterate_phdr только при _GNU_SOURCE, а структуру
+// dl_phdr_info — всегда; объявляем функцию сами, чтобы не менять флаги сборки.
+extern "C" int dl_iterate_phdr(int (*callback)(struct dl_phdr_info *, size_t, void *), void *data);
+
+#if defined(__LP64__)
+#define KOBROWSE_R_SYM(info) ((info) >> 32)
+#else
+#define KOBROWSE_R_SYM(info) ((info) >> 8)
+#endif
+
+struct CanSuspendSlot {
+    const char *symbol;
+    void **slot;
+};
+
+static int findCanSuspendSlotInObject(struct dl_phdr_info *info, size_t, void *data) {
+    CanSuspendSlot *search = static_cast<CanSuspendSlot *>(data);
+    const char *name = info->dlpi_name ? info->dlpi_name : "";
+    const char *slash = std::strrchr(name, '/');
+    if (std::strcmp(slash ? slash + 1 : name, "libnickel.so.1.0.0")) return 0;
+    const ElfW(Dyn) *dyn = nullptr;
+    for (int i = 0; i < info->dlpi_phnum; ++i) {
+        if (info->dlpi_phdr[i].p_type != PT_DYNAMIC) continue;
+        dyn = reinterpret_cast<const ElfW(Dyn) *>(info->dlpi_addr + info->dlpi_phdr[i].p_vaddr);
+        break;
+    }
+    if (!dyn) return 1;
+    const ElfW(Sym) *symtab = nullptr;
+    const char *strtab = nullptr;
+    const ElfW(Rel) *jmp = nullptr;  // Rela — надмножество Rel: общие поля совпадают
+    size_t jmpSize = 0, entrySize = 0;
+    for (; dyn->d_tag != DT_NULL; ++dyn) {
+        switch (dyn->d_tag) {
+        case DT_SYMTAB: symtab = reinterpret_cast<const ElfW(Sym) *>(dyn->d_un.d_ptr); break;
+        case DT_STRTAB: strtab = reinterpret_cast<const char *>(dyn->d_un.d_ptr); break;
+        case DT_JMPREL: jmp = reinterpret_cast<const ElfW(Rel) *>(dyn->d_un.d_ptr); break;
+        case DT_PLTRELSZ: jmpSize = dyn->d_un.d_val; break;
+        case DT_RELENT: if (!entrySize) entrySize = dyn->d_un.d_val; break;
+        case DT_RELAENT: if (!entrySize) entrySize = dyn->d_un.d_val; break;
+        default: break;
+        }
+    }
+    if (!symtab || !strtab || !jmp || !entrySize) return 1;
+    for (size_t offset = 0; offset + entrySize <= jmpSize; offset += entrySize) {
+        const ElfW(Rel) *rel = reinterpret_cast<const ElfW(Rel) *>(
+                reinterpret_cast<const char *>(jmp) + offset);
+        const char *symbol = strtab + symtab[KOBROWSE_R_SYM(rel->r_info)].st_name;
+        if (std::strcmp(symbol, search->symbol)) continue;
+        search->slot = reinterpret_cast<void **>(info->dlpi_addr + rel->r_offset);
+        return 1;
+    }
+    return 1;
+}
+
+// Только чтение: адрес GOT-слота, через который libnickel вызывает canSuspend.
+static void **findCanSuspendSlot() {
+    CanSuspendSlot search = { "_ZN12PowerManager10canSuspendEv", nullptr };
+    dl_iterate_phdr(findCanSuspendSlotInObject, &search);
+    return search.slot;
+}
+
+// Резерв, если слот прочитать не удалось: экспортированные точки входа Kobalt
+// (`kobalt_*`); его внутренние символы скрыты флагами видимости.
 static CanSuspendFn findKobaltHook() {
     const char *paths[] = { "/usr/local/Kobo/imageformats/libkobalt.so", "libkobalt.so" };
     for (const char *path : paths) {
@@ -4583,14 +4644,15 @@ static CanSuspendFn findKobaltHook() {
 
 // Ставится при загрузке и повторно перед каждой операцией: порядок загрузки
 // плагинов не определён, и Kobalt мог перехватить символ после нас.
-// Повторный вызов nh_dlhook безопасен: он всегда возвращает исходную функцию.
+// Повторный вызов nh_dlhook безопасен: он снова пишет наш адрес в слот.
 static void ensureStandbyHook() {
-    if (!kobaltCanSuspend) kobaltCanSuspend = findKobaltHook();
     void *lib = dlopen("libnickel.so.1.0.0", RTLD_LAZY | RTLD_NOLOAD);
     if (!lib) {
         if (!standbyHookInstalled) nh_log("standby: libnickel not loaded; no hook");
         return;
     }
+    void **slot = findCanSuspendSlot();
+    void *owner = slot ? *slot : nullptr;  // кто владел слотом до нас
     void *previous = nh_dlhook(lib, "_ZN12PowerManager10canSuspendEv",
                                reinterpret_cast<void *>(kobrowse_can_suspend));
     dlclose(lib);
@@ -4598,11 +4660,18 @@ static void ensureStandbyHook() {
         if (!standbyHookInstalled) nh_log("standby: canSuspend not found; no hook");
         return;
     }
-    nativeCanSuspend = reinterpret_cast<CanSuspendFn>(previous);
+    CanSuspendFn native = reinterpret_cast<CanSuspendFn>(previous);
+    CanSuspendFn chain = reinterpret_cast<CanSuspendFn>(hookChainAfterPatch(
+            owner, reinterpret_cast<void *>(kobrowse_can_suspend), previous));
+    if (chain == native && !slot) {
+        // Слот прочитать не удалось — не оставляем чужую защиту снятой.
+        if (CanSuspendFn kobalt = findKobaltHook()) chain = kobalt;
+    }
+    canSuspendChain = chain;
     if (!standbyHookInstalled) {
         standbyHookInstalled = true;
-        nh_log(kobaltCanSuspend ? "standby: hook installed, chained to Kobalt"
-                                : "standby: hook installed");
+        nh_log(chain != native ? "standby: hook installed, chained to previous hook"
+                               : "standby: hook installed");
     }
 }
 
