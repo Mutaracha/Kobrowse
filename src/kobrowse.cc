@@ -1611,7 +1611,8 @@ protected:
 private:
     void beginInputProbe() {
         if (m_inputPending || m_systemInput || m_nativeActive) return;
-        m_nativeField->setText(m_field->text()); m_nativeField->setCursorPosition(m_cur);
+        const int initialCursor = m_cur;
+        m_nativeField->setText(m_field->text()); m_nativeField->setCursorPosition(initialCursor);
         m_nativeActive = true;
         if (m_nativeKeyboard && m_nativeKeyboard->showKeyboard()) {
             m_field->hide(); m_nativeField->show(); m_kbBox->hide();
@@ -1621,7 +1622,7 @@ private:
         m_nativeActive = false;
         if (!QGuiApplication::inputMethod()) { useFallbackInput(); return; }
         m_inputPending = true;
-        m_nativeField->setText(m_field->text()); m_nativeField->setCursorPosition(m_cur);
+        m_nativeField->setText(m_field->text()); m_nativeField->setCursorPosition(initialCursor);
         m_field->hide(); m_nativeField->show(); m_nativeField->setFocus(Qt::OtherFocusReason);
         m_inputTimer.start(); QGuiApplication::inputMethod()->show();
         updateSystemInput();
