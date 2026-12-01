@@ -2415,7 +2415,7 @@ public:
         m_workCancel = new QPushButton(u8("Отменить"), m_workOverlay);
         m_workCancel->setObjectName(u8("workCancel"));
         m_workCancel->setAccessibleName(u8("Отменить операцию"));
-        m_workCancel->setFont(settingsButton.font());
+        m_workCancel->setFont(settingsButton);
         m_workCancel->setMinimumSize(qRound(BTN_HEIGHT * 2.2), qRound(BTN_HEIGHT * 1.3));
         m_workCancel->setStyleSheet(u8("QPushButton{background:white;border:2px solid black;padding:8px 24px;}"));
         m_workCancel->hide();
