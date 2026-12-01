@@ -3219,8 +3219,9 @@ private:
         m_workTimer.start(600);
     }
 
-    // Вставить буфер. Копирование и перенос идут в отдельном потоке, поэтому
-    // кнопка отмены успевает получить касание; остальные операции синхронны.
+    // Вставить буфер. Копирование идёт в отдельном потоке, поэтому кнопка
+    // отмены успевает получить касание. Перемещение — это переименование в
+    // пределах карты: оно завершается сразу, и экран работы ему не нужен.
     void paste() { startPaste(); }
     PasteRequest pasteRequest() const {
         PasteRequest request;
@@ -3237,12 +3238,26 @@ private:
         if (!safeLocalPath(m_root, m_path) || !writableLocalDirectory(m_root, m_path, ALLOW_ADDS, m_allowKobo)) {
             clearSelection(); showMessage(u8("Сюда вставлять нельзя")); return;
         }
+        if (m_clipCut) {
+            // Перемещение внутри тома — один rename на элемент, поэтому это не
+            // длительная операция: ни экрана работы, ни отмены, ни удержания
+            // standby ему не нужно. Копии на другой том здесь нет: такой
+            // перенос не поддерживается и отвергается как ошибка.
+            applyPasteOutcome(runPaste(pasteRequest(), nullptr));
+            // Экран работы не открывался, поэтому подробности отказа показываем
+            // сразу — иначе причина осталась бы только в журнале.
+            if (!m_operationDetail.isEmpty()) {
+                showOperationDetail(m_operationDetail);
+                m_operationDetail.clear();
+            }
+            return;
+        }
         m_busy = true; m_busyTouches = 0; m_cancelTouch = false; m_overlayHidePending = false;
         m_work = std::function<void()>(); m_operationDetail.clear(); m_holdTimer.stop();
         m_operationInfo->hide();
         m_paste = new PasteRunner(pasteRequest());
         connect(m_paste, &QThread::finished, this, [this]() { pasteFinished(); }, Qt::QueuedConnection);
-        m_workText->setText(m_clipCut ? u8("Перемещение файлов…") : u8("Копирование файлов…"));
+        m_workText->setText(u8("Копирование файлов…"));
         m_workCancel->setText(u8("Отменить"));
         m_workCancel->setEnabled(true); m_workCancel->setDown(false);
         m_workCancel->setVisible(true);
@@ -4596,6 +4611,43 @@ static int kobrowse_init() {
 // прежний владелец вызывается из нашего хука — Kobalt или другой плагин,
 // независимо от порядка загрузки и без привязки к именам его символов.
 typedef bool (*CanSuspendFn)(void *);
+
+// Кто именно позвал наш хук: Nickel напрямую (мы — голова цепочки) или Kobalt
+// сверху (тогда его решение окончательное). Без этого по журналу не отличить
+// «Kobalt в цепочке» от «Kobalt вообще не перехватил символ».
+struct ModuleRange {
+    uintptr_t begin;
+    uintptr_t end;
+};
+static ModuleRange g_nickelRange = { 0, 0 };
+static ModuleRange g_kobaltRange = { 0, 0 };
+
+static void rememberModuleRange(const struct dl_phdr_info *info) {
+    const char *name = info->dlpi_name ? info->dlpi_name : "";
+    const char *slash = std::strrchr(name, '/');
+    const char *base = slash ? slash + 1 : name;
+    ModuleRange *target = nullptr;
+    if (!std::strcmp(base, "libnickel.so.1.0.0")) target = &g_nickelRange;
+    else if (!std::strncmp(base, "libkobalt", 9)) target = &g_kobaltRange;
+    if (!target) return;
+    uintptr_t low = ~static_cast<uintptr_t>(0), high = 0;
+    for (int i = 0; i < info->dlpi_phnum; ++i) {
+        if (info->dlpi_phdr[i].p_type != PT_LOAD) continue;
+        const uintptr_t begin = info->dlpi_addr + info->dlpi_phdr[i].p_vaddr;
+        const uintptr_t end = begin + info->dlpi_phdr[i].p_memsz;
+        if (begin < low) low = begin;
+        if (end > high) high = end;
+    }
+    if (high > low) { target->begin = low; target->end = high; }
+}
+
+static const char *callerModule(const void *address) {
+    const uintptr_t at = reinterpret_cast<uintptr_t>(address);
+    if (at && at >= g_nickelRange.begin && at < g_nickelRange.end) return "nickel";
+    if (at && at >= g_kobaltRange.begin && at < g_kobaltRange.end) return "kobalt";
+    return "other";
+}
+
 // Хук может быть вызван не из того потока, где ставился, поэтому указатель
 // цепочки — атомарный: чтение в хуке не должно видеть полузаписанное значение.
 static std::atomic<CanSuspendFn> canSuspendChain(nullptr); // кого зовёт наш хук дальше
@@ -4608,6 +4660,7 @@ static std::atomic<int> canSuspendCalls(0);
 static std::atomic<long long> canSuspendDecisionMs(-1);
 static std::atomic<int> canSuspendDecision(-1);   // 1 — разрешено, 0 — запрещено
 static std::atomic<int> canSuspendAnswer(-1);     // что ответила предыдущая функция
+static std::atomic<int> canSuspendFrom(-1);       // 0 — Nickel, 1 — Kobalt, 2 — прочий
 
 // Сводка последнего решения для строки о реальном уходе в сон.
 static QString standbyState() {
@@ -4615,25 +4668,30 @@ static QString standbyState() {
     if (calls <= 0) return u8("canSuspend не вызывался ни разу");
     const long long at = canSuspendDecisionMs.load(), now = StandbyGuard::nowMs();
     const long long age = (at > 0 && now >= at) ? now - at : -1;
-    return u8("canSuspend: вызовов %1, последний %2 мс назад: %3 (дальше по цепочке %4, держателей %5)")
-        .arg(calls).arg(age)
+    const int fromKind = canSuspendFrom.load();
+    const QString from = fromKind == 0 ? QString::fromLatin1("nickel")
+                       : fromKind == 1 ? QString::fromLatin1("kobalt") : QString::fromLatin1("other");
+    return u8("canSuspend: вызовов %1, последний %2 мс назад (вызвал %3): %4 (дальше по цепочке %5, держателей %6)")
+        .arg(calls).arg(age).arg(from)
         .arg(canSuspendDecision.load() > 0 ? u8("разрешено") : u8("запрещено"))
         .arg(canSuspendAnswer.load() > 0 ? u8("разрешено") : u8("запрещено"))
         .arg(StandbyGuard::holders());
 }
 
 extern "C" __attribute__((visibility("default"))) bool kobrowse_can_suspend(void *manager) {
+    const char *from = callerModule(__builtin_return_address(0));
     const CanSuspendFn chain = canSuspendChain.load();
     const bool previous = chain ? chain(manager) : true;
     const bool allow = StandbyGuard::allowSuspend(previous);
     canSuspendDecisionMs.store(StandbyGuard::nowMs());
     canSuspendDecision.store(allow ? 1 : 0);
     canSuspendAnswer.store(previous ? 1 : 0);
+    canSuspendFrom.store(!std::strcmp(from, "nickel") ? 0 : (!std::strcmp(from, "kobalt") ? 1 : 2));
     const int call = canSuspendCalls.fetch_add(1) + 1;
     // Журнал тот же, что у операций: иначе решение не сопоставить ни с работой
     // Kobalt, ни с нашей собственной защитой.
-    klog(u8("standby: canSuspend #%1 -> %2; chain=%3 answered %4; holders=%5 held=%6 ms")
-         .arg(call).arg(allow ? u8("allow") : u8("deny"))
+    klog(u8("standby: canSuspend #%1 -> %2; from=%3 chain=%4 answered %5; holders=%6 held=%7 ms")
+         .arg(call).arg(allow ? u8("allow") : u8("deny")).arg(from)
          .arg(canSuspendChainForeign.load() ? u8("foreign hook") : u8("native"))
          .arg(previous ? u8("allow") : u8("deny"))
          .arg(StandbyGuard::holders()).arg(StandbyGuard::heldMs()));
@@ -4659,6 +4717,7 @@ struct CanSuspendSlot {
 
 static int findCanSuspendSlotInObject(struct dl_phdr_info *info, size_t, void *data) {
     CanSuspendSlot *search = static_cast<CanSuspendSlot *>(data);
+    rememberModuleRange(info);
     const char *name = info->dlpi_name ? info->dlpi_name : "";
     const char *slash = std::strrchr(name, '/');
     if (std::strcmp(slash ? slash + 1 : name, "libnickel.so.1.0.0")) return 0;

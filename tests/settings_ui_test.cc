@@ -771,14 +771,16 @@ class SettingsUiTest {
         w.m_clip = QStringList() << source; w.m_clipCut = true;
         w.m_marked.insert(selected); w.m_selectionOrder << selected;
         w.runMenuAction(KobrowseWindow::ActPaste);
-        require(w.m_workText->text().contains(QString::fromUtf8("Перемещение")), "move progress distinguished");
-        finishWork(w);
+        // Перемещение — это переименование: экрана работы, отмены и потока нет.
+        require(!w.m_busy && !w.m_workOverlay->isVisible() && w.m_paste.isNull()
+                && PasteRunner::activeJobs() == 0, "move completes at once without cancel UI");
         require(w.m_marked.isEmpty() && w.m_clip.isEmpty() && QFileInfo(source).exists()
                 && w.m_footerNotice->text().contains(QString::fromUtf8("Уже в этой папке")), "cut to same directory is safe and reports no-op");
         const QString missing = w.m_root + "/unavailable-cut";
         w.m_clip = QStringList() << missing; w.m_clipCut = true;
         w.m_marked.insert(selected); w.m_selectionOrder << selected;
-        w.runMenuAction(KobrowseWindow::ActPaste); finishWork(w);
+        w.runMenuAction(KobrowseWindow::ActPaste);
+        require(!w.m_busy && PasteRunner::activeJobs() == 0, "failed move also stays synchronous");
         require(w.m_marked.isEmpty() && w.m_clip == (QStringList() << missing)
                 && w.m_footerNotice->text().contains(QString::fromUtf8("Не выполнено")), "failed move retains clipboard for retry and clears selection");
 
