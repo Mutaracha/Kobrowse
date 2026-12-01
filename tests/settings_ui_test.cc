@@ -23,6 +23,8 @@ public:
 
 extern "C" void nh_log(const char *, ...) {}
 extern "C" void nh_dump_log() {}
+// NickelHook не линкуется в этот тест: хук standby в нём не устанавливается.
+extern "C" void *nh_dlhook(void *, const char *, void *) { return nullptr; }
 
 static void require(bool ok, const char *message) {
     if (!ok) { QTextStream(stderr) << "FAIL: " << message << '\n'; std::exit(1); }
