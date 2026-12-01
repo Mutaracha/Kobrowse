@@ -258,17 +258,29 @@ inline bool copyFileInChunks(const QString &src, const QString &dst, OperationCa
         if (hook) hook(cancel, total);
     }
     if (copyCancelled(cancel, error)) return false;
-    // Две причины различаются по тексту: на устройстве нужно знать, что именно
-    // не удалось — сбросить данные на карту или перенести права.
+    // QFSFileEngine::flush() для файла, открытого по дескриптору, в одних
+    // версиях Qt ничего не делает, в других вызывает fsync. Поэтому проверяем
+    // его, но различаем полную карту и прочие отказы: при нехватке места файл
+    // публиковать нельзя, при прочих ошибках синхронизации данные уже записаны
+    // и копию терять незачем — достаточно предупредить.
     if (!output.flush()) {
-        error = QString::fromUtf8("Не удалось сбросить файл на диск (%1)")
-                .arg(QString::fromLocal8Bit(std::strerror(errno)));
-        return false;
+        const int syncError = errno;
+        if (syncError == ENOSPC) {
+            error = QString::fromUtf8("На карте закончилось место (%1)")
+                    .arg(QString::fromLocal8Bit(std::strerror(syncError)));
+            return false;
+        }
+        error = QString::fromUtf8("Карта не подтвердила запись (%1); файл скопирован")
+                .arg(QString::fromLocal8Bit(std::strerror(syncError)));
     }
-    if (!output.setPermissions(input.permissions())) {
-        error = QString::fromUtf8("Не удалось перенести права на файл (%1)")
+    // На FAT права синтезируются из опций монтирования, и смена режима там может
+    // быть запрещена. Отказ chmod не отменяет уже готовую копию: переносим права
+    // по возможности и предупреждаем только о потере исполнимости.
+    const QFile::Permissions sourceMode = input.permissions();
+    if (!output.setPermissions(sourceMode)
+        && (sourceMode & (QFile::ExeOwner | QFile::ExeGroup | QFile::ExeOther))) {
+        error = QString::fromUtf8("Права на запуск не перенесены (%1); файл скопирован")
                 .arg(QString::fromLocal8Bit(std::strerror(errno)));
-        return false;
     }
     return true;
 }
