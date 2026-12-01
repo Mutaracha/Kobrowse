@@ -84,7 +84,8 @@ int main(int argc, char **argv) {
             "FAT keeps unicode long filename and content"); unicodeStored.close();
     QFile caseFile(root + "/two.txt");
     require(caseFile.open(QIODevice::WriteOnly) && caseFile.write("two") == 3, "case-only FAT fixture"); caseFile.close();
-    require(renameLocalEntry(root, root + "/two.txt", "TWO.TXT", error), "case-only rename on FAT");
+    error = QString::fromUtf8("stale error");
+    require(renameLocalEntry(root, root + "/two.txt", "TWO.TXT", error) && error.isEmpty(), "case-only rename on FAT clears stale error");
     require(QDir(root).entryList(QDir::Files | QDir::Hidden).contains("TWO.TXT"), "case-only spelling changes on disk");
     QFile upper(root + "/TWO.TXT"); require(upper.open(QIODevice::ReadOnly) && upper.readAll() == "two", "case-only rename preserves contents"); upper.close();
     QFile collision(root + "/other.txt"); require(collision.open(QIODevice::WriteOnly) && collision.write("other") == 5, "collision fixture"); collision.close();

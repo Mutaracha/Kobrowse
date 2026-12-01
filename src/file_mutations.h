@@ -333,6 +333,7 @@ inline bool createLocalDirectory(const QString &root, const QString &parent, con
 
 // Rename one local, non-protected entry; never replace an existing destination.
 inline bool renameLocalEntry(const QString &root, const QString &source, const QString &name, QString &error, bool allowAdds = false, bool allowKobo = false) {
+    error.clear();
     if (name.isEmpty() || name == QLatin1String(".") || name == QLatin1String("..")
         || name.contains(QLatin1Char('/')) || name.contains(QLatin1Char('\\'))
         || name.contains(QChar(0)) || name.contains(QLatin1Char('\n')) || name.contains(QLatin1Char('\r'))) {
