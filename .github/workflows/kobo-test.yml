@@ -28,6 +28,8 @@ jobs:
             exit 1
           fi
           cat build/filesystem-test.log
+      - name: Test standby guard decision (host)
+        run: bash tests/run-standby-guard-tests.sh
       - name: Test protected folders on disposable FAT image
         run: |
           if ! bash tests/run-fat-policy-tests.sh > build/fat-test.log 2>&1; then

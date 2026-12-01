@@ -31,7 +31,8 @@ struct PasteOutcome {
     int failed;
     bool cancelled;     // остановлено по запросу пользователя
     bool stopped;       // запрос пришёл, но текущий элемент успел опубликоваться
-    PasteOutcome() : done(0), alreadyHere(0), failed(0), cancelled(false), stopped(false) {}
+    bool suspended;     // устройство уходило в сон во время работы
+    PasteOutcome() : done(0), alreadyHere(0), failed(0), cancelled(false), stopped(false), suspended(false) {}
 };
 
 namespace PasteBatch {

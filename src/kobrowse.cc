@@ -61,6 +61,7 @@
 
 #include <unistd.h> // sync()
 #include <dlfcn.h>  // dlsym — функции Nickel
+#include <link.h>   // dl_iterate_phdr — проверка загруженного Kobalt
 #include <cstring>
 #include <functional>
 
@@ -74,6 +75,7 @@
 #include "file_mutations.h"
 #include "paste_batch.h"
 #include "paste_job.h"
+#include "standby_guard.h"
 #include "zip_writer.h"
 #include "zip_extract.h"
 #include "pagination.h"
@@ -3252,11 +3254,20 @@ private:
     }
     void applyPasteOutcome(const PasteOutcome &out) {
         if (m_clipCut) m_clip = out.remaining;
-        klog(u8("paste %1: completed=%2 failed=%3 cancelled=%4")
+        klog(u8("paste %1: completed=%2 failed=%3 cancelled=%4 suspended=%5")
              .arg(m_clipCut ? u8("move") : u8("copy")).arg(out.done).arg(out.failed)
-             .arg(out.cancelled ? 1 : 0));
+             .arg(out.cancelled ? 1 : 0).arg(out.suspended ? 1 : 0));
         clearSelection(); load();
         if (!out.detail.isEmpty()) m_operationDetail = out.detail;
+        if (out.suspended) {
+            // Сон нельзя было предотвратить, поэтому нельзя и утверждать, что
+            // запись прошла без перерыва.
+            const QString note = u8("Устройство уходило в сон во время работы. "
+                                    "Проверьте скопированные файлы.");
+            m_operationDetail = m_operationDetail.isEmpty() ? note : note + u8("\n\n") + m_operationDetail;
+            showMessage(u8("Сон во время работы: проверьте файлы"));
+            return;
+        }
         showMessage(out.summary);
     }
     // Синхронный вариант для тестов и для вызовов без окна.
@@ -4478,8 +4489,11 @@ static void checkUninstallRequest() {
     }
 }
 
+static void installStandbyInhibit();
+
 // Вызывается один раз при загрузке плагина в Nickel
 static int kobrowse_init() {
+    installStandbyInhibit();
     QFile::remove(u8(KOBROWSE_TRIGGER)); // убрать старый сигнал, если остался
     QFile::remove(u8(KSEARCH_TRIGGER));
     QFile::remove(u8(KOBROWSE_DIAG));
@@ -4517,6 +4531,61 @@ static int kobrowse_init() {
     // Таймер переоткрытия окна после «Сохранить» в настройках (старое окно успевает удалиться)
     nh_log("watching %s", KOBROWSE_TRIGGER);
     return 0;
+}
+
+// ---------- запрет автоматического standby на время файловой операции ----------
+
+// Kobalt перехватывает PowerManager::canSuspend тем же NickelHook, но цепочки
+// хуков нет: nh_dlhook берёт исходную функцию через dlsym и перезаписывает
+// GOT-слот. Второй хук молча снял бы защиту Kobalt (сохранения перед сном,
+// экран сна), поэтому при загруженном Kobalt символ не перехватывается вообще.
+typedef bool (*CanSuspendFn)(void *);
+static CanSuspendFn nativeCanSuspend = nullptr;
+
+extern "C" __attribute__((visibility("default"))) bool kobrowse_can_suspend(void *manager) {
+    const bool native = nativeCanSuspend ? nativeCanSuspend(manager) : true;
+    return StandbyGuard::allowSuspend(native);
+}
+
+extern "C" void *nh_dlhook(void *, const char *, void *);
+
+static bool kobaltLoaded() {
+#if defined(__linux__)
+    bool found = false;
+    ::dl_iterate_phdr([](struct dl_phdr_info *info, size_t, void *data) -> int {
+        if (info->dlpi_name && strstr(info->dlpi_name, "kobalt")) {
+            *static_cast<bool *>(data) = true;
+            return 1;
+        }
+        return 0;
+    }, &found);
+    if (found) return true;
+#endif
+    const char *names[] = { "/usr/local/Kobo/imageformats/libkobalt.so", "libkobalt.so" };
+    for (const char *name : names) {
+        if (void *handle = dlopen(name, RTLD_LAZY | RTLD_NOLOAD)) { dlclose(handle); return true; }
+    }
+    return dlsym(RTLD_DEFAULT, "kobalt_can_suspend") != nullptr;
+}
+
+// Порядок загрузки плагинов не определён. Если Kobalt загрузится позже, его хук
+// заменит наш: защита станет неактивной, но защита Kobalt останется целой.
+// Наблюдение за сном в PasteRunner работает в любом случае.
+static void installStandbyInhibit() {
+    if (kobaltLoaded()) {
+        nh_log("standby: Kobalt owns PowerManager::canSuspend; not hooking");
+        return;
+    }
+    void *lib = dlopen("libnickel.so.1.0.0", RTLD_LAZY | RTLD_NOLOAD);
+    const bool borrowed = lib != nullptr;
+    if (!lib) lib = dlopen("libnickel.so.1.0.0", RTLD_LAZY);
+    if (!lib) { nh_log("standby: libnickel unavailable; no hook"); return; }
+    void *previous = nh_dlhook(lib, "_ZN12PowerManager10canSuspendEv",
+                               reinterpret_cast<void *>(kobrowse_can_suspend));
+    if (!borrowed) dlclose(lib);
+    if (!previous) { nh_log("standby: canSuspend not found; no hook"); return; }
+    nativeCanSuspend = reinterpret_cast<CanSuspendFn>(previous);
+    nh_log("standby: hook installed");
 }
 
 // Удаление инициируется отсутствием установленного маркера в kobrowse_init.

@@ -544,6 +544,9 @@ class SettingsUiTest {
         w.m_pasteHook = slowChunkHook;
         w.startPaste();
         require(w.m_busy && w.m_paste && !w.m_workTimer.isActive(), "paste starts without a ten-second delay");
+        for (int i = 0; i < 500 && StandbyGuard::holders() == 0; ++i) QThread::msleep(1);
+        require(StandbyGuard::holders() == 1 && !kobrowse_can_suspend(nullptr),
+                "running paste keeps automatic standby off");
         require(w.m_workCancel->isVisible() && w.m_workCancel->isEnabled(), "cancel button is available immediately");
         const QPoint cancelPoint = w.m_workCancel->mapTo(&w, w.m_workCancel->rect().center());
         touch(w, QEvent::TouchBegin, cancelPoint);
@@ -553,6 +556,8 @@ class SettingsUiTest {
         require(w.m_workCancel->text().contains(QString::fromUtf8("Останавливаю")), "cancel is acknowledged visibly");
         finishWork(w);
         require(!w.m_workCancel->isVisible(), "cancel button disappears after the run");
+        require(StandbyGuard::holders() == 0 && kobrowse_can_suspend(nullptr),
+                "standby is allowed again once the paste finished");
         require(!QFileInfo(folder + "/cancel-source.bin").exists()
                 && QDir(folder).entryList(QStringList() << ".kobrowse-copy-*", QDir::Dirs | QDir::Hidden).isEmpty(),
                 "cancelled copy publishes nothing and leaves no staging");

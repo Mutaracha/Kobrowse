@@ -1,5 +1,8 @@
 #include "paste_job.h"
 
+#include "standby_guard.h"
+#include "suspend_watch.h"
+
 std::atomic<int> PasteRunner::active_(0);
 
 PasteRunner::PasteRunner(const PasteRequest &request, QObject *parent)
@@ -30,8 +33,15 @@ PasteOutcome PasteRunner::outcome() const {
 }
 
 void PasteRunner::run() {
-    const PasteOutcome result = runPaste(request_, token_.get());
+    // Устройство не должно уходить в автоматический standby, пока идёт запись:
+    // токен снимается вместе с потоком, в том числе при ошибке и отмене.
+    const StandbyGuard guard;
+    const long long monotonicStart = suspendMonotonicMs(), boottimeStart = suspendBoottimeMs();
+    PasteOutcome result = runPaste(request_, token_.get());
     token_->finish();
+    // Сон мог произойти, даже если запрет не сработал (Kobalt владеет хуком).
+    result.suspended = suspendOccurred(suspendMonotonicMs() - monotonicStart,
+                                       suspendBoottimeMs() - boottimeStart);
     QMutexLocker locker(&mutex_);
     outcome_ = result;
     hasOutcome_ = true;
