@@ -64,13 +64,9 @@ class SettingsUiTest {
         model.setData(index, true, ROLE_DIR); model.setData(index, true, ROLE_PARENT);
         QImage parent(400, 90, QImage::Format_RGB32); parent.fill(Qt::white);
         QPainter parentPainter(&parent); w.m_fileDelegate->paint(&parentPainter, option, index); parentPainter.end();
-        int black = 0, white = 0;
-        for (int x = 100; x < 390; ++x) {
-            const QColor pixel(parent.pixel(x, 89));
-            if (pixel == QColor(Qt::black)) ++black;
-            if (pixel == QColor(Qt::white)) ++white;
-        }
-        require(black > 0 && white > 0, "parent row separator is dashed");
+        require(QColor(parent.pixel(200, 89)) == QColor(150, 150, 150)
+                && QColor(parent.pixel(200, 88)) == QColor(Qt::white),
+                "parent row separator matches ordinary rows");
         model.setData(index, false, ROLE_PARENT); model.setData(index, false, ROLE_DIR);
         model.setData(index, QString::fromUtf8("01.01.26\n12:34"), ROLE_DATE);
         QImage date(400, 90, QImage::Format_RGB32); date.fill(Qt::white);
@@ -182,6 +178,17 @@ class SettingsUiTest {
         require(w.m_countLabel->width() > countWidth, "larger counts expand without clipping");
         w.m_pageStarts = originalPages; w.m_pageIndex = originalIndex;
         w.m_fileCount = oldFiles; w.m_dirCount = oldDirs; w.updatePageInfo();
+        // Сообщение не исчезает само: его снимает только новое касание.
+        w.showMessage(QString::fromUtf8("Проверка колонтитула"));
+        w.m_msgTimer.stop();
+        QMetaObject::invokeMethod(&w.m_msgTimer, "timeout", Qt::DirectConnection);
+        require(w.m_footerNotice->text() == QString::fromUtf8("Проверка колонтитула"),
+                "footer message survives the old timer");
+        const QPoint blank = w.m_list->viewport()->mapTo(&w, QPoint(w.m_list->viewport()->width() - 8,
+                                                                  w.m_list->viewport()->height() - 8));
+        touch(w, QEvent::TouchBegin, blank); touch(w, QEvent::TouchEnd, blank);
+        require(w.m_footerNotice->text().isEmpty(), "a new touch clears the footer message");
+        w.clearSelection();
     }
     static void touch(KobrowseWindow &w, QEvent::Type type, const QPoint &point, int count = 1) {
         QTouchDevice device; device.setType(QTouchDevice::TouchScreen);
@@ -954,8 +961,9 @@ public:
         QImage header(w.m_columnHeader->size(), QImage::Format_RGB32); header.fill(Qt::white);
         w.m_columnHeader->render(&header);
         require(QColor(header.pixel(2, header.height()-1)) == QColor(150, 150, 150)
-                && QColor(header.pixel(2, header.height()-2)) == QColor(Qt::white)
-                && QColor(header.pixel(2, header.height()-3)) == QColor(150, 150, 150), "header has two thin gray bottom lines");
+                && QColor(header.pixel(2, header.height()-2)) == QColor(150, 150, 150)
+                && QColor(header.pixel(2, header.height()-3)) == QColor(150, 150, 150)
+                && QColor(header.pixel(2, header.height()-4)) == QColor(Qt::white), "header ends with one thick gray line");
         for (QPushButton *button : w.m_sortButtons)
             require(button->focusPolicy() == Qt::NoFocus && button->styleSheet().contains("border:none"), "sort buttons do not acquire focus or draw borders");
         require(w.m_sortButtons[0]->text() == QString::fromUtf8("↑  Название")
@@ -964,6 +972,9 @@ public:
         require(w.m_sortButtons[0]->font().pixelSize() == qRound(qMax(10, clock->font().pixelSize() * 3 / 4) * 1.5)
                 && w.m_sortButtons[0]->styleSheet().contains("text-align:left")
                 && w.m_sortButtons[0]->styleSheet().contains("padding-right:8px"), "header font enlarged 1.5 times with larger side padding");
+        require(w.m_sortButtons[1]->styleSheet().contains("text-align:left")
+                && w.m_sortButtons[2]->styleSheet().contains("text-align:right"),
+                "size header is right-aligned like its values");
         require(LIST_DETAIL_PX == ptToPx(8.5 * .75 - .5), "date and size use three quarters of the default list size minus half a point");
         require(!w.m_pageStarts.empty() && !w.m_pageTimer.isActive(), "visible load paginates before a deferred repaint");
         for (int n = 1; n < 3; ++n) {

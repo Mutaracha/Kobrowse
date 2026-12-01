@@ -521,11 +521,8 @@ public:
         p->drawText(sizeRect, Qt::AlignVCenter | Qt::AlignRight,
                     QFontMetrics(sizeFont).elidedText(size, Qt::ElideRight, sizeRect.width()));
         if (!mark) {
-            const bool parentRow = idx.data(ROLE_PARENT).toBool();
-            QPen separator(parentRow ? QColor(Qt::black) : QColor(150, 150, 150),
-                           parentRow ? qMax(1, qRound(1.5 * SCREEN_DPI / 300.0)) : 1,
-                           parentRow ? Qt::DashLine : Qt::SolidLine, Qt::FlatCap);
-            p->setPen(separator);
+            // Строка «..» отделяется так же, как обычные: серый сплошной линией.
+            p->setPen(QPen(QColor(150, 150, 150), 1, Qt::SolidLine, Qt::FlatCap));
             p->drawLine(opt.rect.bottomLeft(), opt.rect.bottomRight());
         }
         p->restore();
@@ -561,8 +558,8 @@ protected:
     void paintEvent(QPaintEvent *event) override {
         QWidget::paintEvent(event);
         QPainter painter(this);
-        painter.fillRect(0, height() - 3, width(), 1, QColor(150, 150, 150));
-        painter.fillRect(0, height() - 1, width(), 1, QColor(150, 150, 150));
+        // Одна толстая линия: две тонкие на e-ink читались как двойной разделитель.
+        painter.fillRect(0, height() - 3, width(), 3, QColor(150, 150, 150));
     }
     void resizeEvent(QResizeEvent *event) override { QWidget::resizeEvent(event); applyWidths(); }
 private:
@@ -1955,6 +1952,9 @@ private:
             && t != QEvent::TouchCancel) return false;
         const QList<QTouchEvent::TouchPoint> pts = static_cast<QTouchEvent *>(e)->touchPoints();
         const QPoint p = pts.isEmpty() ? QPoint() : mapFromGlobal(pts.first().screenPos().toPoint());
+        // Новое касание снимает прошлое сообщение: замены по таймеру больше нет.
+        if (t == QEvent::TouchBegin && m_footerNotice && !m_footerNotice->text().isEmpty())
+            m_footerNotice->setMessage(QString());
         switch (t) {
         case QEvent::TouchBegin: {
             m_press.restart(); m_pressPos = p; m_moved = false; m_twoFinger = false;
@@ -2278,7 +2278,10 @@ public:
             button->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
             button->setMinimumHeight(qMax(48, QFontMetrics(statusFont).lineSpacing() + 12));
             const int inset = qMax(6, qRound(8 * SCREEN_DPI / 300.0));
-            button->setStyleSheet(u8("QPushButton{border:none;background:white;color:black;text-align:left;padding-left:%1px;padding-right:%1px;} QPushButton:pressed{background:black;color:white;}").arg(inset));
+            // Числовая колонка прижата к правому краю, как и её значения.
+            const char *align = n == 2 ? "text-align:right;" : "text-align:left;";
+            button->setStyleSheet(u8("QPushButton{border:none;background:white;color:black;%1padding-left:%2px;padding-right:%2px;} QPushButton:pressed{background:black;color:white;}")
+                                  .arg(QLatin1String(align)).arg(inset));
             m_sortButtons << button; m_columnHeader->addColumn(button);
             connect(button, &QPushButton::clicked, [this, n]() { setSort(static_cast<BrowserSort>(n)); });
         }
@@ -2334,8 +2337,10 @@ public:
 
         m_msgTimer.setSingleShot(true);
         m_msgTimer.setInterval(4000);
+        // Подсказку в настройках скрываем по времени, как раньше. Сообщение и
+        // текст журнала в нижнем колонтитуле висят до следующего касания:
+        // на e-ink пользователь может не успеть прочитать их за пару секунд.
         connect(&m_msgTimer, &QTimer::timeout, this, [this]() {
-            if (m_footerNotice) m_footerNotice->setMessage(QString());
             if (m_settingsNotice) { m_settingsNotice->setMessage(QString()); m_settingsNotice->hide(); }
         });
 
@@ -2964,9 +2969,12 @@ private:
     }
 
     void showMessage(const QString &text) {
-        if (m_settings && m_settings->isVisible() && m_settingsNotice) { m_settingsNotice->setMessage(text); m_settingsNotice->show(); }
-        else if (m_footerNotice) m_footerNotice->setMessage(text);
-        m_msgTimer.start();
+        if (m_settings && m_settings->isVisible() && m_settingsNotice) {
+            m_settingsNotice->setMessage(text); m_settingsNotice->show();
+            m_msgTimer.start();
+        } else if (m_footerNotice) {
+            m_footerNotice->setMessage(text);   // держится до следующего касания
+        }
     }
 
     // Служебные каталоги видимы, но изменения в них запрещены.
