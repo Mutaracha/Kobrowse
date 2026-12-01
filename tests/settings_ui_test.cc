@@ -27,6 +27,8 @@ extern "C" void nh_dump_log() {}
 static void require(bool ok, const char *message) {
     if (!ok) { QTextStream(stderr) << "FAIL: " << message << '\n'; std::exit(1); }
 }
+static SleepViewState testWorkState;
+static SleepViewState queryTestWorkState() { return testWorkState; }
 static int row(const char *key) {
     for (int i = 0; i < SET_COUNT; ++i)
         if (QString::fromLatin1(SET_ITEMS[i].key) == QString::fromLatin1(key)) return i;
@@ -383,6 +385,41 @@ class SettingsUiTest {
         require(browserGuard.isNull() && searchGuard.isNull(), "lifecycle closure destroys sleeping windows");
         require(QMetaObject::invokeMethod(&life, "tryRestore", Qt::DirectConnection) && !life.pending(),
                 "resume cannot restore closed windows");
+    }
+    static void testPendingWorkLifecycle() {
+        QWidget host; host.resize(768, 1024); host.show();
+        workLifecycleState = queryTestWorkState;
+        int completed = 0;
+        KobrowseWindow *browser = new KobrowseWindow(&host); g_win = browser; browser->show();
+        browser->startWork("working", [&completed]() { ++completed; });
+        const auto runTimeout = [browser]() {
+            browser->m_workTimer.stop();
+            require(QMetaObject::invokeMethod(&browser->m_workTimer, "timeout", Qt::DirectConnection), "invoke pending timeout");
+        };
+        testWorkState = SleepViewState(true, true, false, false, false); runTimeout();
+        require(completed == 0 && browser->m_busy && browser->m_workTimer.isActive(), "sleep delays pending work");
+        testWorkState = SleepViewState(true, false, true, false, false); runTimeout();
+        require(completed == 0 && browser->m_busy && browser->m_workTimer.isActive(), "sleep view delays pending work");
+        testWorkState = SleepViewState(true, false, false, true, false); runTimeout();
+        require(completed == 0 && browser->m_busy && browser->m_workTimer.isActive(), "PIN delays pending work");
+        testWorkState = SleepViewState(true, false, false, false, false);
+        browser->setProperty("kobrowseSleepHidden", true); runTimeout();
+        require(completed == 0 && browser->m_busy && !browser->m_workTimer.isActive(), "sleep-hidden work awaits restore callback");
+        browser->setProperty("kobrowseSleepHidden", false); browser->resumeDeferredWork();
+        require(browser->m_workTimer.isActive(), "restore rearms pending work"); runTimeout();
+        require(completed == 1 && !browser->m_busy, "pending work starts once native views clear");
+        browser->startWork("working", [&completed]() { ++completed; });
+        testWorkState = SleepViewState(); runTimeout();
+        require(completed == 2 && !browser->m_busy, "unavailable native queries preserve existing behavior");
+        browser->startWork("working", [&completed]() { ++completed; });
+        browser->setProperty("kobrowseSleepHidden", true);
+        testWorkState = SleepViewState(true, false, false, false, true); runTimeout();
+        require(completed == 2 && !g_win && !browser->m_busy && !browser->m_workTimer.isActive(),
+                "USB cancels pending work and closes even when sleep-hidden");
+        QPointer<KobrowseWindow> guard(browser);
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        require(guard.isNull(), "USB closes pending work owner");
+        testWorkState = SleepViewState(); workLifecycleState = queryNativeSleepView;
     }
     static void finishWork(KobrowseWindow &w) {
         require(w.m_workTimer.isActive(), "operation scheduled");
@@ -1031,7 +1068,7 @@ public:
         w.close(); require(!w.m_allowKobo, "exit immediately revokes permission");
         KobrowseWindow fresh(nullptr);
         require(!fresh.m_allowKobo, "new browser starts without kobo permission");
-        testSuccessfulBookHandoff(); testExitCleanup();
+        testSuccessfulBookHandoff(); testExitCleanup(); testPendingWorkLifecycle();
     }
 };
 

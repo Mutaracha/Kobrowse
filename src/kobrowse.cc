@@ -2158,6 +2158,8 @@ private:
 };
 
 // ---------- окно менеджера ----------
+// Read-only native state; the pointer is replaceable in isolated Qt tests.
+static SleepViewState (*workLifecycleState)() = queryNativeSleepView;
 // Без Q_OBJECT: только сигналы Qt + лямбды, moc не нужен
 class KobrowseWindow : public QWidget {
 #ifdef KOBROWSE_SETTINGS_TEST
@@ -2403,7 +2405,14 @@ public:
         m_workOverlay->hide();
         m_workTimer.setSingleShot(true);
         connect(&m_workTimer, &QTimer::timeout, this, [this]() {
-            if (property("kobrowseSleepHidden").toBool()) return;
+            // Recheck immediately before starting the still-pending synchronous
+            // operation. A signal or the 700ms fallback may not have run yet.
+            const SleepViewState state = workLifecycleState();
+            if (state.available && state.usb) { close(); return; }
+            if (property("kobrowseSleepHidden").toBool()) return; // restore callback re-arms it
+            if (state.available && (state.sleeping || state.sleepView || state.pin)) {
+                m_workTimer.start(250); return;
+            }
             const std::function<void()> operation = m_work; m_work = std::function<void()>();
             if (operation) operation();
             load();
