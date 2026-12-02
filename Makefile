@@ -13,7 +13,6 @@ override CXXFLAGS += -DKOBROWSE_BUILD_NUMBER=\"$(KOBROWSE_BUILD_NUMBER)\" -DKOBR
 override SKIPCONFIGURE += package
 override KOBOROOT += res/nm_kobrowse:/mnt/onboard/.adds/nm/kobrowse
 override KOBOROOT += res/uninstall_marker:/mnt/onboard/.adds/kobrowse/uninstall
-override KOBOROOT += res/KOBALT-LICENSE.txt:/mnt/onboard/.adds/kobrowse/KOBALT-LICENSE.txt
 
 include NickelHook/NickelHook.mk
 

@@ -66,11 +66,12 @@ the same change.
   on their computer; the GitHub runner uses Docker. Do not promise a successful
   build before verifying the specific run. The artifact is a test build, not a
   published release.
-- The test `build/KoboRoot.tgz` must contain the library, menu entry,
-  `.adds/kobrowse/uninstall` (whose removal triggers uninstallation), and
-  `.adds/kobrowse/KOBALT-LICENSE.txt` until the source-rewrite and license audit
-  are complete; `scripts/check-package.py` checks contents, ownership, modes,
-  and ELF type.
+- The test `build/KoboRoot.tgz` must contain the library, menu entry and
+  `.adds/kobrowse/uninstall` (whose removal triggers uninstallation);
+  `scripts/check-package.py` checks contents, ownership, modes, and ELF type.
+  Direct Kobalt code adaptations were rewritten and the license file is no
+  longer packaged. If third-party source is introduced later, audit its license
+  before copying code or changing package contents.
   Do not package user configuration or other applications.
 - CI and automated tests do not prove operation on a physical Kobo. Separately
   verify firmware, installation, interface, USB, and sleep on the device;
