@@ -85,14 +85,16 @@ int main(int argc, char **argv) {
     require(!missing.bind(&missingSignals), "missing signals prevent binding");
     // Связка без окон: сон всё равно отмечается (Kobalt запускают из Nickel, окно
     // Kobrowse не открывается), но прятать и восстанавливать нечего.
-    int bareSleep = 0;
+    int bareSleep = 0, bareWake = 0;
     SleepLifecycle bare([]() { return SleepViewState(true); });
     require(bare.bind(&manager), "bind without windows");
     bare.willSleep = [&bareSleep]() { ++bareSleep; };
+    bare.woke = [&bareWake]() { ++bareWake; };
     manager.sleep(); app.processEvents();
     require(bareSleep == 1 && !bare.pending(), "sleep noted without open windows");
     manager.earlyWake(); restoreNow(bare);
-    require(bareSleep == 1 && !bare.pending(), "nothing to restore without open windows");
+    require(bareSleep == 1 && bareWake == 1 && !bare.pending(),
+            "wake is noted without open windows, nothing to restore");
     manager.sleep();
     require(bareSleep == 2, "repeated sleep is noted again");
     QTextStream(stdout) << "Sleep lifecycle tests passed\n";

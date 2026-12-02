@@ -101,7 +101,10 @@ void SleepLifecycle::aboutToSleep() {
     if (!hasHiddenWindows()) pending_ = false;
 }
 void SleepLifecycle::schedule() { if (pending_ && !retry_.isActive()) retry_.start(0); }
-void SleepLifecycle::resumed() { schedule(); }
+void SleepLifecycle::resumed() {
+    if (woke) woke();
+    schedule();
+}
 void SleepLifecycle::poll() {
     if (!manager_ || !query_) return;
     const SleepViewState state = query_();

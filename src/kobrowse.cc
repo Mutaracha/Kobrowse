@@ -4324,6 +4324,11 @@ static void closeForLifecycle() {
 static void initSleepLifecycle() {
     if (g_sleepLifecycle) return;
     g_sleepLifecycle = new SleepLifecycle(queryNativeSleepView, QCoreApplication::instance());
+    // Пробуждение отмечается даже без окон: иначе сон виден только началом, и
+    // по журналу не сказать, сколько устройство проспало посреди работы Kobalt.
+    g_sleepLifecycle->woke = []() {
+        klog(u8("sleep: resumed; slots=%1; %2").arg(describeCanSuspendSlots()).arg(standbyState()));
+    };
     g_sleepLifecycle->didRestore = []() {
         klog(u8("sleep: restored after native views closed; slots=%1").arg(describeCanSuspendSlots()));
     };
@@ -4692,6 +4697,9 @@ extern "C" __attribute__((visibility("default"))) bool kobrowse_can_suspend(void
     const CanSuspendFn chain = canSuspendChain.load();
     const bool previous = chain ? chain(manager) : true;
     const bool allow = StandbyGuard::allowSuspend(previous);
+    // Наш собственный вердикт (без ответа цепочки): по журналу видно, кто из
+    // двоих сказал «нельзя» — мы или чужой хук ниже по цепочке.
+    const bool ours = StandbyGuard::allowSuspend(true);
     canSuspendDecisionMs.store(StandbyGuard::nowMs());
     canSuspendDecision.store(allow ? 1 : 0);
     canSuspendAnswer.store(previous ? 1 : 0);
@@ -4699,9 +4707,10 @@ extern "C" __attribute__((visibility("default"))) bool kobrowse_can_suspend(void
     const int call = canSuspendCalls.fetch_add(1) + 1;
     // Журнал тот же, что у операций: иначе решение не сопоставить ни с работой
     // Kobalt, ни с нашей собственной защитой.
-    klog(u8("standby: canSuspend #%1 -> %2; from=%3 chain=%4 answered %5; holders=%6 held=%7 ms")
+    klog(u8("standby: canSuspend #%1 -> %2; from=%3 chain=%4 ours=%5 answered %6; holders=%7 held=%8 ms")
          .arg(call).arg(allow ? u8("allow") : u8("deny")).arg(from)
          .arg(canSuspendChainForeign.load() ? u8("foreign hook") : u8("native"))
+         .arg(ours ? u8("allow") : u8("deny"))
          .arg(previous ? u8("allow") : u8("deny"))
          .arg(StandbyGuard::holders()).arg(StandbyGuard::heldMs()));
     return allow;
@@ -4792,6 +4801,19 @@ static int findCanSuspendObject(struct dl_phdr_info *info, size_t, void *data) {
     query->range = range;
     query->slot = slotOfSymbol(info, kCanSuspendSymbol);
     return 0;  // доходим до конца списка: нужен ещё диапазон Kobalt
+}
+
+// Кто стоял в слоте до нас: без этого «chain=foreign hook» не отличить от
+// собственной копии плагина, загруженной дважды, и от чужого плагина.
+static QString describeOwner(void *owner) {
+    if (!owner) return u8("none");
+    if (owner == g_nativeCanSuspend) return u8("native");
+    Dl_info info;
+    if (!dladdr(owner, &info) || !info.dli_fname) return u8("unknown");
+    const char *slash = std::strrchr(info.dli_fname, '/');
+    QString text = QString::fromLatin1(slash ? slash + 1 : info.dli_fname);
+    if (info.dli_sname) text += u8(":") + QString::fromLatin1(info.dli_sname);
+    return text;
 }
 
 // Слот GOT модуля libnickel и его диапазон адресов — по адресу функции.
@@ -4895,13 +4917,13 @@ static void ensureStandbyHook() {
     canSuspendChainForeign.store(chain != native);
     if (!standbyHookInstalled) {
         standbyHookInstalled = true;
-        klog(u8("standby: hook installed; chain=%1; slots=%2")
+        klog(u8("standby: hook installed; chain=%1; owner=%2; slots=%3")
              .arg(chain == native ? u8("native") : u8("foreign hook"))
-             .arg(describeCanSuspendSlots()));
+             .arg(describeOwner(owner)).arg(describeCanSuspendSlots()));
     } else if (chain != current) {
-        klog(u8("standby: chain changed -> %1; slots=%2")
+        klog(u8("standby: chain changed -> %1; owner=%2; slots=%3")
              .arg(chain == native ? u8("native") : u8("foreign hook"))
-             .arg(describeCanSuspendSlots()));
+             .arg(describeOwner(owner)).arg(describeCanSuspendSlots()));
     }
 }
 
