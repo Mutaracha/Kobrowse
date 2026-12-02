@@ -1532,8 +1532,8 @@ public:
         QPushButton *clearLogs = w.findChild<QPushButton *>("settingsClearLog");
         require(yes && no && reset && close && clearLogs && kobo >= 0
                 && logging >= 0 && sleepLogging >= 0, "settings controls exist");
-        require(QString::fromLatin1(SET_ITEMS[logging].label) == QString::fromUtf8("Записывать журнал отладки")
-                && QString::fromLatin1(SET_ITEMS[sleepLogging].label) == QString::fromUtf8("Записывать журнал сна")
+        require(QString::fromUtf8(SET_ITEMS[logging].label) == QString::fromUtf8("Записывать журнал отладки")
+                && QString::fromUtf8(SET_ITEMS[sleepLogging].label) == QString::fromUtf8("Записывать журнал сна")
                 && w.m_switches[logging]->isChecked() && !w.m_switches[sleepLogging]->isChecked()
                 && w.m_setVals[logging] == "1" && w.m_setVals[sleepLogging] == "0",
                 "independent log settings display their saved switch states");
