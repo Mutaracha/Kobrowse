@@ -565,6 +565,9 @@ class SettingsUiTest {
         QFile collision(source); require(collision.open(QIODevice::WriteOnly) && collision.write("keep") == 4,
                                          "restore collision fixture"); collision.close();
         w.m_path = sourceDir; w.openTrash();
+        for (int i = 0; i < w.m_list->topLevelItemCount(); ++i)
+            require(!w.m_list->topLevelItem(i)->data(0, ROLE_PARENT).toBool(),
+                    "trash root does not add a duplicate close-trash row");
         QTreeWidgetItem *trashRow = nullptr;
         for (int i = 0; i < w.m_list->topLevelItemCount(); ++i)
             if (w.m_list->topLevelItem(i)->data(0, ROLE_PATH).toString() == trashed) trashRow = w.m_list->topLevelItem(i);
@@ -589,9 +592,58 @@ class SettingsUiTest {
         w.m_path = w.m_root; w.m_trashReturn.clear(); w.clearSelection(); w.load();
     }
 
+    static void testTrashRestorePartialFailure(KobrowseWindow &w) {
+        const QString destination = w.m_root + "/partial-restore-destination";
+        const QString goodSource = destination + "/good.txt";
+        const QString badSource = w.m_root + "/partial-restore-bad.txt";
+        require(QDir().mkdir(destination), "partial restore destination fixture");
+        QFile good(goodSource), bad(badSource);
+        require(good.open(QIODevice::WriteOnly) && good.write("good data") == 9, "partial restore success source");
+        good.close();
+        require(bad.open(QIODevice::WriteOnly) && bad.write("bad data") == 8, "partial restore failure source");
+        bad.close();
+        QString error;
+        require(moveEntryToTrash(w.m_root, w.m_trash, goodSource, error), "partial restore successful trash entry");
+        require(moveEntryToTrash(w.m_root, w.m_trash, badSource, error), "partial restore failing trash entry");
+        QFileInfoList entries; require(operationEntries(w.m_trash, entries), "read partial restore entries");
+        QString goodEntry, badEntry;
+        for (const QFileInfo &entry : entries) {
+            if (isTrashMetadataPath(w.m_trash, entry.absoluteFilePath())) continue;
+            TrashEntryMetadata metadata; bool found = false; QString metadataError;
+            if (loadTrashEntryMetadata(w.m_root, w.m_trash, entry.absoluteFilePath(), metadata, found, metadataError)
+                && found) {
+                if (metadata.originalPath == goodSource) goodEntry = entry.absoluteFilePath();
+                if (metadata.originalPath == badSource) badEntry = entry.absoluteFilePath();
+            }
+        }
+        require(!goodEntry.isEmpty() && !badEntry.isEmpty(), "find both partial restore entries");
+        const QString badMetadataPath = QDir(trashMetadataDirectoryPath(w.m_trash)).filePath(
+            trashMetadataFileName(QFileInfo(badEntry).fileName()));
+        QFile badMetadata(badMetadataPath);
+        require(badMetadata.open(QIODevice::WriteOnly | QIODevice::Truncate)
+                && badMetadata.write("{broken") == 7, "partial restore corrupt metadata fixture");
+        badMetadata.close();
+
+        w.restoreTrashPaths(QStringList() << goodEntry << badEntry, destination);
+        QFile restoredGood(goodSource), retainedBad(badEntry);
+        require(restoredGood.open(QIODevice::ReadOnly) && restoredGood.readAll() == "good data"
+                && !QFileInfo(goodEntry).exists(), "batch restore keeps successful entry");
+        require(retainedBad.open(QIODevice::ReadOnly) && retainedBad.readAll() == "bad data"
+                && QFileInfo(badMetadataPath).exists() && w.m_marked.contains(badEntry),
+                "batch restore retains failed entry and its metadata");
+        require(w.m_footerNotice->text().contains(QString::fromUtf8("Восстановлено: 1; не удалось: 1")),
+                "batch restore reports partial success");
+        restoredGood.close(); retainedBad.close();
+        require(QFile::remove(goodSource) && QFile::remove(badEntry) && QFile::remove(badMetadataPath)
+                && QDir().rmdir(destination) && QDir().rmdir(trashMetadataDirectoryPath(w.m_trash))
+                && QDir().rmdir(w.m_trash), "remove partial restore fixtures");
+        w.m_path = w.m_root; w.m_trashReturn.clear(); w.clearSelection(); w.load();
+    }
+
     static void testLegacyTrashPicker(KobrowseWindow &w) {
         const QString destination = w.m_root + "/picked-restore-folder";
         const QString source = w.m_root + "/legacy-picker-source.txt";
+        require(ensureTrashDirectory(w.m_root, w.m_trash), "legacy restore trash root fixture");
         const QString trashed = w.m_trash + "/20250102-030405_picker-item.txt";
         require(QDir().mkdir(destination), "legacy restore destination fixture");
         QFile original(source); require(original.open(QIODevice::WriteOnly) && original.write("legacy data") == 11,
@@ -632,8 +684,46 @@ class SettingsUiTest {
         w.cancelRestoreFolderSelection();
         require(!w.m_restoreFolderPicker && w.m_path == w.m_trash && QFileInfo(cancelEntry).exists()
                 && w.m_marked.contains(cancelEntry), "cancel keeps the legacy entry selected in trash");
+
+        const QString missingSourceDir = w.m_root + "/missing-original-folder";
+        const QString missingSource = missingSourceDir + "/new-record.txt";
+        require(QDir().mkdir(missingSourceDir), "missing original folder fixture");
+        QFile missingOriginal(missingSource);
+        require(missingOriginal.open(QIODevice::WriteOnly) && missingOriginal.write("new record") == 10,
+                "new record source fixture");
+        missingOriginal.close();
+        bool wrapped = false;
+        require(moveEntryToTrash(w.m_root, w.m_trash, missingSource, error, false, false,
+                                 nullptr, &wrapped) && !wrapped,
+                "new record with saved source metadata fixture");
+        require(QDir().rmdir(missingSourceDir), "make saved original folder unavailable");
+        QFileInfoList entries; require(operationEntries(w.m_trash, entries), "read unavailable-source trash entry");
+        QString unavailableSourceEntry;
+        for (const QFileInfo &entry : entries) {
+            if (isTrashMetadataPath(w.m_trash, entry.absoluteFilePath())) continue;
+            TrashEntryMetadata metadata; bool found = false; QString metadataError;
+            if (loadTrashEntryMetadata(w.m_root, w.m_trash, entry.absoluteFilePath(), metadata, found, metadataError)
+                && found && metadata.originalPath == missingSource) unavailableSourceEntry = entry.absoluteFilePath();
+        }
+        require(!unavailableSourceEntry.isEmpty(), "find entry with unavailable saved source");
+        w.m_path = w.m_trash; w.m_trashReturn.clear(); w.clearSelection(); w.load();
+        w.m_marked.insert(unavailableSourceEntry); w.m_selectionOrder << unavailableSourceEntry;
+        w.m_menuRequested = true; w.updateActions();
+        w.runMenuAction(KobrowseWindow::ActRestore);
+        require(w.m_restoreFolderPicker && w.m_path == w.m_root
+                && w.m_restorePendingPaths == (QStringList() << unavailableSourceEntry),
+                "unavailable saved source asks the user for a destination");
+        w.m_path = destination; w.load();
+        w.runMenuAction(KobrowseWindow::ActRestoreHere);
+        QFile restoredNewRecord(destination + "/new-record.txt");
+        require(!w.m_restoreFolderPicker && restoredNewRecord.open(QIODevice::ReadOnly)
+                && restoredNewRecord.readAll() == "new record" && !QFileInfo(unavailableSourceEntry).exists(),
+                "new metadata entry restores to the user-selected destination");
+        restoredNewRecord.close();
+        require(QFile::remove(restoredNewRecord.fileName()), "remove unavailable-source restore result");
         require(QFile::remove(cancelEntry) && QDir().rmdir(destination)
-                && QDir().rmdir(w.m_trash), "remove legacy restore picker fixtures");
+                && QDir().rmdir(trashMetadataDirectoryPath(w.m_trash)) && QDir().rmdir(w.m_trash),
+                "remove legacy restore picker fixtures");
         w.clearSelection(); w.m_trashReturn.clear(); w.m_path = w.m_root; w.load();
     }
 
@@ -1314,6 +1404,7 @@ public:
         testExtractAndLogging(w);
         testHiddenSystemDirectories(w);
         testTrashRestore(w);
+        testTrashRestorePartialFailure(w);
         testLegacyTrashPicker(w);
         testFileOperations(w);
         w.openTrash(); QApplication::processEvents();

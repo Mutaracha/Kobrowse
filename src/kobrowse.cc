@@ -90,6 +90,7 @@
 #include "device_status.h"
 #include "setting_slider.h"
 #include "brightness.h"
+#include "trash_view_state.h"
 #include "native_keyboard.h"
 #include <dirent.h>
 #include <cerrno>
@@ -3669,7 +3670,10 @@ private:
 
     // Прочитать текущую папку и заполнить список
     void load() {
-        m_emptyTrashButton->setVisible(m_path == m_trash && !m_restoreFolderPicker);
+        const TrashViewState viewState = trashViewState(m_root, m_trash, m_path,
+                                                        TRASH_ENABLED, m_restoreFolderPicker);
+        m_trashButton->setVisible(viewState.showTrashButton);
+        m_emptyTrashButton->setVisible(viewState.showEmptyTrashButton);
         m_deviceStatus->refresh();
         m_pathLabel->setPath(m_root, m_path);
         m_fileCount = 0; m_dirCount = 0; m_pageIndex = 0; m_pageStarts.clear();
@@ -3722,12 +3726,12 @@ private:
                  .arg(shownAdds).arg(shownDisabled));
         }
 
-        if (m_path != m_root) {
+        if (viewState.showParentRow) {
             QTreeWidgetItem *parent = new QTreeWidgetItem(m_list);
-            parent->setText(0, m_path == m_trash ? u8("Закрыть корзину") : u8(".."));
+            parent->setText(0, u8(".."));
             parent->setData(0, ROLE_DIR, true);
             parent->setData(0, ROLE_PARENT, true);
-            parent->setData(0, ROLE_DETAIL, m_path == m_trash ? u8("Вернуться к файлам") : u8("Родительская папка"));
+            parent->setData(0, ROLE_DETAIL, u8("Родительская папка"));
         }
         for (const QFileInfo &fi : entries) {
             if (fi.fileName().endsWith(u8(".kobrowse_tmp"))) continue; // недокопированные файлы не показываем
@@ -4329,7 +4333,6 @@ private:
         loadConfig();
         m_showHidden = SHOW_HIDDEN;
         m_holdTimer.setInterval(LONG_TAP_MS);
-        m_trashButton->setVisible(TRASH_ENABLED);
         QFont listFont = LIST_FONT.isEmpty() ? font() : QFont(LIST_FONT);
         listFont.setPixelSize(LIST_PX);
         m_list->setFont(listFont); m_fileDelegate->setListFont(listFont);

@@ -6,6 +6,7 @@
 #include "../src/file_kind.h"
 #include "../src/zip_path_manifest.h"
 #include "../src/paste_batch.h"
+#include "../src/trash_view_state.h"
 #include <QCoreApplication>
 #include <QFile>
 #include <QBuffer>
@@ -24,6 +25,31 @@ static void writeFile(const QString &path, const QByteArray &data) {
     QFile f(path);
     require(f.open(QIODevice::WriteOnly), "create fixture");
     require(f.write(data) == data.size(), "write fixture");
+}
+static void testTrashViewState() {
+    const QString root = QString::fromLatin1("/mnt/onboard");
+    const QString trash = root + QString::fromLatin1("/.kobrowse_trash");
+    TrashViewState state = trashViewState(root, trash, root, true);
+    require(state.showTrashButton && !state.showEmptyTrashButton && !state.showParentRow,
+            "root view shows only the enabled trash button");
+    state = trashViewState(root, trash, root, false);
+    require(!state.showTrashButton && !state.showEmptyTrashButton && !state.showParentRow,
+            "disabled trash button stays hidden at root");
+    state = trashViewState(root, trash, trash, true);
+    require(state.showTrashButton && state.showEmptyTrashButton && !state.showParentRow,
+            "trash root has no duplicate close-trash row");
+    state = trashViewState(root, trash, trash, false);
+    require(!state.showTrashButton && state.showEmptyTrashButton && !state.showParentRow,
+            "open trash keeps its empty control when trash movement is disabled");
+    state = trashViewState(root, trash, trash + QString::fromLatin1("/nested"), true);
+    require(state.showTrashButton && !state.showEmptyTrashButton && state.showParentRow,
+            "nested trash folder keeps its ordinary parent row");
+    state = trashViewState(root, trash, root + QString::fromLatin1("/Books"), true);
+    require(state.showTrashButton && !state.showEmptyTrashButton && state.showParentRow,
+            "ordinary folder keeps its parent row");
+    state = trashViewState(root, trash, root, true, true);
+    require(state.showTrashButton && !state.showEmptyTrashButton && !state.showParentRow,
+            "restore destination picker hides empty-trash action");
 }
 static int cancelChunks = 0;
 static int batchChunks = 0;
@@ -76,6 +102,7 @@ static bool contains(const QFileInfoList &entries, const QString &name) {
 }
 int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
+    testTrashViewState();
     birthFixtureMode = 0;
     require(fileBirthTime("/fixture", fakeBirthTime).toMSecsSinceEpoch() == 1600000000123LL, "creation time reads statx birth timestamp");
     for (int mode = 1; mode <= 4; ++mode) {
@@ -498,6 +525,38 @@ int main(int argc, char **argv) {
     require(loadTrashEntryMetadata(freshRoot, freshTrash, trashed, saved, metadataFound, trashError)
             && !metadataFound, "successful restore removes source metadata");
     require(QFile::remove(restoredPath) && QFile::remove(source) && QDir().rmdir(deletedParentDir), "clean restore collision fixtures");
+
+    const QString corruptSource = freshRoot + "/corrupt-source.txt";
+    writeFile(corruptSource, "preserve corrupted-metadata source");
+    QByteArray corruptEntropyBytes = QByteArray::fromHex("aabbcc");
+    QBuffer corruptEntropy(&corruptEntropyBytes); require(corruptEntropy.open(QIODevice::ReadOnly), "corrupt metadata entropy");
+    require(moveEntryToTrash(freshRoot, freshTrash, corruptSource, trashError, false, false, &corruptEntropy),
+            "corrupt metadata restore fixture");
+    QFileInfoList corruptEntries; require(operationEntries(freshTrash, corruptEntries), "read corrupt metadata fixture");
+    QString corruptEntry;
+    for (const QFileInfo &entry : corruptEntries) {
+        if (isTrashMetadataPath(freshTrash, entry.absoluteFilePath())) continue;
+        TrashEntryMetadata metadata; bool found = false; QString metadataError;
+        if (loadTrashEntryMetadata(freshRoot, freshTrash, entry.absoluteFilePath(), metadata, found, metadataError)
+            && found && metadata.originalPath == corruptSource) corruptEntry = entry.absoluteFilePath();
+    }
+    require(!corruptEntry.isEmpty(), "find corrupt metadata restore entry");
+    const QString corruptMetadataPath = QDir(metaDir).filePath(
+        trashMetadataFileName(QFileInfo(corruptEntry).fileName()));
+    QFile corruptMetadata(corruptMetadataPath);
+    require(corruptMetadata.open(QIODevice::WriteOnly | QIODevice::Truncate)
+            && corruptMetadata.write("{broken") == 7, "corrupt source metadata fixture");
+    corruptMetadata.close();
+    require(!restoreTrashEntry(freshRoot, freshTrash, corruptEntry, freshRoot, false, false,
+                               restoredPath, restoreError) && !restoreError.isEmpty(),
+            "corrupt metadata fails closed instead of using a fallback folder");
+    QFile preservedCorruptEntry(corruptEntry);
+    require(preservedCorruptEntry.open(QIODevice::ReadOnly)
+            && preservedCorruptEntry.readAll() == "preserve corrupted-metadata source"
+            && !QFileInfo(corruptSource).exists(), "failed restore keeps the trash payload intact");
+    preservedCorruptEntry.close();
+    require(QFile::remove(corruptEntry) && QFile::remove(corruptMetadataPath),
+            "clean corrupt metadata fixtures");
 
     const QString legacyTrashPath = freshTrash + "/20250102-030405_legacy.txt";
     writeFile(freshRoot + "/legacy.txt", "legacy entry");
