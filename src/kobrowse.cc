@@ -2583,21 +2583,22 @@ public:
         cancelBrightness(); qApp->removeEventFilter(this);
     }
     void resumeDeferredWork() { if (m_busy && m_work && !m_workTimer.isActive()) m_workTimer.start(600); }
-    // Пакет уже пишет файлы в отдельном потоке: закрытие окна не убивает его,
-    // но просит остановиться в ближайшей безопасной точке.
+    // Пакет работает в отдельном потоке. Закрытие просит остановить его в
+    // безопасной точке; неполный элемент не публикуется, очистка временной
+    // копии выполняется по возможности, а уже опубликованные элементы остаются.
     bool pasteRunning() const { return !m_paste.isNull(); }
-    // Сон прерывает запись посреди блока, поэтому пакет останавливают заранее:
-    // ожидание в хуке suspendDevice потребовало бы своего автомата состояний.
+    // Сигнал о сне только запрашивает остановку. Он не ждёт поток и не
+    // гарантирует, что физический сон начнётся уже после его завершения.
     bool stopWorkForSleep() {
         if (!m_paste) return false;
         const bool accepted = requestPasteCancel();
-        if (accepted) sleeplog(u8("sleep: paste stopped before standby"));
+        if (accepted) sleeplog(u8("sleep: paste stop requested"));
         return accepted;
     }
 
 protected:
-    // Отпустить пакет без ожидания: кнопка отмены больше не нужна, поток сам
-    // завершит текущий элемент и удалит себя в главном потоке.
+    // Отпустить окно без ожидания: поток дойдёт до безопасной точки, попробует
+    // очистить незавершённую копию и освободится после QThread::finished.
     void releasePaste() {
         if (!m_paste) return;
         disconnect(m_paste, nullptr, this, nullptr);
@@ -3360,7 +3361,7 @@ private:
         if (!m_paste || !m_paste->cancel()->request()) return false;
         m_workCancel->setText(u8("Останавливаю…"));
         m_workCancel->setEnabled(false); m_workCancel->setDown(false);
-        m_workText->setText(u8("Останавливаю после текущего файла…"));
+        m_workText->setText(u8("Останавливаю в безопасной точке…"));
         m_workOverlay->repaint();
         return true;
     }
@@ -4524,11 +4525,12 @@ static void attachSleepWindow(QWidget *window) {
     sleeplog(connected ? u8("sleep: lifecycle connected") : u8("sleep: lifecycle signals or native queries unavailable"));
 }
 static void closeForLifecycle() {
-    // USB и сон не должны разрывать уже начатую запись: сначала завершается
-    // пакет (в своём потоке), затем окна закрываются в исходном порядке.
+    // При USB просим worker остановиться в безопасной точке и закрываем окна
+    // только после его выхода и попытки очистить временную копию. Сон
+    // обрабатывается отдельно: сигнал лишь запрашивает отмену и не ждёт worker.
     if (PasteRunner::activeJobs() > 0) {
-        // Накопитель вот-вот будет отдан: просим пакет остановиться в первой
-        // безопасной точке и закрываем окна только после этого.
+        // Накопитель вот-вот будет передан: текущий неполный элемент не будет
+        // опубликован, уже завершённые элементы останутся.
         PasteRunner::cancelAll();
         klog(u8("USB lifecycle: stopping paste before closing"));
         if (!g_lifecycleClose) g_lifecycleClose = new QTimer();

@@ -31,8 +31,8 @@ public:
     std::function<void()> didRestore;
     // Пробуждение: вызывается всегда, даже если прятать было нечего.
     std::function<void()> woke;
-    // Вызывается в начале aboutToSleep: работа, которую нельзя прерывать сном,
-    // должна успеть остановиться в безопасной точке.
+    // Вызывается в начале aboutToSleep: владелец может запросить остановку
+    // работы в безопасной точке. Координатор не ждёт её и не задерживает сон.
     std::function<void()> willSleep;
 protected:
     bool eventFilter(QObject *obj, QEvent *event) override;

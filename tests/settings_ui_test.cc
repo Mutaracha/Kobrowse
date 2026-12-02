@@ -774,7 +774,9 @@ class SettingsUiTest {
         require(w.m_busy, "touch during work does not reach the list");
         touch(w, QEvent::TouchEnd, cancelPoint);
         require(w.m_paste && w.m_paste->cancel()->requested(), "confirmed tap requests cancellation");
-        require(w.m_workCancel->text().contains(QString::fromUtf8("Останавливаю")), "cancel is acknowledged visibly");
+        require(w.m_workCancel->text() == QString::fromUtf8("Останавливаю…")
+                && w.m_workText->text() == QString::fromUtf8("Останавливаю в безопасной точке…"),
+                "cancel acknowledgement matches the cooperative safe-point behavior");
         finishWork(w);
         require(!w.m_workCancel->isVisible(), "cancel button disappears after the run");
         require(StandbyGuard::holders() == 0 && kobrowse_can_suspend(nullptr),
@@ -862,7 +864,7 @@ class SettingsUiTest {
         if (QSemaphore *release = chunkReleaseSlot()) release->tryAcquire(1, 10000);
     }
 
-    // Сон прерывает запись: пакет останавливают до погружения, а не после.
+    // Сигнал сна запрашивает отмену; тест отдельно отпускает заблокированный worker.
     static void testSleepStopsPaste() {
         QWidget host; host.resize(768, 1024); host.show();
         KobrowseWindow *browser = new KobrowseWindow(&host); g_win = browser; browser->show();
