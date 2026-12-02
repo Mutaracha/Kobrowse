@@ -68,8 +68,9 @@ the same change.
   published release.
 - The test `build/KoboRoot.tgz` must contain the library, menu entry,
   `.adds/kobrowse/uninstall` (whose removal triggers uninstallation), and
-  `.adds/kobrowse/KOBALT-LICENSE.txt` for adapted Kobalt code;
-  `scripts/check-package.py` checks contents, ownership, modes, and ELF type.
+  `.adds/kobrowse/KOBALT-LICENSE.txt` until the source-rewrite and license audit
+  are complete; `scripts/check-package.py` checks contents, ownership, modes,
+  and ELF type.
   Do not package user configuration or other applications.
 - CI and automated tests do not prove operation on a physical Kobo. Separately
   verify firmware, installation, interface, USB, and sleep on the device;

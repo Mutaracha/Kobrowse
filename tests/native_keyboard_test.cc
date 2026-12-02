@@ -1,11 +1,13 @@
 #include "../src/native_keyboard.h"
 #include <QApplication>
 #include <QTextStream>
-#include <QTimer>
 #include <cstdlib>
 #include <new>
 
 enum KeyboardScript : int { Latin = 0, Cyrillic = 1 };
+
+static int controllerCreates = 0, controllerDestroys = 0, receiverDestroys = 0;
+
 class FakeFrame : public QWidget {
 public:
     explicit FakeFrame(QWidget *parent) : QWidget(parent) {}
@@ -13,12 +15,15 @@ public:
 };
 class FakeReceiver : public QObject {
 public:
-    explicit FakeReceiver(QLineEdit *editor) : QObject(editor) {}
+    explicit FakeReceiver(QLineEdit *editor, bool parentEditor)
+        : QObject(parentEditor ? static_cast<QObject *>(editor) : nullptr) {}
+    ~FakeReceiver() override { ++receiverDestroys; }
 };
 class FakeController : public QObject {
     Q_OBJECT
 public:
-    explicit FakeController(QWidget *parent) : QObject(parent) {}
+    explicit FakeController(QWidget *parent) : QObject(parent) { ++controllerCreates; }
+    ~FakeController() override { ++controllerDestroys; }
     void sendCommit() { emit commitRequested(); }
     void sendReturn() { emit returnPressed(); }
     void sendLanguage() { emit languageChanged(Cyrillic); }
@@ -27,53 +32,117 @@ signals:
     void returnPressed();
     void languageChanged(KeyboardScript);
 };
+
 static FakeController *controller = nullptr;
-static int frames = 0, destroys = 0, receivers = 0, script = -1;
-static bool failCreate = false;
+static int frames = 0, destroys = 0, receivers = 0, attachments = 0, script = -1;
+static bool failCreate = false, receiverParentsEditor = true;
 static QString actionText;
-static void frame(void *p, QWidget *parent) { new (p) FakeFrame(parent); ++frames; }
-static void destroy(QWidget *p) { ++destroys; delete p; }
-static QObject *create(QWidget *parent, int s, const QLocale &) {
-    script = s;
-    if (failCreate) return nullptr;
-    controller = new FakeController(parent); return controller;
+static void require(bool ok, const char *message);
+
+static void constructFrame(void *storage, QWidget *parent) {
+    new (storage) FakeFrame(parent);
+    ++frames;
 }
-static void receiver(void *p, QLineEdit *e, bool) { new (p) FakeReceiver(e); ++receivers; }
-static void attach(QObject *, QObject *, bool) {}
-static void goText(QObject *, const QString &text) { actionText = text; }
+static void destroyFrame(QWidget *frame) { ++destroys; delete frame; }
+static QObject *createController(QWidget *parent, int selectedScript, const QLocale &) {
+    script = selectedScript;
+    if (failCreate) return nullptr;
+    controller = new FakeController(parent);
+    return controller;
+}
+static void constructReceiver(void *storage, QLineEdit *editor, bool) {
+    new (storage) FakeReceiver(editor, receiverParentsEditor);
+    ++receivers;
+}
+static void setReceiver(QObject *, QObject *receiver, bool takeFocus) {
+    require(receiver != nullptr && takeFocus, "controller receives the live adapter");
+    ++attachments;
+}
+static void setActionText(QObject *, const QString &text) { actionText = text; }
 static void require(bool ok, const char *message) {
     if (!ok) { QTextStream(stderr) << "FAIL: " << message << '\n'; std::exit(1); }
 }
+
 int main(int argc, char **argv) {
     QApplication app(argc, argv);
-    QWidget host; host.resize(600, 800); QLineEdit editor(&host); host.show();
-    NativeKeyboard::Api api; api.frame = frame; api.destroyFrame = destroy; api.create = create;
-    api.receiver = receiver; api.attach = attach; api.goText = goText;
+    QWidget host;
+    host.resize(600, 800);
+    QLineEdit editor(&host);
+    host.show();
+
+    NativeKeyboard::Api api;
+    api.constructFrame = constructFrame;
+    api.destroyFrame = destroyFrame;
+    api.createController = createController;
+    api.constructReceiver = constructReceiver;
+    api.setReceiver = setReceiver;
+    api.setActionText = setActionText;
+
+    NativeKeyboard tooSmall(&host, &editor, api, sizeof(QObject) - 1, sizeof(FakeReceiver));
+    require(!tooSmall.showKeyboard() && frames == 0, "undersized opaque storage fails before construction");
+
     int calls = 0, height = 0;
     {
         NativeKeyboard native(&host, &editor, api, sizeof(FakeFrame), sizeof(FakeReceiver));
         native.setActionText(QString::fromUtf8("Создать"));
         native.submitted = [&]() { ++calls; };
-        native.heightChanged = [&](int h) { height = h; };
-        require(native.showKeyboard() && height == 170 && script == 0 && actionText == QString::fromUtf8("Создать"), "show native keyboard with action label");
+        native.heightChanged = [&](int value) { height = value; };
+        require(native.showKeyboard() && height == 170 && script == 0
+                && actionText == QString::fromUtf8("Создать"), "show native keyboard with action label");
         QWidget *widget = host.findChild<QWidget *>("kobrowseNativeKeyboard");
-        require(widget && native.owns(widget) && widget->geometry() == QRect(0, 630, 600, 170), "placement and ownership");
-        controller->sendCommit(); controller->sendReturn(); require(calls == 2, "controller signals forwarded");
-        host.resize(500, 700); native.place(); require(widget->geometry() == QRect(0, 530, 500, 170), "resize moves keyboard");
-        controller->sendLanguage(); app.processEvents(); app.processEvents();
-        require(script == 1 && receivers == 2 && frames == 1 && actionText == QString::fromUtf8("Создать"), "language change preserves action label");
-        native.hideKeyboard(); controller->sendCommit(); require(calls == 2, "hidden keyboard does not submit");
+        require(widget && native.owns(widget) && widget->geometry() == QRect(0, 630, 600, 170),
+                "placement and ownership");
+        controller->sendCommit();
+        controller->sendReturn();
+        require(calls == 2, "controller signals forwarded");
+        host.resize(500, 700);
+        native.place();
+        require(widget->geometry() == QRect(0, 530, 500, 170), "resize moves keyboard");
+        QPointer<FakeController> previousController(controller);
+        controller->sendLanguage();
+        app.processEvents();
+        app.processEvents();
+        require(script == 1 && receivers == 2 && frames == 2 && destroys == 1
+                && attachments == 2 && controllerCreates == 2 && controllerDestroys == 1
+                && receiverDestroys == 1 && previousController.isNull()
+                && actionText == QString::fromUtf8("Создать"),
+                "language change rebuilds frame and releases the prior controller and receiver");
+        native.hideKeyboard();
+        controller->sendCommit();
+        require(calls == 2, "hidden keyboard does not submit");
         require(native.showKeyboard(), "show again");
     }
-    require(destroys == 1 && !host.findChild<QWidget *>("kobrowseNativeKeyboard"), "frame destroyed once");
+    require(destroys == 2 && controllerDestroys == 2 && receiverDestroys == 2
+            && !host.findChild<QWidget *>("kobrowseNativeKeyboard"),
+            "frame, controller and receiver destroyed once");
+
     failCreate = true;
-    { NativeKeyboard native(&host, &editor, api, sizeof(FakeFrame), sizeof(FakeReceiver));
-      require(!native.showKeyboard(), "failed creation falls back"); }
-    require(destroys == 2, "failed creation cleans frame");
-    api.create = nullptr;
-    { NativeKeyboard native(&host, &editor, api, sizeof(FakeFrame), sizeof(FakeReceiver));
-      require(!native.showKeyboard(), "missing symbol fails closed"); }
-    require(frames == 2 && destroys == 2, "missing symbol creates nothing");
-    QTextStream(stdout) << "Native keyboard adapter tests passed\n";
+    {
+        NativeKeyboard native(&host, &editor, api, sizeof(FakeFrame), sizeof(FakeReceiver));
+        require(!native.showKeyboard(), "failed controller creation falls back");
+    }
+    require(frames == 3 && destroys == 3 && controllerDestroys == 2,
+            "failed creation cleans frame without leaking a controller");
+
+    failCreate = false;
+    receiverParentsEditor = false;
+    {
+        NativeKeyboard native(&host, &editor, api, sizeof(FakeFrame), sizeof(FakeReceiver));
+        require(!native.showKeyboard(), "receiver with unexpected QObject owner is rejected");
+    }
+    receiverParentsEditor = true;
+    require(frames == 4 && destroys == 4 && controllerCreates == 3
+            && controllerDestroys == 3 && receiverDestroys == 3,
+            "invalid receiver path destroys its frame and objects");
+
+    api.createController = nullptr;
+    {
+        NativeKeyboard native(&host, &editor, api, sizeof(FakeFrame), sizeof(FakeReceiver));
+        require(!native.showKeyboard(), "missing API fails closed");
+    }
+    require(frames == 4 && destroys == 4, "missing API constructs nothing");
+
+    QTextStream(stdout) << "Native keyboard lifecycle tests passed\n";
 }
+
 #include "native_keyboard_test.moc"

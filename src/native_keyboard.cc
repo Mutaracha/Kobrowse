@@ -1,99 +1,227 @@
 #include "native_keyboard.h"
-#include "brightness.h" // common minimum firmware policy
+#include "brightness.h" // shared minimum-firmware policy
 #include <QApplication>
 #include <QFile>
 #include <QThread>
-#include <QTimer>
 #include <dlfcn.h>
 #include <new>
 
 namespace {
-template<class T> T symbol(const char *name) { return reinterpret_cast<T>(dlsym(RTLD_DEFAULT, name)); }
-NativeKeyboard::Api resolve() {
-    NativeKeyboard::Api a;
-    a.frame = symbol<decltype(a.frame)>("_ZN13KeyboardFrameC1EP7QWidget");
-    a.destroyFrame = symbol<decltype(a.destroyFrame)>("_ZN13KeyboardFrameD0Ev");
-    a.create = symbol<decltype(a.create)>("_ZN13KeyboardFrame14createKeyboardE14KeyboardScriptRK7QLocale");
-    a.receiver = symbol<decltype(a.receiver)>("_ZN16KeyboardReceiverC1EP9QLineEditb");
-    a.attach = symbol<decltype(a.attach)>("_ZN24SearchKeyboardController11setReceiverEP16KeyboardReceiverb");
-    a.goText = symbol<decltype(a.goText)>("_ZN24SearchKeyboardController9setGoTextERK7QString");
-    return a;
+template <typename Function> Function nickelSymbol(const char *name) {
+    return reinterpret_cast<Function>(dlsym(RTLD_DEFAULT, name));
+}
+
+NativeKeyboard::Api loadKeyboardApi() {
+    NativeKeyboard::Api api;
+    api.constructFrame = nickelSymbol<decltype(api.constructFrame)>(
+        "_ZN13KeyboardFrameC1EP7QWidget");
+    api.destroyFrame = nickelSymbol<decltype(api.destroyFrame)>(
+        "_ZN13KeyboardFrameD0Ev");
+    api.createController = nickelSymbol<decltype(api.createController)>(
+        "_ZN13KeyboardFrame14createKeyboardE14KeyboardScriptRK7QLocale");
+    api.constructReceiver = nickelSymbol<decltype(api.constructReceiver)>(
+        "_ZN16KeyboardReceiverC1EP9QLineEditb");
+    api.setReceiver = nickelSymbol<decltype(api.setReceiver)>(
+        "_ZN24SearchKeyboardController11setReceiverEP16KeyboardReceiverb");
+    api.setActionText = nickelSymbol<decltype(api.setActionText)>(
+        "_ZN24SearchKeyboardController9setGoTextERK7QString");
+    return api;
+}
+
+bool belongsToFrame(QObject *object, QWidget *frame) {
+    if (!object || !frame) return false;
+    QWidget *owner = qobject_cast<QWidget *>(object->parent());
+    return owner && (owner == frame || frame->isAncestorOf(owner));
 }
 }
-NativeKeyboard::Api::Api() : frame(nullptr), destroyFrame(nullptr), create(nullptr), receiver(nullptr), attach(nullptr), goText(nullptr) {}
-bool NativeKeyboard::Api::valid() const { return frame && destroyFrame && create && receiver && attach && goText; }
+
+NativeKeyboard::Api::Api()
+    : constructFrame(nullptr), destroyFrame(nullptr), createController(nullptr),
+      constructReceiver(nullptr), setReceiver(nullptr), setActionText(nullptr) {}
+
+bool NativeKeyboard::Api::complete() const {
+    return constructFrame && destroyFrame && createController && constructReceiver
+        && setReceiver && setActionText;
+}
+
 NativeKeyboard::NativeKeyboard(QWidget *host, QLineEdit *editor)
-    : QObject(host), editor_(editor), host_(host), api_(resolve()), frameBytes_(28), receiverBytes_(36), injected_(false), ready_(false), script_(0) {}
-NativeKeyboard::NativeKeyboard(QWidget *host, QLineEdit *editor, const Api &api, size_t frameBytes, size_t receiverBytes)
-    : QObject(host), editor_(editor), host_(host), api_(api), frameBytes_(frameBytes), receiverBytes_(receiverBytes), injected_(true), ready_(false), script_(0) {}
+    : QObject(host), host_(host), editor_(editor), frame_(), controller_(), receiver_(),
+      api_(loadKeyboardApi()), frameStorageBytes_(28), receiverStorageBytes_(36),
+      injected_(false), ready_(false), script_(0), actionText_(QString::fromUtf8("Поиск")) {
+    connect(&scriptRefresh_, &QTimer::timeout,
+            this, &NativeKeyboard::refreshAfterScriptChange);
+    scriptRefresh_.setSingleShot(true);
+}
+
+NativeKeyboard::NativeKeyboard(QWidget *host, QLineEdit *editor, const Api &api,
+                               size_t frameStorageBytes, size_t receiverStorageBytes)
+    : QObject(host), host_(host), editor_(editor), frame_(), controller_(), receiver_(),
+      api_(api), frameStorageBytes_(frameStorageBytes),
+      receiverStorageBytes_(receiverStorageBytes), injected_(true), ready_(false),
+      script_(0), actionText_(QString::fromUtf8("Поиск")) {
+    connect(&scriptRefresh_, &QTimer::timeout,
+            this, &NativeKeyboard::refreshAfterScriptChange);
+    scriptRefresh_.setSingleShot(true);
+}
+
 NativeKeyboard::~NativeKeyboard() { reset(); }
+
+bool NativeKeyboard::prerequisitesMet() const {
+    if (!host_ || !editor_ || !qApp || QThread::currentThread() != qApp->thread()
+        || !api_.complete() || frameStorageBytes_ < sizeof(QObject)
+        || receiverStorageBytes_ < sizeof(QObject)) return false;
+    if (injected_) return true;
+
+    QFile versionFile(QLatin1String("/mnt/onboard/.kobo/version"));
+    return sizeof(void *) == 4 && versionFile.open(QIODevice::ReadOnly)
+        && NativeBrightness::firmwareSupported(versionFile.read(512));
+}
+
+bool NativeKeyboard::constructHostFrame() {
+    if (frame_) return true;
+    if (!host_ || frameStorageBytes_ < sizeof(QObject)) return false;
+
+    void *storage = ::operator new(frameStorageBytes_, std::nothrow);
+    if (!storage) return false;
+    try {
+        api_.constructFrame(storage, host_.data());
+    } catch (...) {
+        ::operator delete(storage);
+        return false;
+    }
+
+    QObject *base = static_cast<QObject *>(storage);
+    QWidget *widget = qobject_cast<QWidget *>(base);
+    if (!widget) {
+        delete base;
+        return false;
+    }
+    if (widget->parentWidget() != host_.data()) {
+        api_.destroyFrame(widget);
+        return false;
+    }
+    widget->setObjectName(QLatin1String("kobrowseNativeKeyboard"));
+    widget->setPalette(QApplication::palette());
+    widget->setStyleSheet(QLatin1String("QWidget{background:white;color:black;}"));
+    frame_ = widget;
+    return true;
+}
+
+bool NativeKeyboard::attachController() {
+    if (!frame_ || !editor_) return false;
+    QObject *created = api_.createController(frame_.data(), script_, QLocale());
+    if (!created || !belongsToFrame(created, frame_.data())) return false;
+
+    void *storage = ::operator new(receiverStorageBytes_, std::nothrow);
+    if (!storage) return false;
+    try {
+        api_.constructReceiver(storage, editor_.data(), false);
+    } catch (...) {
+        ::operator delete(storage);
+        return false;
+    }
+    QObject *nextReceiver = static_cast<QObject *>(storage);
+    if (nextReceiver->parent() != editor_.data()) {
+        delete nextReceiver;
+        return false;
+    }
+
+    QPointer<QObject> previousReceiver = receiver_;
+    controller_ = created;
+    receiver_ = nextReceiver;
+    try {
+        api_.setReceiver(created, nextReceiver, true);
+        api_.setActionText(created, actionText_);
+    } catch (...) {
+        reset();
+        if (previousReceiver) delete previousReceiver.data();
+        return false;
+    }
+
+    const bool commitConnected = connect(created, SIGNAL(commitRequested()), this, SLOT(commit()));
+    const bool returnConnected = connect(created, SIGNAL(returnPressed()), this, SLOT(commit()));
+    const bool scriptConnected = connect(created, SIGNAL(languageChanged(KeyboardScript)),
+                                         this, SLOT(changeScript(KeyboardScript)));
+    if (!commitConnected || !returnConnected || !scriptConnected) {
+        reset();
+        if (previousReceiver) delete previousReceiver.data();
+        return false;
+    }
+
+    ready_ = true;
+    if (previousReceiver && previousReceiver != nextReceiver)
+        delete previousReceiver.data();
+    return true;
+}
+
 void NativeKeyboard::reset() {
     ready_ = false;
-    if (frame_) api_.destroyFrame(frame_.data());
-    frame_.clear();
-    if (receiver_) delete receiver_.data();
-    receiver_.clear();
-}
-bool NativeKeyboard::create() {
-    if (!host_ || !editor_ || !qApp || QThread::currentThread() != qApp->thread() || !api_.valid()) return false;
-    if (!injected_) {
-        QFile version("/mnt/onboard/.kobo/version");
-        if (sizeof(void *) != 4 || !version.open(QIODevice::ReadOnly)
-            || !NativeBrightness::firmwareSupported(version.read(512))) return false;
+    scriptRefresh_.stop();
+    controller_.clear();
+    if (frame_) {
+        QWidget *oldFrame = frame_.data();
+        frame_.clear();
+        api_.destroyFrame(oldFrame);
     }
-    if (!frame_) {
-        void *storage = ::operator new(frameBytes_);
-        try { api_.frame(storage, host_); }
-        catch (...) { ::operator delete(storage); return false; }
-        frame_ = static_cast<QWidget *>(storage);
-        frame_->setObjectName(QLatin1String("kobrowseNativeKeyboard"));
-        frame_->setPalette(QApplication::palette());
-        frame_->setStyleSheet(QLatin1String("QWidget{background:white;color:black;}"));
+    if (receiver_) {
+        QObject *oldReceiver = receiver_.data();
+        receiver_.clear();
+        delete oldReceiver;
     }
-    QObject *controller = api_.create(frame_.data(), script_, QLocale());
-    if (!controller) { reset(); return false; }
-    QWidget *owner = qobject_cast<QWidget *>(controller->parent());
-    if (!owner || (owner != frame_ && !frame_->isAncestorOf(owner))) { reset(); return false; }
-    void *storage = ::operator new(receiverBytes_);
-    try { api_.receiver(storage, editor_.data(), false); }
-    catch (...) { ::operator delete(storage); reset(); return false; }
-    // Receiver has editor ownership (as in Kobalt); clear the previous one after
-    // the new controller has taken over. Controllers live in the frame.
-    QObject *oldReceiver = receiver_.data();
-    receiver_ = static_cast<QObject *>(storage);
-    api_.attach(controller, receiver_.data(), true);
-    if (oldReceiver) delete oldReceiver;
-    api_.goText(controller, actionText_);
-    const bool commitOk = connect(controller, SIGNAL(commitRequested()), this, SLOT(commit()));
-    const bool returnOk = connect(controller, SIGNAL(returnPressed()), this, SLOT(commit()));
-    const bool scriptOk = connect(controller, SIGNAL(languageChanged(KeyboardScript)), this, SLOT(changeScript(KeyboardScript)));
-    if (!commitOk || !returnOk || !scriptOk) { reset(); return false; }
-    ready_ = true;
-    return true;
 }
+
 bool NativeKeyboard::showKeyboard() {
-    if (!ready_ && !create()) return false;
-    place(); frame_->show(); frame_->raise(); editor_->setFocus();
+    if (!prerequisitesMet()) return false;
+    if (!ready_ || !frame_ || !controller_) {
+        if (!constructHostFrame() || !attachController()) {
+            reset();
+            return false;
+        }
+    }
+    place();
+    if (!frame_ || !editor_) return false;
+    frame_->show();
+    frame_->raise();
+    editor_->setFocus();
     return true;
 }
+
 void NativeKeyboard::place() {
-    if (!frame_) return;
-    const int h = qMax(1, frame_->sizeHint().height());
-    frame_->setGeometry(0, host_->height() - h, host_->width(), h);
-    if (heightChanged) heightChanged(h);
+    if (!frame_ || !host_) {
+        if (heightChanged) heightChanged(0);
+        return;
+    }
+    const int height = qMax(1, frame_->sizeHint().height());
+    frame_->setGeometry(0, host_->height() - height, host_->width(), height);
+    if (heightChanged) heightChanged(height);
 }
-void NativeKeyboard::hideKeyboard() { if (frame_) frame_->hide(); }
-bool NativeKeyboard::owns(QWidget *w) const { return frame_ && w && (w == frame_ || frame_->isAncestorOf(w)); }
-void NativeKeyboard::commit() { if (frame_ && frame_->isVisible() && host_->isVisible() && submitted) submitted(); }
-void NativeKeyboard::changeScript(KeyboardScript value) {
-    script_ = int(value); ready_ = false;
-    // Defer until the native signal has returned, as in Kobalt.
-    QTimer *timer = new QTimer(this); timer->setSingleShot(true);
-    connect(timer, &QTimer::timeout, this, [this, timer]() {
-        timer->deleteLater();
-        if (host_->isVisible() && !showKeyboard()) {
-            if (heightChanged) heightChanged(0);
-        }
-    });
-    timer->start(0);
+
+void NativeKeyboard::hideKeyboard() {
+    if (frame_) frame_->hide();
+}
+
+bool NativeKeyboard::owns(QWidget *widget) const {
+    return frame_ && widget && (widget == frame_ || frame_->isAncestorOf(widget));
+}
+
+void NativeKeyboard::commit() {
+    if (frame_ && frame_->isVisible() && host_ && host_->isVisible() && submitted)
+        submitted();
+}
+
+void NativeKeyboard::changeScript(KeyboardScript script) {
+    script_ = int(script);
+    ready_ = false;
+    scriptRefresh_.start(0);
+}
+
+void NativeKeyboard::refreshAfterScriptChange() {
+    // Rebuild the frame after the languageChanged signal returns. The old frame
+    // owns the previous controller, which may still hold the old receiver.
+    reset();
+    if (!host_ || !host_->isVisible()) {
+        if (heightChanged) heightChanged(0);
+        return;
+    }
+    if (!showKeyboard() && heightChanged) heightChanged(0);
 }
