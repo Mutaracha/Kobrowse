@@ -632,8 +632,8 @@ class SettingsUiTest {
         w.cancelRestoreFolderSelection();
         require(!w.m_restoreFolderPicker && w.m_path == w.m_trash && QFileInfo(cancelEntry).exists()
                 && w.m_marked.contains(cancelEntry), "cancel keeps the legacy entry selected in trash");
-        require(QFile::remove(cancelEntry) && QDir().rmdir(destination),
-                "remove legacy restore picker fixtures");
+        require(QFile::remove(cancelEntry) && QDir().rmdir(destination)
+                && QDir().rmdir(w.m_trash), "remove legacy restore picker fixtures");
         w.clearSelection(); w.m_trashReturn.clear(); w.m_path = w.m_root; w.load();
     }
 
