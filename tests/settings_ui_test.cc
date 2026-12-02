@@ -1351,6 +1351,37 @@ public:
         require(submits == 1 && input->isVisible(), "duplicate submit in one event is suppressed");
         QApplication::processEvents(); input->submitInput();
         require(submits == 2 && input->isVisible(), "subsequent submit is allowed");
+
+        // Exercise the SearchWindow hide/show path used by sleep while its
+        // built-in keyboard is active. PIN and USB must keep the window hidden;
+        // once clear, the input probe may run again without losing text/cursor.
+        input->m_field->setText(QString::fromUtf8("sleep-keyboard-fixture"));
+        input->setCursorPos(6);
+        require(input->m_kbBox->isVisible() && !input->m_inputPending
+                && !input->m_systemInput && !input->m_nativeActive,
+                "fallback keyboard is active before simulated sleep");
+        SleepViewState keyboardState(true, false, false, false, false);
+        SleepLifecycle keyboardLife([&keyboardState]() { return keyboardState; });
+        keyboardLife.attach(input, 1);
+        require(QMetaObject::invokeMethod(&keyboardLife, "aboutToSleep", Qt::DirectConnection)
+                && keyboardLife.pending() && input->isHidden(),
+                "sleep hides search with fallback keyboard");
+        keyboardState.pin = true;
+        require(QMetaObject::invokeMethod(&keyboardLife, "tryRestore", Qt::DirectConnection)
+                && keyboardLife.pending() && input->isHidden(),
+                "PIN keeps keyboard search hidden");
+        keyboardState.pin = false; keyboardState.usb = true;
+        require(QMetaObject::invokeMethod(&keyboardLife, "tryRestore", Qt::DirectConnection)
+                && keyboardLife.pending() && input->isHidden(),
+                "USB keeps keyboard search hidden");
+        keyboardState.usb = false;
+        require(QMetaObject::invokeMethod(&keyboardLife, "tryRestore", Qt::DirectConnection)
+                && !keyboardLife.pending() && input->isVisible(),
+                "search restores after simulated sleep, PIN and USB clear");
+        if (input->m_inputPending) input->finishInputProbe();
+        require(input->m_kbBox->isVisible() && input->m_field->text() == QString::fromUtf8("sleep-keyboard-fixture")
+                && input->cursorPos() == 6,
+                "reopened fallback keyboard preserves text and cursor");
         delete input;
         const QString renamePath = w.m_root + "/cancel-rename-fixture.epub";
         QFile renameFixture(renamePath); require(renameFixture.open(QIODevice::WriteOnly), "rename cancellation fixture"); renameFixture.close();
