@@ -126,6 +126,8 @@ int main(int argc, char **argv) {
 
         hasSensor = true;
         NativeBrightness sensorDevice(&owner, api, sizeof(FakeLight), sizeof(FakeCommitter));
+        QString diagnostics;
+        sensorDevice.setLogger([&diagnostics](const QString &message) { diagnostics += message + QLatin1Char('\n'); });
         require(!sensorDevice.begin(), "automatic-brightness sensor is not silently disabled");
         hasSensor = false;
         hasLight = false;
@@ -151,6 +153,13 @@ int main(int argc, char **argv) {
         require(sensorDevice.finish(false) && level == 75, "cancel restores after a failed write");
         require(sensorDevice.begin() && sensorDevice.setLevel(30) == 30,
                 "begin another gesture before backend destruction");
+        require(diagnostics.contains("Device::getCurrentDevice -> non-null")
+                && diagnostics.contains("setBrightness(100,0)=called (void)")
+                && diagnostics.contains("finish(cancel): cancelBrightnessChanging returned")
+                && diagnostics.contains("status=restored")
+                && diagnostics.contains("BrightnessEventFilter::finishGesture returned")
+                && diagnostics.contains("async persistence result unavailable"),
+                "brightness diagnostics record private call results and async-save limitation");
     }
     require(level == 75 && lightDestroyed == 2 && saves == 1 && cancellations > 0 && writes > 0,
             "backend destruction restores level and releases its native object");

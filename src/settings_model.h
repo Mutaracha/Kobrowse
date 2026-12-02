@@ -14,6 +14,7 @@ inline SettingGroup settingGroup(const QString &key) {
         {"show_hidden", GroupFiles}, {"allow_adds_edit", GroupFiles}, {"allow_kobo_session", GroupFiles}, {"trash_enabled", GroupTrash},
         {"long_tap_ms", GroupBehavior},
         {"open_books", GroupBooks}, {"logging_enabled", GroupLogging},
+        {"sleep_logging_enabled", GroupLogging},
         {"list_pt", GroupListFont}, {"list_font", GroupListFont}
     };
     for (const Mapping &m : map) if (key == QLatin1String(m.key)) return m.group;

@@ -83,13 +83,13 @@ bool NativeBrightness::Api::valid() const {
 NativeBrightness::NativeBrightness(QObject *owner)
     : owner_(owner), light_(), api_(resolve()), injected_(false),
       lightStorageBytes_(kNativeObjectStorageBytes),
-      commitStorageBytes_(kNativeObjectStorageBytes), startLevel_(-1) {}
+      commitStorageBytes_(kNativeObjectStorageBytes), error_(), logger_(), startLevel_(-1) {}
 
 NativeBrightness::NativeBrightness(QObject *owner, const Api &api, size_t lightStorageBytes,
                                    size_t commitStorageBytes)
     : owner_(owner), light_(), api_(api), injected_(true),
       lightStorageBytes_(lightStorageBytes), commitStorageBytes_(commitStorageBytes),
-      startLevel_(-1) {}
+      error_(), logger_(), startLevel_(-1) {}
 
 NativeBrightness::~NativeBrightness() {
     finish(false);
@@ -123,142 +123,186 @@ bool NativeBrightness::knownSensorlessProduct(const QByteArray &product) {
 
 QString NativeBrightness::errorDetail() const { return error_; }
 
+void NativeBrightness::trace(const QString &message) const {
+    if (logger_) logger_(QLatin1String("nickel-brightness: ") + message);
+}
+
+bool NativeBrightness::failBegin(const QString &detail) {
+    error_ = detail;
+    trace(QLatin1String("begin -> refused: ") + detail);
+    return false;
+}
+
 bool NativeBrightness::begin() {
-    if (startLevel_ >= 0) return true;
+    if (startLevel_ >= 0) {
+        trace(QString::fromLatin1("begin reused active gesture; original=%1").arg(startLevel_));
+        return true;
+    }
     error_.clear();
-    if (!qApp || QThread::currentThread() != qApp->thread() || !owner_) {
-        error_ = QLatin1String("not in GUI thread or owner unavailable");
-        return false;
-    }
-    if (!api_.valid()) {
-        error_ = QLatin1String("missing Nickel symbols: ") + missingSymbols();
-        return false;
-    }
-    if (lightStorageBytes_ < sizeof(QObject) || commitStorageBytes_ < sizeof(QObject)) {
-        error_ = QLatin1String("insufficient opaque Nickel object storage");
-        return false;
-    }
+    trace(QString::fromLatin1("begin requested; api=%1; optional ambient-sensor query=%2")
+          .arg(QString::fromLatin1(api_.valid() ? "complete" : "incomplete"))
+          .arg(QString::fromLatin1(api_.hasAmbientSensor ? "available" : "missing")));
+    if (!qApp || QThread::currentThread() != qApp->thread() || !owner_)
+        return failBegin(QLatin1String("not in GUI thread or owner unavailable"));
+    if (!api_.valid())
+        return failBegin(QLatin1String("missing Nickel symbols: ") + missingSymbols());
+    if (lightStorageBytes_ < sizeof(QObject) || commitStorageBytes_ < sizeof(QObject))
+        return failBegin(QLatin1String("insufficient opaque Nickel object storage"));
     if (!injected_) {
         QFile versionFile(QLatin1String("/mnt/onboard/.kobo/version"));
-        if (sizeof(void *) != 4) {
-            error_ = QLatin1String("not 32-bit Nickel");
-            return false;
-        }
-        if (!versionFile.open(QIODevice::ReadOnly)) {
-            error_ = QLatin1String("cannot read firmware version");
-            return false;
-        }
-        if (!firmwareSupported(versionFile.read(512))) {
-            error_ = QLatin1String("firmware version unavailable or too old");
-            return false;
-        }
+        if (sizeof(void *) != 4)
+            return failBegin(QLatin1String("not 32-bit Nickel"));
+        if (!versionFile.open(QIODevice::ReadOnly))
+            return failBegin(QLatin1String("cannot read firmware version"));
+        if (!firmwareSupported(versionFile.read(512)))
+            return failBegin(QLatin1String("firmware version unavailable or too old"));
+        trace(QLatin1String("firmware minimum check -> supported (version value omitted)"));
     }
 
+    trace(QLatin1String("Device::getCurrentDevice() call"));
     const void *device = api_.currentDevice();
-    if (!device) {
-        error_ = QLatin1String("Nickel device unavailable");
-        return false;
-    }
-    if (!api_.supportsFrontLight(device)) {
-        error_ = QLatin1String("device has no frontlight");
-        return false;
-    }
+    trace(QString::fromLatin1(device ? "Device::getCurrentDevice -> non-null"
+                                    : "Device::getCurrentDevice -> null"));
+    if (!device) return failBegin(QLatin1String("Nickel device unavailable"));
+
+    trace(QLatin1String("Device::supportsLight() call"));
+    const bool supportsLight = api_.supportsFrontLight(device);
+    trace(QString::fromLatin1("Device::supportsLight -> %1")
+          .arg(QString::fromLatin1(supportsLight ? "true" : "false")));
+    if (!supportsLight) return failBegin(QLatin1String("device has no frontlight"));
+
     if (!api_.hasAmbientSensor
-        && !knownSensorlessProduct(qgetenv("PRODUCT"))) {
-        error_ = QLatin1String("sensor capability symbol missing and device is not known sensorless");
-        return false;
-    }
-    if (api_.hasAmbientSensor && api_.hasAmbientSensor(device)) {
-        // Until automatic-brightness state can be managed safely, never let a
-        // manual gesture silently switch that device out of automatic mode.
-        error_ = QLatin1String("automatic brightness sensor unsupported");
-        return false;
+        && !knownSensorlessProduct(qgetenv("PRODUCT")))
+        return failBegin(QLatin1String("sensor capability symbol missing and device is not known sensorless"));
+    if (api_.hasAmbientSensor) {
+        trace(QLatin1String("Device::hasAmbientLightSensor() call"));
+        const bool hasSensor = api_.hasAmbientSensor(device);
+        trace(QString::fromLatin1("Device::hasAmbientLightSensor -> %1")
+              .arg(QString::fromLatin1(hasSensor ? "true" : "false")));
+        if (hasSensor) {
+            // Until automatic-brightness state can be managed safely, never let a
+            // manual gesture silently switch that device out of automatic mode.
+            return failBegin(QLatin1String("automatic brightness sensor unsupported"));
+        }
+    } else {
+        trace(QLatin1String("ambient-sensor query skipped; exact sensorless-product allowlist required"));
     }
 
     if (!light_) {
         void *storage = ::operator new(lightStorageBytes_, std::nothrow);
-        if (!storage) {
-            error_ = QLatin1String("cannot allocate Nickel frontlight storage");
-            return false;
-        }
+        if (!storage) return failBegin(QLatin1String("cannot allocate Nickel frontlight storage"));
+        trace(QLatin1String("FrontLight(QObject*) constructor call"));
         try {
             api_.constructFrontLight(storage, owner_.data());
         } catch (...) {
             ::operator delete(storage);
-            error_ = QLatin1String("Nickel frontlight constructor failed");
-            return false;
+            return failBegin(QLatin1String("Nickel frontlight constructor failed"));
         }
         QObject *created = static_cast<QObject *>(storage);
         if (created->parent() != owner_.data()) {
             delete created;
-            error_ = QLatin1String("Nickel frontlight ownership check failed");
-            return false;
+            return failBegin(QLatin1String("Nickel frontlight ownership check failed"));
         }
         light_ = created;
+        trace(QLatin1String("FrontLight constructor -> QObject with expected owner"));
     }
-    if (!light_) {
-        error_ = QLatin1String("Nickel frontlight unavailable");
-        return false;
-    }
-    if (api_.maximumLevel(light_.data()) != 100) {
-        error_ = QLatin1String("unexpected brightness range");
-        return false;
-    }
+    if (!light_) return failBegin(QLatin1String("Nickel frontlight unavailable"));
+
+    trace(QLatin1String("FrontLight::maxBrightness() call"));
+    const int maximum = api_.maximumLevel(light_.data());
+    trace(QString::fromLatin1("FrontLight::maxBrightness -> %1").arg(maximum));
+    if (maximum != 100) return failBegin(QLatin1String("unexpected brightness range"));
+
+    trace(QLatin1String("FrontLight::brightness() call"));
     const int current = api_.currentLevel(light_.data());
-    if (current < 0 || current > 100) {
-        error_ = QLatin1String("invalid current brightness");
-        return false;
-    }
+    trace(QString::fromLatin1("FrontLight::brightness -> %1").arg(current));
+    if (current < 0 || current > 100) return failBegin(QLatin1String("invalid current brightness"));
     startLevel_ = current;
+    trace(QString::fromLatin1("begin -> ready; initial level=%1").arg(startLevel_));
     return true;
 }
 
 int NativeBrightness::startLevel() const { return startLevel_; }
 
 int NativeBrightness::setLevel(int percent) {
-    if (startLevel_ < 0 || !light_ || !api_.valid()) return -1;
-    api_.stopNativeRamp(light_.data());
+    if (startLevel_ < 0 || !light_ || !api_.valid()) {
+        trace(QLatin1String("setLevel -> refused: no active gesture or native object"));
+        return -1;
+    }
     const int desired = qBound(0, percent, 100);
-    if (api_.currentLevel(light_.data()) != desired)
-        api_.writeLevel(light_.data(), desired, 0);
+    api_.stopNativeRamp(light_.data());
+    const int before = api_.currentLevel(light_.data());
+    const bool wrote = before != desired;
+    if (wrote) api_.writeLevel(light_.data(), desired, 0);
     const int actual = api_.currentLevel(light_.data());
+    trace(QString::fromLatin1("setLevel: cancelBrightnessChanging returned; brightness before=%1; "
+                              "setBrightness(%2,0)=%3; brightness after=%4; status=%5")
+          .arg(before).arg(desired).arg(QString::fromLatin1(wrote ? "called (void)" : "skipped"))
+          .arg(actual).arg(QString::fromLatin1(actual == desired ? "ok" : "mismatch")));
     return actual == desired ? actual : -1;
 }
 
 bool NativeBrightness::finish(bool save) {
-    if (startLevel_ < 0) return true;
+    if (startLevel_ < 0) {
+        trace(QLatin1String("finish -> no active gesture"));
+        return true;
+    }
     const int original = startLevel_;
     startLevel_ = -1;
-    if (!light_ || !api_.valid()) return false;
+    if (!light_ || !api_.valid()) {
+        trace(QLatin1String("finish -> failed: native object or API unavailable"));
+        return false;
+    }
 
     if (!save) {
         api_.stopNativeRamp(light_.data());
-        if (api_.currentLevel(light_.data()) != original)
-            api_.writeLevel(light_.data(), original, 0);
-        return api_.currentLevel(light_.data()) == original;
+        const int before = api_.currentLevel(light_.data());
+        const bool wrote = before != original;
+        if (wrote) api_.writeLevel(light_.data(), original, 0);
+        const int actual = api_.currentLevel(light_.data());
+        trace(QString::fromLatin1("finish(cancel): cancelBrightnessChanging returned; brightness before=%1; "
+                                  "setBrightness(%2,0)=%3; brightness after=%4; status=%5")
+              .arg(before).arg(original).arg(QString::fromLatin1(wrote ? "called (void)" : "skipped"))
+              .arg(actual).arg(QString::fromLatin1(actual == original ? "restored" : "mismatch")));
+        return actual == original;
     }
-    if (api_.currentLevel(light_.data()) == original) return true;
+
+    trace(QLatin1String("finish(save): FrontLight::brightness() call"));
+    const int current = api_.currentLevel(light_.data());
+    trace(QString::fromLatin1("finish(save) current level -> %1; original=%2").arg(current).arg(original));
+    if (current == original) {
+        trace(QLatin1String("finish(save) -> unchanged; Nickel commit skipped"));
+        return true;
+    }
 
     void *storage = ::operator new(commitStorageBytes_, std::nothrow);
     if (!storage) {
         error_ = QLatin1String("cannot allocate Nickel brightness commit storage");
+        trace(QLatin1String("BrightnessEventFilter construction refused: allocation failed"));
         return false;
     }
+    trace(QLatin1String("BrightnessEventFilter(QObject*, delegate*) constructor call"));
     try {
         api_.constructCommitter(storage, nullptr, nullptr);
     } catch (...) {
         ::operator delete(storage);
         error_ = QLatin1String("Nickel brightness commit constructor failed");
+        trace(QLatin1String("BrightnessEventFilter constructor threw; storage released"));
         return false;
     }
     QObject *committer = static_cast<QObject *>(storage);
     if (committer->parent()) {
         delete committer;
         error_ = QLatin1String("Nickel brightness committer ownership check failed");
+        trace(QLatin1String("BrightnessEventFilter parent check failed"));
         return false;
     }
+    trace(QLatin1String("BrightnessEventFilter constructor -> QObject with no parent"));
+    trace(QLatin1String("BrightnessEventFilter::finishGesture() call"));
     api_.commitGesture(committer);
+    trace(QLatin1String("BrightnessEventFilter::finishGesture returned; async persistence result unavailable"));
     delete committer;
+    trace(QLatin1String("BrightnessEventFilter released; finish(save) -> commit requested"));
     return true; // Nickel does not expose whether its asynchronous save completed.
 }
 

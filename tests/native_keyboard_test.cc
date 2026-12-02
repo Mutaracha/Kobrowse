@@ -82,19 +82,28 @@ int main(int argc, char **argv) {
     require(!tooSmall.showKeyboard() && frames == 0, "undersized opaque storage fails before construction");
 
     int calls = 0, height = 0;
+    QString diagnostics;
     {
         NativeKeyboard native(&host, &editor, api, sizeof(FakeFrame), sizeof(FakeReceiver));
+        native.setLogger([&diagnostics](const QString &message) { diagnostics += message + QLatin1Char('\n'); });
         native.setActionText(QString::fromUtf8("Создать"));
         native.submitted = [&]() { ++calls; };
         native.heightChanged = [&](int value) { height = value; };
         require(native.showKeyboard() && height == 170 && script == 0
                 && actionText == QString::fromUtf8("Создать"), "show native keyboard with action label");
+        require(diagnostics.contains("KeyboardFrame(QWidget*) call")
+                && diagnostics.contains("createKeyboard(script=0) call")
+                && diagnostics.contains("createKeyboard -> controller with expected frame owner")
+                && diagnostics.contains("setReceiver returned")
+                && !diagnostics.contains(QString::fromUtf8("Создать")),
+                "keyboard diagnostics record private calls/results without action text");
         QWidget *widget = host.findChild<QWidget *>("kobrowseNativeKeyboard");
         require(widget && native.owns(widget) && widget->geometry() == QRect(0, 630, 600, 170),
                 "placement and ownership");
         controller->sendCommit();
         controller->sendReturn();
         require(calls == 2, "controller signals forwarded");
+        require(diagnostics.contains("commit signal -> forwarded"), "keyboard commit result is logged");
         host.resize(500, 700);
         native.place();
         require(widget->geometry() == QRect(0, 530, 500, 170), "resize moves keyboard");
@@ -109,7 +118,8 @@ int main(int argc, char **argv) {
                 "language change rebuilds frame and releases the prior controller and receiver");
         native.hideKeyboard();
         controller->sendCommit();
-        require(calls == 2, "hidden keyboard does not submit");
+        require(calls == 2 && diagnostics.contains("commit signal -> suppressed"),
+                "hidden keyboard does not submit and suppression is logged");
         require(native.showKeyboard(), "show again");
     }
     require(destroys == 2 && controllerDestroys == 2 && receiverDestroys == 2
@@ -119,7 +129,10 @@ int main(int argc, char **argv) {
     failCreate = true;
     {
         NativeKeyboard native(&host, &editor, api, sizeof(FakeFrame), sizeof(FakeReceiver));
+        native.setLogger([&diagnostics](const QString &message) { diagnostics += message + QLatin1Char('\n'); });
         require(!native.showKeyboard(), "failed controller creation falls back");
+        require(diagnostics.contains("KeyboardFrame::createKeyboard -> null"),
+                "null Nickel controller result is logged");
     }
     require(frames == 3 && destroys == 3 && controllerDestroys == 2,
             "failed creation cleans frame without leaking a controller");
@@ -138,7 +151,10 @@ int main(int argc, char **argv) {
     api.createController = nullptr;
     {
         NativeKeyboard native(&host, &editor, api, sizeof(FakeFrame), sizeof(FakeReceiver));
+        native.setLogger([&diagnostics](const QString &message) { diagnostics += message + QLatin1Char('\n'); });
         require(!native.showKeyboard(), "missing API fails closed");
+        require(diagnostics.contains("KeyboardFrame::createKeyboard"),
+                "missing private keyboard symbol is identified in diagnostics");
     }
     require(frames == 4 && destroys == 4, "missing API constructs nothing");
 

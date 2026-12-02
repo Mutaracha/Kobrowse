@@ -7,6 +7,7 @@
 #include <QPoint>
 #include <QSize>
 #include <QString>
+#include <functional>
 #include <cstddef>
 
 // Kobrowse-owned state machine for the left-edge brightness gesture.
@@ -64,6 +65,7 @@ public:
     static bool firmwareSupported(const QByteArray &version);
     static bool knownSensorlessProduct(const QByteArray &product);
     QString errorDetail() const override;
+    void setLogger(const std::function<void(const QString &)> &logger) { logger_ = logger; }
     bool begin() override;
     int startLevel() const override;
     int setLevel(int percent) override;
@@ -71,6 +73,8 @@ public:
 
 private:
     QString missingSymbols() const;
+    void trace(const QString &message) const;
+    bool failBegin(const QString &detail);
     static Api resolve();
 
     QPointer<QObject> owner_;
@@ -80,6 +84,7 @@ private:
     size_t lightStorageBytes_;
     size_t commitStorageBytes_;
     QString error_;
+    std::function<void(const QString &)> logger_;
     int startLevel_;
 };
 

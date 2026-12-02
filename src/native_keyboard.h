@@ -7,6 +7,7 @@
 #include <QWidget>
 #include <QLocale>
 #include <QTimer>
+#include <QString>
 #include <functional>
 #include <cstddef>
 
@@ -26,6 +27,7 @@ public:
         void (*setActionText)(QObject *, const QString &);
         Api();
         bool complete() const;
+        QString missingSymbols() const;
     };
 
     NativeKeyboard(QWidget *host, QLineEdit *editor);
@@ -38,6 +40,7 @@ public:
     void hideKeyboard();
     void place();
     void setActionText(const QString &text) { actionText_ = text; }
+    void setLogger(const std::function<void(const QString &)> &logger) { logger_ = logger; }
     bool owns(QWidget *widget) const;
 
     std::function<void()> submitted;
@@ -53,6 +56,7 @@ private:
     bool constructHostFrame();
     bool attachController();
     void reset();
+    void trace(const QString &message) const;
 
     QPointer<QWidget> host_;
     QPointer<QLineEdit> editor_;
@@ -66,6 +70,7 @@ private:
     bool ready_;
     int script_;
     QString actionText_;
+    std::function<void(const QString &)> logger_;
     QTimer scriptRefresh_;
 };
 

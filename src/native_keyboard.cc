@@ -3,6 +3,7 @@
 #include <QApplication>
 #include <QFile>
 #include <QThread>
+#include <QStringList>
 #include <dlfcn.h>
 #include <new>
 
@@ -44,6 +45,21 @@ bool NativeKeyboard::Api::complete() const {
         && setReceiver && setActionText;
 }
 
+QString NativeKeyboard::Api::missingSymbols() const {
+    QStringList missing;
+    if (!constructFrame) missing << QLatin1String("KeyboardFrame constructor");
+    if (!destroyFrame) missing << QLatin1String("KeyboardFrame destructor");
+    if (!createController) missing << QLatin1String("KeyboardFrame::createKeyboard");
+    if (!constructReceiver) missing << QLatin1String("KeyboardReceiver constructor");
+    if (!setReceiver) missing << QLatin1String("SearchKeyboardController::setReceiver");
+    if (!setActionText) missing << QLatin1String("SearchKeyboardController::setGoText");
+    return missing.join(QLatin1String(", "));
+}
+
+void NativeKeyboard::trace(const QString &message) const {
+    if (logger_) logger_(QLatin1String("nickel-keyboard: ") + message);
+}
+
 NativeKeyboard::NativeKeyboard(QWidget *host, QLineEdit *editor)
     : QObject(host), host_(host), editor_(editor), frame_(), controller_(), receiver_(),
       api_(loadKeyboardApi()), frameStorageBytes_(28), receiverStorageBytes_(36),
@@ -67,26 +83,59 @@ NativeKeyboard::NativeKeyboard(QWidget *host, QLineEdit *editor, const Api &api,
 NativeKeyboard::~NativeKeyboard() { reset(); }
 
 bool NativeKeyboard::prerequisitesMet() const {
-    if (!host_ || !editor_ || !qApp || QThread::currentThread() != qApp->thread()
-        || !api_.complete() || frameStorageBytes_ < sizeof(QObject)
-        || receiverStorageBytes_ < sizeof(QObject)) return false;
-    if (injected_) return true;
-
+    if (!host_ || !editor_) {
+        trace(QLatin1String("show refused: host or QLineEdit is unavailable"));
+        return false;
+    }
+    if (!qApp || QThread::currentThread() != qApp->thread()) {
+        trace(QLatin1String("show refused: not on the Qt GUI thread"));
+        return false;
+    }
+    if (!api_.complete()) {
+        trace(QLatin1String("API symbols missing: ") + api_.missingSymbols());
+        return false;
+    }
+    if (frameStorageBytes_ < sizeof(QObject) || receiverStorageBytes_ < sizeof(QObject)) {
+        trace(QLatin1String("show refused: opaque Nickel storage is too small"));
+        return false;
+    }
+    if (injected_) {
+        trace(QLatin1String("prerequisites passed with injected API"));
+        return true;
+    }
+    if (sizeof(void *) != 4) {
+        trace(QLatin1String("show refused: process is not 32-bit"));
+        return false;
+    }
     QFile versionFile(QLatin1String("/mnt/onboard/.kobo/version"));
-    return sizeof(void *) == 4 && versionFile.open(QIODevice::ReadOnly)
-        && NativeBrightness::firmwareSupported(versionFile.read(512));
+    if (!versionFile.open(QIODevice::ReadOnly)) {
+        trace(QLatin1String("show refused: firmware version file is unavailable"));
+        return false;
+    }
+    const bool supported = NativeBrightness::firmwareSupported(versionFile.read(512));
+    trace(QLatin1String("firmware minimum check -> ")
+          + (supported ? QLatin1String("supported") : QLatin1String("refused")));
+    return supported;
 }
 
 bool NativeKeyboard::constructHostFrame() {
     if (frame_) return true;
-    if (!host_ || frameStorageBytes_ < sizeof(QObject)) return false;
+    if (!host_ || frameStorageBytes_ < sizeof(QObject)) {
+        trace(QLatin1String("KeyboardFrame construction refused: host or storage unavailable"));
+        return false;
+    }
 
     void *storage = ::operator new(frameStorageBytes_, std::nothrow);
-    if (!storage) return false;
+    if (!storage) {
+        trace(QLatin1String("KeyboardFrame construction refused: allocation failed"));
+        return false;
+    }
+    trace(QLatin1String("KeyboardFrame(QWidget*) call"));
     try {
         api_.constructFrame(storage, host_.data());
     } catch (...) {
         ::operator delete(storage);
+        trace(QLatin1String("KeyboardFrame(QWidget*) threw; storage released"));
         return false;
     }
 
@@ -94,9 +143,11 @@ bool NativeKeyboard::constructHostFrame() {
     QWidget *widget = qobject_cast<QWidget *>(base);
     if (!widget) {
         delete base;
+        trace(QLatin1String("KeyboardFrame constructor returned a non-widget QObject"));
         return false;
     }
     if (widget->parentWidget() != host_.data()) {
+        trace(QLatin1String("KeyboardFrame parent check failed; destructor call"));
         api_.destroyFrame(widget);
         return false;
     }
@@ -104,35 +155,56 @@ bool NativeKeyboard::constructHostFrame() {
     widget->setPalette(QApplication::palette());
     widget->setStyleSheet(QLatin1String("QWidget{background:white;color:black;}"));
     frame_ = widget;
+    trace(QLatin1String("KeyboardFrame constructor -> QWidget with expected host parent"));
     return true;
 }
 
 bool NativeKeyboard::attachController() {
-    if (!frame_ || !editor_) return false;
+    if (!frame_ || !editor_) {
+        trace(QLatin1String("createKeyboard refused: frame or QLineEdit unavailable"));
+        return false;
+    }
+    trace(QString::fromLatin1("KeyboardFrame::createKeyboard(script=%1) call").arg(script_));
     QObject *created = api_.createController(frame_.data(), script_, QLocale());
+    trace(QString::fromLatin1("KeyboardFrame::createKeyboard -> %1")
+          .arg(QString::fromLatin1(!created ? "null"
+                        : belongsToFrame(created, frame_.data()) ? "controller with expected frame owner"
+                                                                 : "controller with unexpected owner")));
     if (!created || !belongsToFrame(created, frame_.data())) return false;
 
     void *storage = ::operator new(receiverStorageBytes_, std::nothrow);
-    if (!storage) return false;
+    if (!storage) {
+        trace(QLatin1String("KeyboardReceiver construction refused: allocation failed"));
+        return false;
+    }
+    trace(QLatin1String("KeyboardReceiver(QLineEdit*, false) call"));
     try {
         api_.constructReceiver(storage, editor_.data(), false);
     } catch (...) {
         ::operator delete(storage);
+        trace(QLatin1String("KeyboardReceiver constructor threw; storage released"));
         return false;
     }
     QObject *nextReceiver = static_cast<QObject *>(storage);
     if (nextReceiver->parent() != editor_.data()) {
         delete nextReceiver;
+        trace(QLatin1String("KeyboardReceiver parent check failed"));
         return false;
     }
+    trace(QLatin1String("KeyboardReceiver constructor -> QObject parented to QLineEdit"));
 
     QPointer<QObject> previousReceiver = receiver_;
     controller_ = created;
     receiver_ = nextReceiver;
     try {
+        trace(QLatin1String("SearchKeyboardController::setReceiver(receiver, true) call"));
         api_.setReceiver(created, nextReceiver, true);
+        trace(QLatin1String("SearchKeyboardController::setReceiver returned"));
+        trace(QLatin1String("SearchKeyboardController::setGoText(QString) call"));
         api_.setActionText(created, actionText_);
+        trace(QLatin1String("SearchKeyboardController::setGoText returned; action text omitted"));
     } catch (...) {
+        trace(QLatin1String("keyboard controller setup threw; resetting objects"));
         reset();
         if (previousReceiver) delete previousReceiver.data();
         return false;
@@ -142,6 +214,8 @@ bool NativeKeyboard::attachController() {
     const bool returnConnected = connect(created, SIGNAL(returnPressed()), this, SLOT(commit()));
     const bool scriptConnected = connect(created, SIGNAL(languageChanged(KeyboardScript)),
                                          this, SLOT(changeScript(KeyboardScript)));
+    trace(QString::fromLatin1("controller signals connected: commit=%1 return=%2 language=%3")
+          .arg(commitConnected ? 1 : 0).arg(returnConnected ? 1 : 0).arg(scriptConnected ? 1 : 0));
     if (!commitConnected || !returnConnected || !scriptConnected) {
         reset();
         if (previousReceiver) delete previousReceiver.data();
@@ -151,6 +225,7 @@ bool NativeKeyboard::attachController() {
     ready_ = true;
     if (previousReceiver && previousReceiver != nextReceiver)
         delete previousReceiver.data();
+    trace(QLatin1String("controller setup -> ready"));
     return true;
 }
 
@@ -161,28 +236,41 @@ void NativeKeyboard::reset() {
     if (frame_) {
         QWidget *oldFrame = frame_.data();
         frame_.clear();
+        trace(QLatin1String("KeyboardFrame destructor call"));
         api_.destroyFrame(oldFrame);
+        trace(QLatin1String("KeyboardFrame destructor returned"));
     }
     if (receiver_) {
         QObject *oldReceiver = receiver_.data();
         receiver_.clear();
         delete oldReceiver;
+        trace(QLatin1String("KeyboardReceiver released"));
     }
 }
 
 bool NativeKeyboard::showKeyboard() {
-    if (!prerequisitesMet()) return false;
+    trace(QLatin1String("show requested"));
+    if (!prerequisitesMet()) {
+        trace(QLatin1String("show -> refused; caller should keep fallback input"));
+        return false;
+    }
     if (!ready_ || !frame_ || !controller_) {
         if (!constructHostFrame() || !attachController()) {
+            trace(QLatin1String("show -> setup failed; resetting private objects"));
             reset();
             return false;
         }
     }
     place();
-    if (!frame_ || !editor_) return false;
+    if (!frame_ || !editor_) {
+        trace(QLatin1String("show -> failed after setup: frame or editor was destroyed"));
+        return false;
+    }
     frame_->show();
     frame_->raise();
     editor_->setFocus();
+    trace(QString::fromLatin1("frame show -> visible=%1")
+          .arg(QString::fromLatin1(frame_->isVisible() ? "yes" : "no")));
     return true;
 }
 
@@ -197,7 +285,11 @@ void NativeKeyboard::place() {
 }
 
 void NativeKeyboard::hideKeyboard() {
-    if (frame_) frame_->hide();
+    if (!frame_) return;
+    const bool wasVisible = frame_->isVisible();
+    frame_->hide();
+    trace(QString::fromLatin1("KeyboardFrame hide -> visible_before=%1 visible_after=%2")
+          .arg(wasVisible ? 1 : 0).arg(frame_ && frame_->isVisible() ? 1 : 0));
 }
 
 bool NativeKeyboard::owns(QWidget *widget) const {
@@ -205,21 +297,26 @@ bool NativeKeyboard::owns(QWidget *widget) const {
 }
 
 void NativeKeyboard::commit() {
-    if (frame_ && frame_->isVisible() && host_ && host_->isVisible() && submitted)
-        submitted();
+    const bool forwarded = frame_ && frame_->isVisible() && host_ && host_->isVisible() && bool(submitted);
+    trace(QString::fromLatin1(forwarded ? "commit signal -> forwarded"
+                                        : "commit signal -> suppressed (hidden or no receiver)"));
+    if (forwarded) submitted();
 }
 
 void NativeKeyboard::changeScript(KeyboardScript script) {
     script_ = int(script);
     ready_ = false;
+    trace(QString::fromLatin1("languageChanged -> script=%1; queued rebuild").arg(script_));
     scriptRefresh_.start(0);
 }
 
 void NativeKeyboard::refreshAfterScriptChange() {
     // Rebuild the frame after the languageChanged signal returns. The old frame
     // owns the previous controller, which may still hold the old receiver.
+    trace(QLatin1String("rebuilding keyboard after language change"));
     reset();
     if (!host_ || !host_->isVisible()) {
+        trace(QLatin1String("language rebuild deferred: host is hidden"));
         if (heightChanged) heightChanged(0);
         return;
     }

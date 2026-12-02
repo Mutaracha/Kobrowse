@@ -1344,8 +1344,9 @@ public:
         QFile privateLog(QString::fromUtf8(KOBROWSE_LOG));
         require(privateLog.open(QIODevice::ReadOnly), "read privacy log fixture");
         const QByteArray logData = privateLog.readAll(); privateLog.close();
-        require(!logData.contains("private-input-marker") && !logData.contains("private-query-marker"),
-                "typed input and search query are not logged");
+        require(logData.contains("nickel-keyboard: API symbols missing")
+                && !logData.contains("private-input-marker") && !logData.contains("private-query-marker"),
+                "keyboard API diagnostics reach the general log without typed input or queries");
         input->m_field->setText(QString::fromUtf8("Тест"));
         input->submitInput(); input->submitInput();
         require(submits == 1 && input->isVisible(), "duplicate submit in one event is suppressed");
@@ -1520,12 +1521,54 @@ public:
         require(w.m_settingsScroll->horizontalScrollBar()->maximum() == 0, "settings fit screen");
         const int font = row("list_pt"), family = row("list_font"), hold = row("long_tap_ms");
         const int hidden = row("show_hidden"), adds = row("allow_adds_edit"), books = row("open_books");
+        const int logging = row("logging_enabled"), sleepLogging = row("sleep_logging_enabled");
         const int kobo = row("allow_kobo_session");
         QPushButton *yes = w.findChild<QPushButton *>("confirmYes");
         QPushButton *no = w.findChild<QPushButton *>("confirmNo");
         QPushButton *reset = w.findChild<QPushButton *>("resetTab");
         QPushButton *close = w.findChild<QPushButton *>("closeSettings");
-        require(yes && no && reset && close && kobo >= 0, "settings controls exist");
+        QPushButton *clearLogs = w.findChild<QPushButton *>("settingsClearLog");
+        require(yes && no && reset && close && clearLogs && kobo >= 0
+                && logging >= 0 && sleepLogging >= 0, "settings controls exist");
+        require(QString::fromLatin1(SET_ITEMS[logging].label) == QString::fromUtf8("Записывать журнал отладки")
+                && QString::fromLatin1(SET_ITEMS[sleepLogging].label) == QString::fromUtf8("Записывать журнал сна")
+                && w.m_switches[logging]->isChecked() && !w.m_switches[sleepLogging]->isChecked()
+                && w.m_setVals[logging] == "1" && w.m_setVals[sleepLogging] == "0",
+                "independent log settings are visible with expected defaults");
+        w.stepSetting(sleepLogging, 1);
+        QJsonObject logSettings;
+        require(configRead(logSettings, false)
+                && configValue(logSettings, "logging_enabled").toString() == "1"
+                && configValue(logSettings, "sleep_logging_enabled").toString() == "1",
+                "enabling sleep logging leaves general logging enabled");
+        w.stepSetting(logging, 1);
+        require(configRead(logSettings, false)
+                && configValue(logSettings, "logging_enabled").toString() == "0"
+                && configValue(logSettings, "sleep_logging_enabled").toString() == "1",
+                "disabling general logging leaves sleep logging enabled");
+        w.stepSetting(sleepLogging, 1); w.stepSetting(logging, 1);
+        require(configRead(logSettings, false)
+                && configValue(logSettings, "logging_enabled").toString() == "1"
+                && configValue(logSettings, "sleep_logging_enabled").toString() == "0",
+                "restore independent logging fixture values");
+
+        const QString logsDirectory = QFileInfo(QString::fromUtf8(KOBROWSE_LOG)).absolutePath();
+        const QString generalPath = QString::fromUtf8(KOBROWSE_LOG);
+        const QString sleepPath = QString::fromUtf8(KOBROWSE_SLEEP_LOG);
+        const QString legacyPath = w.m_root + "/.adds/kobrowse/kobrowse.log";
+        require(QDir().mkpath(logsDirectory), "create separate log fixtures");
+        QFile generalFixture(generalPath); require(generalFixture.open(QIODevice::WriteOnly), "create general log fixture");
+        generalFixture.write("general fixture"); generalFixture.close();
+        QFile sleepFixture(sleepPath); require(sleepFixture.open(QIODevice::WriteOnly), "create sleep log fixture");
+        sleepFixture.write("sleep fixture"); sleepFixture.close();
+        QFile legacyFixture(legacyPath); require(legacyFixture.open(QIODevice::WriteOnly), "create legacy log fixture");
+        legacyFixture.write("legacy fixture"); legacyFixture.close();
+        clearLogs->click(); require(w.m_confirm->isVisible(), "clearing both diagnostic logs asks for confirmation");
+        yes->click();
+        require(!QFileInfo(generalPath).exists() && !QFileInfo(sleepPath).exists()
+                && !QFileInfo(legacyPath).exists() && !QFileInfo(logsDirectory).exists(),
+                "confirmed log cleanup removes both files and the legacy log");
+
         require(!w.m_allowKobo && w.m_setVals[kobo] == "0", "kobo editing disabled initially");
         w.stepSetting(kobo, 1);
         require(w.m_confirm->isVisible() && !w.m_allowKobo, "kobo editing requires confirmation");
@@ -1711,9 +1754,11 @@ int main(int argc, char **argv) {
     const QByteArray json = root + "/.adds/kobrowse/kobrowse.json";
     const QByteArray home = root + "/.adds/kobrowse/home_path";
     const QByteArray log = root + "/.adds/kobrowse/logs/kobrowse.log";
+    const QByteArray sleepLog = root + "/.adds/kobrowse/logs/sleep.log";
     const QByteArray trash = root + "/.kobrowse_trash";
     KOBROWSE_ROOT = root.constData(); KOBROWSE_INI = ini.constData(); KOBROWSE_JSON = json.constData();
-    KOBROWSE_HOME = home.constData(); KOBROWSE_LOG = log.constData(); KOBROWSE_TRASH = trash.constData();
+    KOBROWSE_HOME = home.constData(); KOBROWSE_LOG = log.constData(); KOBROWSE_SLEEP_LOG = sleepLog.constData();
+    KOBROWSE_TRASH = trash.constData();
     require(QDir().mkpath(QFileInfo(QString::fromUtf8(ini)).absolutePath()), "create application directory");
     const QString archiveSource = QString::fromUtf8(root) + "/.adds/archive-source";
     QFile archiveFile(archiveSource); require(archiveFile.open(QIODevice::WriteOnly), "archive fixture"); archiveFile.write("data"); archiveFile.close();
@@ -1728,7 +1773,12 @@ int main(int argc, char **argv) {
     homeFile.write(root); homeFile.close();
     loadConfig();
     QJsonObject migrated; require(configRead(migrated, false), "legacy INI migrated to JSON");
-    require(configValue(migrated, "logging_enabled").toString() == "0", "new logging default off");
+    require(configValue(migrated, "logging_enabled").toString() == "0"
+            && configValue(migrated, "sleep_logging_enabled").toString() == "0",
+            "general and sleep logging default off");
+    require(settingGroup(QString::fromLatin1("logging_enabled")) == GroupLogging
+            && settingGroup(QString::fromLatin1("sleep_logging_enabled")) == GroupLogging,
+            "both logging controls belong to the logging settings group");
     require(configValue(migrated, "long_tap_ms").toString() == "450" && configValue(migrated, "unknown").toString() == "keep", "legacy values preserved");
     require(migrated.value("other").toObject().value("scale_pct").toString() == "777", "other legacy sections preserved");
     QFile original(QString::fromUtf8(ini)); require(original.open(QIODevice::ReadOnly), "read legacy INI");
@@ -1738,8 +1788,34 @@ int main(int argc, char **argv) {
     const QByteArray encoded = jsonFile.readAll(); jsonFile.close();
     require(!encoded.contains("; retain comment") && QJsonDocument::fromJson(encoded).isObject(), "JSON contains no INI comments");
     klog(QString::fromUtf8("default-disabled-marker"));
-    require(!QFileInfo(QString::fromUtf8(log)).exists(), "default logging creates no log");
+    sleeplog(QString::fromUtf8("default-sleep-disabled-marker"));
+    require(!QFileInfo(QString::fromUtf8(log)).exists()
+            && !QFileInfo(QString::fromUtf8(sleepLog)).exists(),
+            "both diagnostic logs are disabled by default");
     require(saveConfig(QStringList() << "logging_enabled", QStringList() << "1"), "explicitly enable test logging");
+    klog(QString::fromUtf8("general-only-marker"));
+    sleeplog(QString::fromUtf8("sleep-disabled-with-general-enabled"));
+    require(QFileInfo(QString::fromUtf8(log)).exists()
+            && !QFileInfo(QString::fromUtf8(sleepLog)).exists(),
+            "general logging does not enable the separate sleep log");
+    QFile generalLogFile(QString::fromUtf8(log));
+    require(generalLogFile.open(QIODevice::ReadOnly), "read general-only logging fixture");
+    const QByteArray generalOnly = generalLogFile.readAll(); generalLogFile.close();
+    require(saveConfig(QStringList() << "logging_enabled" << "sleep_logging_enabled",
+                       QStringList() << "0" << "1"), "enable sleep logging without general logging");
+    klog(QString::fromUtf8("general-disabled-marker"));
+    sleeplog(QString::fromUtf8("sleep-only-marker"));
+    QFile sleepLogFile(QString::fromUtf8(sleepLog));
+    require(sleepLogFile.open(QIODevice::ReadOnly), "sleep logging creates its own file");
+    const QByteArray sleepOnly = sleepLogFile.readAll(); sleepLogFile.close();
+    require(generalLogFile.open(QIODevice::ReadOnly), "read general log while only sleep logging is enabled");
+    const QByteArray generalStillDisabled = generalLogFile.readAll(); generalLogFile.close();
+    require(sleepOnly.contains("sleep-only-marker")
+            && !sleepOnly.contains("general-only-marker")
+            && generalStillDisabled == generalOnly,
+            "sleep logging is independent and writes to a distinct file");
+    require(saveConfig(QStringList() << "logging_enabled" << "sleep_logging_enabled",
+                       QStringList() << "1" << "0"), "restore general logging defaults for remaining UI tests");
     require(qAbs(SCREEN_DPI - 300) < 0.01 && FONT_BTN == 32 && ICON_PX == 32, "legacy scale ignored");
     QJsonObject typed = migrated.value("kobrowse").toObject();
     typed.insert("show_hidden", false); typed.insert("allow_adds_edit", true);
