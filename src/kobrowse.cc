@@ -4585,6 +4585,15 @@ static int kobrowse_init() {
         return 0;
     }
     initSleepLifecycle();
+    // Сон виден в журнале и без окна Kobrowse: Kobalt запускают и из Nickel, а
+    // тогда окно не открывается — раньше в этом сценарии о сне не оставалось
+    // ни строки, и по журналу нельзя было сказать, был ли хук вообще жив.
+    // Привязка только слушает сигналы Nickel: прятать и восстанавливать нечего.
+    const bool sleepBound = g_sleepLifecycle->bind(nativePowerManager());
+    klog(u8("standby: plugin loaded; build=%1; sleep signals=%2; slots=%3")
+         .arg(QString::fromLatin1(KOBROWSE_BUILD_NUMBER))
+         .arg(sleepBound ? u8("on") : u8("off"))
+         .arg(describeCanSuspendSlots()));
     g_lifecycleClose = new QTimer();
     g_lifecycleClose->setSingleShot(true); g_lifecycleClose->setInterval(0);
     QObject::connect(g_lifecycleClose, &QTimer::timeout, []() { closeForLifecycle(); });
