@@ -1110,6 +1110,24 @@ class SettingsUiTest {
         require(log.open(QIODevice::ReadOnly) && log.readAll() == before, "disabled logging does not write");
         log.close();
         require(saveConfig(QStringList() << "logging_enabled", QStringList() << "1"), "restore log fixture");
+
+        // A failed paste includes the source path and name in its useful UI
+        // detail. Keep that private text out of the opt-in diagnostic log.
+        const QString privateName = QString::fromUtf8("sensitive-name-marker-72e39.txt");
+        const QString privatePath = w.m_root + "/" + privateName;
+        w.m_path = w.m_root; w.load();
+        w.m_clip = QStringList() << privatePath; w.m_clipCut = true;
+        w.startPaste();
+        require(w.m_operationInfo->isVisible()
+                && w.m_operationInfo->toPlainText().contains(privatePath),
+                "paste failure details remain visible in UI");
+        require(log.open(QIODevice::ReadOnly), "read log after failed paste");
+        const QByteArray afterFailedPaste = log.readAll(); log.close();
+        require(afterFailedPaste.contains("paste move: completed=0 failed=1")
+                && !afterFailedPaste.contains(privateName.toUtf8())
+                && !afterFailedPaste.contains(privatePath.toUtf8()),
+                "paste log keeps aggregate result without source name or path");
+        w.m_clip.clear(); w.m_clipCut = false; w.m_operationInfo->hide(); w.load();
     }
     static void testBrightness(KobrowseWindow &w) {
         FakeBrightness fake; w.m_brightnessBackend = &fake;
