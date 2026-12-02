@@ -897,16 +897,26 @@ class SettingsUiTest {
         require(contents.size() == 1 && QRegExp("operation-selected_[0-9a-f]{5}\\.txt").exactMatch(contents.first()), "missing trash created and cryptographic tail stored");
         require(!QFileInfo(selected).exists() && w.m_clip.isEmpty() && w.m_marked.isEmpty()
                 && w.m_footerNotice->text().contains(QString::fromUtf8("Удалено в корзину")), "trash success and clipboard cleanup");
-        require(QFile::remove(w.m_trash + "/" + contents.first()) && QDir().rmdir(w.m_trash), "clear temporary trash fixture");
+        const QString regularTrashPath = w.m_trash + "/" + contents.first();
+        require(QFile::remove(regularTrashPath)
+                && removeTrashEntryMetadata(w.m_root, w.m_trash, regularTrashPath)
+                && QDir().rmdir(trashMetadataDirectoryPath(w.m_trash)) && QDir().rmdir(w.m_trash),
+                "clear temporary trash fixture");
         const QString longName = QString(250, QLatin1Char('z')) + ".txt";
         const QString longPath = w.m_root + "/" + longName;
         QFile longFile(longPath); require(longFile.open(QIODevice::WriteOnly) && longFile.write("long") == 4, "UI long name fixture"); longFile.close();
         w.m_marked.insert(longPath); w.m_selectionOrder << longPath; w.runMenuAction(KobrowseWindow::ActDelete); finishWork(w);
-        const QFileInfoList wrappers = QDir(w.m_trash).entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot);
+        QFileInfoList wrappers = QDir(w.m_trash).entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot);
+        for (int i = wrappers.size() - 1; i >= 0; --i)
+            if (isTrashMetadataPath(w.m_trash, wrappers.at(i).absoluteFilePath())) wrappers.removeAt(i);
         require(wrappers.size() == 1 && QFileInfo(wrappers.first().absoluteFilePath() + "/" + longName).isFile()
                 && !QFileInfo(longPath).exists() && w.m_footerNotice->text().contains(QString::fromUtf8("Длинные имена")),
                 "UI long name is kept inside wrapper and explained");
-        require(removeTreeNoFollow(w.m_root, wrappers.first().absoluteFilePath()) && QDir().rmdir(w.m_trash), "clean long UI fixture");
+        const QString longWrapperPath = wrappers.first().absoluteFilePath();
+        require(removeTreeNoFollow(w.m_root, longWrapperPath)
+                && removeTrashEntryMetadata(w.m_root, w.m_trash, longWrapperPath)
+                && QDir().rmdir(trashMetadataDirectoryPath(w.m_trash)) && QDir().rmdir(w.m_trash),
+                "clean long UI fixture");
         QFile blockedTrash(w.m_trash); require(blockedTrash.open(QIODevice::WriteOnly), "trash blocker fixture"); blockedTrash.write("preserve"); blockedTrash.close();
         QFile recreate(selected); require(recreate.open(QIODevice::WriteOnly), "blocked trash source"); recreate.write("keep"); recreate.close();
         w.m_marked.insert(selected); w.m_selectionOrder << selected;
