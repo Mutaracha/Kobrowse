@@ -4627,14 +4627,8 @@ struct ModuleRange {
 static ModuleRange g_nickelRange = { 0, 0 };
 static ModuleRange g_kobaltRange = { 0, 0 };
 
-static void rememberModuleRange(const struct dl_phdr_info *info) {
-    const char *name = info->dlpi_name ? info->dlpi_name : "";
-    const char *slash = std::strrchr(name, '/');
-    const char *base = slash ? slash + 1 : name;
-    ModuleRange *target = nullptr;
-    if (!std::strcmp(base, "libnickel.so.1.0.0")) target = &g_nickelRange;
-    else if (!std::strncmp(base, "libkobalt", 9)) target = &g_kobaltRange;
-    if (!target) return;
+static ModuleRange objectRange(const struct dl_phdr_info *info) {
+    ModuleRange range = { 0, 0 };
     uintptr_t low = ~static_cast<uintptr_t>(0), high = 0;
     for (int i = 0; i < info->dlpi_phnum; ++i) {
         if (info->dlpi_phdr[i].p_type != PT_LOAD) continue;
@@ -4643,7 +4637,8 @@ static void rememberModuleRange(const struct dl_phdr_info *info) {
         if (begin < low) low = begin;
         if (end > high) high = end;
     }
-    if (high > low) { target->begin = low; target->end = high; }
+    if (high > low) { range.begin = low; range.end = high; }
+    return range;
 }
 
 static const char *callerModule(const void *address) {
@@ -4715,11 +4710,6 @@ extern "C" int dl_iterate_phdr(int (*callback)(struct dl_phdr_info *, size_t, vo
 #define KOBROWSE_R_SYM(info) ((info) >> 8)
 #endif
 
-struct CanSuspendSlot {
-    const char *symbol;
-    void **slot;
-};
-
 static const char *const kCanSuspendSymbol = "_ZN12PowerManager10canSuspendEv";
 // Исходная функция Nickel: по ней отличаем «в слоте сам Nickel» от чужого хука.
 static void *g_nativeCanSuspend = nullptr;
@@ -4769,14 +4759,38 @@ static void **slotOfSymbol(const struct dl_phdr_info *info, const char *symbol) 
     return nullptr;
 }
 
-static int findCanSuspendSlotInObject(struct dl_phdr_info *info, size_t, void *data) {
-    CanSuspendSlot *search = static_cast<CanSuspendSlot *>(data);
-    rememberModuleRange(info);
+// Модуль, в котором лежит сама функция canSuspend, ищем по её адресу, а не по
+// имени файла: на прошивке libnickel загружен как libnickel.so.1, и проверка на
+// литерал libnickel.so.1.0.0 не находила ни слот, ни прежнего владельца — наш
+// хук молча снимал с цепочки чужой (Kobalt), а `from` всегда выходил other.
+struct CanSuspendObject {
+    uintptr_t address;
+    bool found;
+    ModuleRange range;
+    void **slot;
+};
+
+static int findCanSuspendObject(struct dl_phdr_info *info, size_t, void *data) {
+    CanSuspendObject *query = static_cast<CanSuspendObject *>(data);
+    const ModuleRange range = objectRange(info);
     const char *name = info->dlpi_name ? info->dlpi_name : "";
     const char *slash = std::strrchr(name, '/');
-    if (std::strcmp(slash ? slash + 1 : name, "libnickel.so.1.0.0")) return 0;
-    search->slot = slotOfSymbol(info, search->symbol);
-    return 1;
+    if (!std::strncmp(slash ? slash + 1 : name, "libkobalt", 9) && range.end > range.begin)
+        g_kobaltRange = range;
+    if (query->found || !query->address || query->address < range.begin || query->address >= range.end)
+        return 0;
+    query->found = true;
+    query->range = range;
+    query->slot = slotOfSymbol(info, kCanSuspendSymbol);
+    return 0;  // доходим до конца списка: нужен ещё диапазон Kobalt
+}
+
+// Слот GOT модуля libnickel и его диапазон адресов — по адресу функции.
+static void **canSuspendObjectSlot(void *nativeFunction) {
+    CanSuspendObject query = { reinterpret_cast<uintptr_t>(nativeFunction), false, { 0, 0 }, nullptr };
+    dl_iterate_phdr(findCanSuspendObject, &query);
+    if (query.found) g_nickelRange = query.range;
+    return query.slot;
 }
 
 // Карта всех GOT-слотов canSuspend в процессе. Нужна, чтобы по журналу видеть,
@@ -4786,6 +4800,9 @@ static int describeSlotsInObject(struct dl_phdr_info *info, size_t, void *data) 
     QString *text = static_cast<QString *>(data);
     const char *name = info->dlpi_name ? info->dlpi_name : "";
     if (!name[0]) return 0;
+    // Заодно освежаем диапазон Kobalt: библиотека могла загрузиться позже нас.
+    const char *base = std::strrchr(name, '/') ? std::strrchr(name, '/') + 1 : name;
+    if (!std::strncmp(base, "libkobalt", 9)) g_kobaltRange = objectRange(info);
     void **slot = slotOfSymbol(info, kCanSuspendSymbol);
     if (!slot) return 0;
     const void *owner = *slot;
@@ -4803,13 +4820,6 @@ static QString describeCanSuspendSlots() {
     QString text;
     dl_iterate_phdr(describeSlotsInObject, &text);
     return text.isEmpty() ? QString::fromLatin1("none") : text;
-}
-
-// Только чтение: адрес GOT-слота, через который libnickel вызывает canSuspend.
-static void **findCanSuspendSlot() {
-    CanSuspendSlot search = { kCanSuspendSymbol, nullptr };
-    dl_iterate_phdr(findCanSuspendSlotInObject, &search);
-    return search.slot;
 }
 
 // Резерв, если слот прочитать не удалось: экспортированные точки входа Kobalt
@@ -4830,12 +4840,23 @@ static CanSuspendFn findKobaltHook() {
 // плагинов не определён, и Kobalt мог перехватить символ после нас.
 // Повторный вызов nh_dlhook безопасен: он снова пишет наш адрес в слот.
 static void ensureStandbyHook() {
-    void *lib = dlopen("libnickel.so.1.0.0", RTLD_LAZY | RTLD_NOLOAD);
+    // Имя файла на прошивке — libnickel.so.1; dlopen по soname тоже работает.
+    const char *names[] = { "libnickel.so.1.0.0", "libnickel.so.1" };
+    void *lib = nullptr;
+    for (const char *name : names) {
+        lib = dlopen(name, RTLD_LAZY | RTLD_NOLOAD);
+        if (lib) break;
+    }
     if (!lib) {
         if (!standbyHookInstalled) klog(u8("standby: libnickel not loaded; no hook"));
         return;
     }
-    void **slot = findCanSuspendSlot();
+    // Модуль и его GOT-слот ищем по адресу самой функции: имя файла ненадёжно.
+    void *nativeFunction = dlsym(lib, kCanSuspendSymbol);
+    if (nativeFunction) g_nativeCanSuspend = nativeFunction;
+    void **slot = nativeFunction ? canSuspendObjectSlot(nativeFunction) : nullptr;
+    if (!slot && !standbyHookInstalled)
+        klog(u8("standby: canSuspend slot not found; only dlsym chaining"));
     void *owner = slot ? *slot : nullptr;  // кто владел слотом до нас
     if (owner == reinterpret_cast<void *>(kobrowse_can_suspend)) {
         // Слот уже наш. Повторный nh_dlhook ничего не добавляет, а раньше
