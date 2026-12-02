@@ -1517,6 +1517,8 @@ public:
         w.stepSetting(row("show_hidden"), 1); w.showSettings(false);
         require(saveConfig(QStringList() << "list_pt" << "long_tap_ms", QStringList() << "8.5" << "450"), "restore default fixture");
         loadConfig();
+        require(saveConfig(QStringList() << "logging_enabled" << "sleep_logging_enabled",
+                           QStringList() << "1" << "0"), "seed independent logging UI fixture");
         w.showSettings(true); QApplication::processEvents();
         require(w.m_settingsScroll->horizontalScrollBar()->maximum() == 0, "settings fit screen");
         const int font = row("list_pt"), family = row("list_font"), hold = row("long_tap_ms");
@@ -1534,7 +1536,7 @@ public:
                 && QString::fromLatin1(SET_ITEMS[sleepLogging].label) == QString::fromUtf8("Записывать журнал сна")
                 && w.m_switches[logging]->isChecked() && !w.m_switches[sleepLogging]->isChecked()
                 && w.m_setVals[logging] == "1" && w.m_setVals[sleepLogging] == "0",
-                "independent log settings are visible with expected defaults");
+                "independent log settings display their saved switch states");
         w.stepSetting(sleepLogging, 1);
         QJsonObject logSettings;
         require(configRead(logSettings, false)
