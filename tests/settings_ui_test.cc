@@ -672,6 +672,26 @@ class SettingsUiTest {
                 && !QFileInfo(trashed).exists(), "selected destination receives a legacy entry");
         restored.close(); require(QFile::remove(restoredPath), "remove picker restore result");
 
+        const QString fallbackSource = w.m_root + "/legacy-fallback-source.txt";
+        const QString fallbackEntry = w.m_trash + "/20250102-030407_fallback-item.txt";
+        QFile fallbackFile(fallbackSource);
+        require(fallbackFile.open(QIODevice::WriteOnly) && fallbackFile.write("fallback data") == 13,
+                "legacy fallback source fixture");
+        fallbackFile.close();
+        require(moveLocalEntry(w.m_root, fallbackSource, fallbackEntry, error, true),
+                "legacy entry for saved-folder fallback");
+        w.m_path = destination; w.openTrash();
+        require(w.m_trashReturn == destination, "opening trash remembers the return folder");
+        w.m_marked.insert(fallbackEntry); w.m_selectionOrder << fallbackEntry;
+        w.m_menuRequested = true; w.updateActions();
+        w.runMenuAction(KobrowseWindow::ActRestore);
+        QFile restoredFallback(destination + "/fallback-item.txt");
+        require(!w.m_restoreFolderPicker && restoredFallback.open(QIODevice::ReadOnly)
+                && restoredFallback.readAll() == "fallback data" && !QFileInfo(fallbackEntry).exists(),
+                "legacy entry restores to the saved folder without opening the picker");
+        restoredFallback.close();
+        require(QFile::remove(restoredFallback.fileName()), "remove saved-folder restore result");
+
         const QString cancelSource = w.m_root + "/legacy-cancel-source.txt";
         const QString cancelEntry = w.m_trash + "/20250102-030406_cancel-item.txt";
         QFile cancelFile(cancelSource); require(cancelFile.open(QIODevice::WriteOnly) && cancelFile.write("keep") == 4,
