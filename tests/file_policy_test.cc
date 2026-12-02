@@ -547,7 +547,7 @@ int main(int argc, char **argv) {
     require(restoredLong.open(QIODevice::ReadOnly) && restoredLong.readAll() == "long filename content",
             "long-name restore preserves contents");
     restoredLong.close(); require(QFile::remove(restoredPath), "clean long restore fixture");
-    require(QFile::remove(freshTrash + "/book_12345.epub") && QFile::remove(freshTrash + "/book_abcde.epub")
+    require(QFile::remove(freshTrash + "/book_12345.epub")
             && QDir().rmdir(metaDir) && QDir().rmdir(freshTrash), "remove trash and metadata fixtures");
     require(QFile::link(root + "/Books", freshTrash), "trash symlink fixture");
     require(!ensureTrashDirectory(freshRoot, freshTrash), "symlink trash rejected");
