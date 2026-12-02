@@ -461,9 +461,9 @@ int main(int argc, char **argv) {
     const QString metaDir = trashMetadataDirectoryPath(freshTrash);
     require(readOnlyLocalEntry(freshRoot, freshTrash, metaDir), "internal trash metadata is not user-selectable");
     require(!mayDeleteLocalEntry(freshRoot, freshTrash, metaDir), "internal trash metadata cannot be deleted by user actions");
-    const QString sourceDir = freshRoot + "/deleted-parent";
-    require(QDir().mkdir(sourceDir), "delete source directory fixture");
-    const QString source = sourceDir + "/deleted.txt";
+    const QString deletedParentDir = freshRoot + "/deleted-parent";
+    require(QDir().mkdir(deletedParentDir), "delete source directory fixture");
+    const QString source = deletedParentDir + "/deleted.txt";
     writeFile(source, "deleted contents");
     struct utimbuf oldDate; oldDate.actime = oldDate.modtime = 1000000000;
     require(::utime(QFile::encodeName(source).constData(), &oldDate) == 0, "set old source modification date");
@@ -485,7 +485,7 @@ int main(int argc, char **argv) {
     QString restoredPath, restoreError;
     require(restoreTrashEntry(freshRoot, freshTrash, trashed, freshRoot, false, false,
                               restoredPath, restoreError), "restore uses saved source directory");
-    require(restoredPath == sourceDir + "/deleted_1.txt" && QFileInfo(source).isFile(),
+    require(restoredPath == deletedParentDir + "/deleted_1.txt" && QFileInfo(source).isFile(),
             "restore collision receives _1 suffix without overwrite");
     QFile restoredFile(restoredPath), collisionFile(source);
     require(restoredFile.open(QIODevice::ReadOnly) && restoredFile.readAll() == "deleted contents"
@@ -497,7 +497,7 @@ int main(int argc, char **argv) {
     restoredFile.close(); collisionFile.close();
     require(loadTrashEntryMetadata(freshRoot, freshTrash, trashed, saved, metadataFound, trashError)
             && !metadataFound, "successful restore removes source metadata");
-    require(QFile::remove(restoredPath) && QFile::remove(source) && QDir().rmdir(sourceDir), "clean restore collision fixtures");
+    require(QFile::remove(restoredPath) && QFile::remove(source) && QDir().rmdir(deletedParentDir), "clean restore collision fixtures");
 
     const QString legacyTrashPath = freshTrash + "/20250102-030405_legacy.txt";
     writeFile(freshRoot + "/legacy.txt", "legacy entry");
