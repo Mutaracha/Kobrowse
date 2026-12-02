@@ -2,7 +2,7 @@
 include NickelHook/NickelHook.mk
 
 override LIBRARY  := libkobrowse.so
-override SOURCES  += src/kobrowse.cc src/paste_job.cc src/standby_guard.cc src/zip_writer.cc src/zip_validator.cc src/zip_extract.cc src/native_keyboard.cc src/sleep_lifecycle.cc
+override SOURCES  += src/kobrowse.cc src/paste_job.cc src/standby_guard.cc src/zip_writer.cc src/zip_validator.cc src/zip_extract.cc src/brightness.cc src/native_keyboard.cc src/sleep_lifecycle.cc
 override MOCS     += src/native_keyboard.h src/sleep_lifecycle.h
 override PKGCONF  += Qt5Widgets
 override LDFLAGS  += -lz
