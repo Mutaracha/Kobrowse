@@ -14,6 +14,7 @@
 #include <unistd.h>
 #include <fcntl.h>
 #include <utime.h>
+#include <time.h>
 #include <cstdlib>
 
 static void require(bool condition, const char *message) {
@@ -457,17 +458,97 @@ int main(int argc, char **argv) {
             && target.endsWith("book_abcde.epub"), "collision is retried using fresh entropy");
     QByteArray noBytes; QBuffer noEntropy(&noBytes); noEntropy.open(QIODevice::ReadOnly);
     require(!trashDestination(freshTrash, "book", true, target, trashError, &noEntropy), "missing entropy fails safely");
+    const QString metaDir = trashMetadataDirectoryPath(freshTrash);
+    require(readOnlyLocalEntry(freshRoot, freshTrash, metaDir), "internal trash metadata is not user-selectable");
+    require(!mayDeleteLocalEntry(freshRoot, freshTrash, metaDir), "internal trash metadata cannot be deleted by user actions");
+    const QString sourceDir = freshRoot + "/deleted-parent";
+    require(QDir().mkdir(sourceDir), "delete source directory fixture");
+    const QString source = sourceDir + "/deleted.txt";
+    writeFile(source, "deleted contents");
+    struct utimbuf oldDate; oldDate.actime = oldDate.modtime = 1000000000;
+    require(::utime(QFile::encodeName(source).constData(), &oldDate) == 0, "set old source modification date");
+    QByteArray deletedBytes = QByteArray::fromHex("102030"); QBuffer deletedEntropy(&deletedBytes); deletedEntropy.open(QIODevice::ReadOnly);
+    const time_t deleteStarted = ::time(nullptr);
+    QString dateWarning;
+    require(moveEntryToTrash(freshRoot, freshTrash, source, trashError, false, false,
+                             &deletedEntropy, nullptr, &dateWarning), "file moves to trash with source metadata");
+    const QString trashed = freshTrash + "/deleted_10203.txt";
+    require(QFileInfo(trashed).isFile() && !QFileInfo(source).exists(), "trash entry has collision-safe name");
+    struct stat trashedStat;
+    require(::stat(QFile::encodeName(trashed).constData(), &trashedStat) == 0
+            && trashedStat.st_mtime >= deleteStarted - 1, "trash mtime is set to deletion time");
+    TrashEntryMetadata saved; bool metadataFound = false;
+    require(loadTrashEntryMetadata(freshRoot, freshTrash, trashed, saved, metadataFound, trashError)
+            && metadataFound && saved.originalPath == source && saved.originalName == "deleted.txt" && !saved.wrapped,
+            "new trash entry remembers original path and name, not deletion date");
+    writeFile(source, "collision must survive");
+    QString restoredPath, restoreError;
+    require(restoreTrashEntry(freshRoot, freshTrash, trashed, freshRoot, false, false,
+                              restoredPath, restoreError), "restore uses saved source directory");
+    require(restoredPath == sourceDir + "/deleted_1.txt" && QFileInfo(source).isFile(),
+            "restore collision receives _1 suffix without overwrite");
+    QFile restoredFile(restoredPath), collisionFile(source);
+    require(restoredFile.open(QIODevice::ReadOnly) && restoredFile.readAll() == "deleted contents"
+            && collisionFile.open(QIODevice::ReadOnly) && collisionFile.readAll() == "collision must survive",
+            "restore preserves both file contents");
+    struct stat restoredStat;
+    require(::stat(QFile::encodeName(restoredPath).constData(), &restoredStat) == 0
+            && restoredStat.st_mtime == trashedStat.st_mtime, "restored file keeps the chosen deletion timestamp");
+    restoredFile.close(); collisionFile.close();
+    require(loadTrashEntryMetadata(freshRoot, freshTrash, trashed, saved, metadataFound, trashError)
+            && !metadataFound, "successful restore removes source metadata");
+    require(QFile::remove(restoredPath) && QFile::remove(source) && QDir().rmdir(sourceDir), "clean restore collision fixtures");
+
+    const QString legacyTrashPath = freshTrash + "/20250102-030405_legacy.txt";
+    writeFile(freshRoot + "/legacy.txt", "legacy entry");
+    require(moveLocalEntry(freshRoot, freshRoot + "/legacy.txt", legacyTrashPath, trashError, true), "legacy timestamp entry fixture");
+    require(legacyTrashDeletionTime(QFileInfo(legacyTrashPath).fileName()).isValid()
+            && legacyTrashOriginalName(QFileInfo(legacyTrashPath).fileName(), false) == "legacy.txt",
+            "legacy timestamp prefix yields deletion date and original name");
+    require(restoreTrashEntry(freshRoot, freshTrash, legacyTrashPath, freshRoot, false, false,
+                              restoredPath, restoreError) && restoredPath == freshRoot + "/legacy.txt",
+            "legacy entry without source metadata falls back to the selected folder");
+    require(QFile::remove(restoredPath), "clean legacy restore fixture");
+
+    const QString randomLegacySource = freshRoot + "/random-suffix.txt";
+    const QString randomLegacyTrash = freshTrash + "/random-suffix_abcde.txt";
+    writeFile(randomLegacySource, "random suffix");
+    require(moveLocalEntry(freshRoot, randomLegacySource, randomLegacyTrash, trashError, true),
+            "legacy random-suffix entry fixture");
+    require(legacyTrashOriginalName(QFileInfo(randomLegacyTrash).fileName(), false) == "random-suffix.txt"
+            && restoreTrashEntry(freshRoot, freshTrash, randomLegacyTrash, freshRoot, false, false,
+                                 restoredPath, restoreError)
+            && restoredPath == randomLegacySource,
+            "legacy random suffix is stripped when restoring to the selected folder");
+    require(QFile::remove(restoredPath), "clean random-suffix restore fixture");
+
     const QString longName = QString(250, QLatin1Char('a')) + ".txt";
     writeFile(freshRoot + "/" + longName, "long filename content");
     QByteArray longBytes = QByteArray::fromHex("56789a"); QBuffer longEntropy(&longBytes); longEntropy.open(QIODevice::ReadOnly);
     require(moveEntryToTrash(freshRoot, freshTrash, freshRoot + "/" + longName, trashError, false, false, &longEntropy), "long name goes to trash");
-    const QFileInfoList wrapped = QDir(freshTrash).entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot);
+    QFileInfoList wrapped = QDir(freshTrash).entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot);
+    for (int i = wrapped.size() - 1; i >= 0; --i)
+        if (isTrashMetadataPath(freshTrash, wrapped.at(i).absoluteFilePath())) wrapped.removeAt(i);
     require(wrapped.size() == 1 && wrapped.first().fileName().endsWith("_56789"), "long name wrapper has five hex suffix");
-    QFile originalName(wrapped.first().absoluteFilePath() + "/" + longName);
+    const QString wrappedPath = wrapped.first().absoluteFilePath();
+    QFile originalName(wrappedPath + "/" + longName);
     require(originalName.open(QIODevice::ReadOnly) && originalName.readAll() == "long filename content"
             && !QFileInfo(freshRoot + "/" + longName).exists(), "wrapper retains exact original name and content");
-    originalName.close(); require(QFile::remove(originalName.fileName()) && QDir().rmdir(wrapped.first().absoluteFilePath()), "clean long fixture");
-    require(QFile::remove(freshTrash + "/book_12345.epub") && QDir().rmdir(freshTrash), "remove test trash directory");
+    originalName.close();
+    QString legacyPayload, legacyWrappedName;
+    require(removeTrashEntryMetadata(freshRoot, freshTrash, wrappedPath)
+            && legacyTrashWrapperPayload(wrappedPath, legacyPayload, legacyWrappedName)
+            && legacyWrappedName == longName && legacyPayload == originalName.fileName(),
+            "legacy long-name wrapper is recognized without metadata");
+    require(restoreTrashEntry(freshRoot, freshTrash, wrappedPath, freshRoot, false, false,
+                              restoredPath, restoreError) && restoredPath == freshRoot + "/" + longName,
+            "long-name wrapper restores the complete original filename");
+    QFile restoredLong(restoredPath);
+    require(restoredLong.open(QIODevice::ReadOnly) && restoredLong.readAll() == "long filename content",
+            "long-name restore preserves contents");
+    restoredLong.close(); require(QFile::remove(restoredPath), "clean long restore fixture");
+    require(QFile::remove(freshTrash + "/book_12345.epub") && QFile::remove(freshTrash + "/book_abcde.epub")
+            && QDir().rmdir(metaDir) && QDir().rmdir(freshTrash), "remove trash and metadata fixtures");
     require(QFile::link(root + "/Books", freshTrash), "trash symlink fixture");
     require(!ensureTrashDirectory(freshRoot, freshTrash), "symlink trash rejected");
     require(QFile::remove(freshTrash), "remove trash symlink");

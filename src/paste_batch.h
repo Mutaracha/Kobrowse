@@ -122,6 +122,9 @@ inline PasteOutcome runPaste(const PasteRequest &request, OperationCancel *cance
                                 request.allowAdds, request.allowKobo, cancel, request.hook);
         }
         if (ok) {
+            if (request.cut && QFileInfo(source).absolutePath() == QDir::cleanPath(QFileInfo(request.trash).absoluteFilePath())
+                && !removeTrashEntryMetadata(request.root, request.trash, source))
+                error = QString::fromUtf8("Элемент перемещён из корзины, но его запись о восстановлении осталась");
             ++out.done;
             completed << source + QString::fromUtf8(" → ") + destination;
             if (!error.isEmpty()) { warned = true; failed << error; }

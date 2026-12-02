@@ -2,6 +2,7 @@
 #define KOBROWSE_FILE_MUTATIONS_H
 #include "file_policy.h"
 #include "atomic_file_ops.h"
+#include "trash_metadata.h"
 #include <QTemporaryDir>
 #include <QDateTime>
 #include <cerrno>
@@ -57,7 +58,7 @@ inline bool removeTreeNoFollow(const QString &root, const QString &path) {
 inline bool mayDeleteLocalEntry(const QString &root, const QString &trash, const QString &path, bool allowAdds = false, bool allowKobo = false) {
     const QString cleanTrash = QDir::cleanPath(QFileInfo(trash).absoluteFilePath());
     const QString cleanPath = QDir::cleanPath(QFileInfo(path).absoluteFilePath());
-    if (cleanPath == cleanTrash) return false;
+    if (cleanPath == cleanTrash || isTrashMetadataPath(cleanTrash, cleanPath)) return false;
     if (pathWithin(cleanPath, cleanTrash))
         return safeLocalPath(root, cleanTrash) && safeLocalPath(root, QFileInfo(cleanPath).absolutePath());
     return !protectedLocalPath(root, cleanPath, allowAdds, allowKobo) && safeLocalPath(root, cleanPath);
@@ -126,8 +127,9 @@ inline bool moveLocalEntry(const QString &root, const QString &source, const QSt
     const QString dst = QDir::cleanPath(QFileInfo(dest).absoluteFilePath());
     const QString parent = QFileInfo(dst).absolutePath();
     const QString trash = base + QLatin1String("/.kobrowse_trash");
-    const bool trashTarget = toTrash && pathWithin(parent, trash);
+    const bool trashTarget = toTrash && pathWithin(parent, trash) && !isTrashMetadataPath(trash, dst);
     if (!safeLocalPath(base, src) || readOnlyLocalEntry(base, trash, src, allowAdds, allowKobo)
+        || isTrashMetadataPath(trash, src) || isTrashMetadataPath(trash, dst)
         || !safeLocalPath(base, parent) || !QFileInfo(parent).isDir()
         || (!writableLocalDirectory(base, parent, allowAdds, allowKobo) && !trashTarget)
         || (!trashTarget && protectedLocalPath(base, dst, allowAdds, allowKobo))
@@ -141,22 +143,37 @@ inline bool moveLocalEntry(const QString &root, const QString &source, const QSt
 }
 
 // Long names are kept verbatim inside a uniquely named wrapper directory.
-// No original data is removed unless its rename succeeds. A failed cleanup is
-// reported, and never recursively deletes anything from a shared directory.
+// The source path is recorded before moving; the file's mtime becomes its
+// deletion time so the existing date column can display it without a date field.
 inline bool moveEntryToTrash(const QString &root, const QString &trash, const QString &src,
                              QString &error, bool allowAdds = false, bool allowKobo = false,
-                             QIODevice *entropy = nullptr, bool *usedWrapper = nullptr) {
+                             QIODevice *entropy = nullptr, bool *usedWrapper = nullptr,
+                             QString *warning = nullptr) {
     if (usedWrapper) *usedWrapper = false;
+    if (warning) warning->clear();
     if (!ensureTrashDirectory(root, trash)) { error = QString::fromUtf8("Корзина недоступна"); return false; }
     const QFileInfo fi(src);
     QString target; bool wrapped = false;
     if (!trashDestination(trash, fi.fileName(), fi.isDir(), target, error, entropy, &wrapped)) return false;
-    if (!wrapped) return moveLocalEntry(root, src, target, error, true, allowAdds, allowKobo);
+    if (!saveTrashEntryMetadata(root, trash, target, src, fi.fileName(), wrapped, error)) return false;
+    if (!wrapped) {
+        if (!moveLocalEntry(root, src, target, error, true, allowAdds, allowKobo)) {
+            removeTrashEntryMetadata(root, trash, target);
+            return false;
+        }
+        if (!setTrashModificationTimeToNow(target) && warning)
+            *warning = QString::fromUtf8("Элемент перемещён, но дату удаления не удалось записать");
+        return true;
+    }
     const int trashFd = openLocalDirectoryFd(root, trash);
-    if (trashFd < 0) { error = QString::fromUtf8("Корзина недоступна"); return false; }
+    if (trashFd < 0) {
+        removeTrashEntryMetadata(root, trash, target);
+        error = QString::fromUtf8("Корзина недоступна"); return false;
+    }
     const QByteArray wrapperName = QFile::encodeName(QFileInfo(target).fileName());
     if (::mkdirat(trashFd, wrapperName.constData(), 0700) != 0) {
-        const int result = errno; ::close(trashFd); error = atomicRenameError(result, target); return false;
+        const int result = errno; ::close(trashFd); removeTrashEntryMetadata(root, trash, target);
+        error = atomicRenameError(result, target); return false;
     }
     const int wrapperFd = ::openat(trashFd, wrapperName.constData(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
     struct stat made;
@@ -164,14 +181,148 @@ inline bool moveEntryToTrash(const QString &root, const QString &trash, const QS
     const QString inside = QDir(target).filePath(fi.fileName());
     const bool moved = identified && moveLocalEntry(root, src, inside, error, true, allowAdds, allowKobo);
     if (wrapperFd >= 0) ::close(wrapperFd);
-    if (moved) { ::close(trashFd); if (usedWrapper) *usedWrapper = true; return true; }
+    if (moved) {
+        ::close(trashFd);
+        if (usedWrapper) *usedWrapper = true;
+        if ((!setTrashModificationTimeToNow(target) || !setTrashModificationTimeToNow(inside)) && warning)
+            *warning = QString::fromUtf8("Элемент перемещён, но дату удаления не удалось записать");
+        return true;
+    }
     if (error.isEmpty()) error = QString::fromUtf8("Не удалось открыть папку в корзине");
     struct stat current;
     if (!identified || ::fstatat(trashFd, wrapperName.constData(), &current, AT_SYMLINK_NOFOLLOW) != 0
         || current.st_dev != made.st_dev || current.st_ino != made.st_ino || !S_ISDIR(current.st_mode)
         || ::unlinkat(trashFd, wrapperName.constData(), AT_REMOVEDIR) != 0)
         error += QString::fromUtf8("; проверьте папку в корзине: ") + target;
-    ::close(trashFd); return false;
+    ::close(trashFd);
+    removeTrashEntryMetadata(root, trash, target);
+    return false;
+}
+
+inline QString legacyTrashWrapperPrefix(const QString &originalName) {
+    QString base = originalName;
+    while (base.size() > 180 || QFile::encodeName(base).size() > 180) {
+        base.chop(1);
+        if (!base.isEmpty() && base.at(base.size() - 1).isHighSurrogate()) base.chop(1);
+    }
+    while (base.endsWith(QLatin1Char('.')) || base.endsWith(QLatin1Char(' '))) base.chop(1);
+    return base.isEmpty() ? QLatin1String("item") : base;
+}
+
+inline bool legacyTrashWrapperPayload(const QString &entryPath, QString &payloadPath, QString &originalName) {
+    const QFileInfo wrapper(entryPath);
+    if (!wrapper.isDir() || wrapper.isSymLink()) return false;
+    const QString entryName = wrapper.fileName();
+    const QString prefix = legacyTrashOriginalName(entryName, true);
+    if (prefix == entryName || legacyTrashWrapperPrefix(prefix) != prefix) return false;
+    QFileInfoList children;
+    if (!operationEntries(entryPath, children) || children.size() != 1) return false;
+    const QFileInfo child = children.first();
+    if (child.isSymLink() || child.fileName() == prefix
+        || !child.fileName().startsWith(prefix)
+        || (child.fileName().size() + 6 <= 255 && QFile::encodeName(child.fileName()).size() + 6 <= 255)
+        || legacyTrashWrapperPrefix(child.fileName()) != prefix) return false;
+    payloadPath = child.absoluteFilePath(); originalName = child.fileName();
+    return true;
+}
+
+inline QString restoreTrashCandidateName(const QString &name, bool isDir, int suffix) {
+    if (!suffix) return name;
+    QString base = name, extension;
+    if (!isDir) {
+        const int dot = name.lastIndexOf(QLatin1Char('.'));
+        if (dot > 0) { base = name.left(dot); extension = name.mid(dot); }
+    }
+    const QString tail = QLatin1Char('_') + QString::number(suffix);
+    while (!base.isEmpty() && (base.size() + tail.size() + extension.size() > 255
+            || QFile::encodeName(base + tail + extension).size() > 255)) {
+        base.chop(1);
+        if (!base.isEmpty() && base.at(base.size() - 1).isHighSurrogate()) base.chop(1);
+    }
+    return base.isEmpty() ? QString() : base + tail + extension;
+}
+
+inline bool restoreTrashEntry(const QString &root, const QString &trash, const QString &entryPath,
+                              const QString &fallbackDirectory, bool allowAdds, bool allowKobo,
+                              QString &restoredPath, QString &error, QString *warning = nullptr) {
+    restoredPath.clear(); error.clear(); if (warning) warning->clear();
+    QString entryName;
+    if (!directTrashEntryName(trash, entryPath, entryName) || !safeLocalPath(root, entryPath)
+        || isTrashMetadataPath(trash, entryPath)) {
+        error = QString::fromUtf8("Выберите элемент верхнего уровня корзины"); return false;
+    }
+    TrashEntryMetadata metadata; bool hasMetadata = false;
+    if (!loadTrashEntryMetadata(root, trash, entryPath, metadata, hasMetadata, error)) return false;
+
+    QString payloadPath = entryPath;
+    QString originalName;
+    bool wrapped = false;
+    QString targetDirectory;
+    if (hasMetadata) {
+        originalName = metadata.originalName;
+        wrapped = metadata.wrapped;
+        payloadPath = wrapped ? QDir(entryPath).filePath(originalName) : entryPath;
+        const QString originalDirectory = QFileInfo(metadata.originalPath).absolutePath();
+        if (safeLocalPath(root, originalDirectory) && QFileInfo(originalDirectory).isDir()
+            && writableLocalDirectory(root, originalDirectory, allowAdds, allowKobo))
+            targetDirectory = originalDirectory;
+    } else {
+        const QFileInfo item(entryPath);
+        if (!legacyTrashWrapperPayload(entryPath, payloadPath, originalName))
+            originalName = legacyTrashOriginalName(entryName, item.isDir());
+        wrapped = payloadPath != entryPath;
+    }
+    if (targetDirectory.isEmpty()) {
+        const QString fallback = QDir::cleanPath(QFileInfo(fallbackDirectory).absoluteFilePath());
+        if (!fallbackDirectory.isEmpty() && safeLocalPath(root, fallback) && QFileInfo(fallback).isDir()
+            && !pathWithin(fallback, trash) && writableLocalDirectory(root, fallback, allowAdds, allowKobo))
+            targetDirectory = fallback;
+    }
+    if (targetDirectory.isEmpty()) {
+        error = QString::fromUtf8("Исходная папка недоступна. Перейдите в нужную папку, откройте корзину снова и повторите восстановление");
+        return false;
+    }
+    if (!safeLocalPath(root, payloadPath) || !QFileInfo(payloadPath).exists() || QFileInfo(payloadPath).isSymLink()
+        || originalName.isEmpty() || originalName == QLatin1String(".") || originalName == QLatin1String("..")) {
+        error = QString::fromUtf8("Элемент корзины отсутствует или повреждён"); return false;
+    }
+    if (wrapped) {
+        QFileInfoList children;
+        if (!operationEntries(entryPath, children) || children.size() != 1
+            || children.first().absoluteFilePath() != payloadPath) {
+            error = QString::fromUtf8("Папка длинного имени изменилась; восстановление остановлено"); return false;
+        }
+    }
+    QFileInfoList existing;
+    if (!operationEntries(targetDirectory, existing)) {
+        error = QString::fromUtf8("Не удалось прочитать папку восстановления"); return false;
+    }
+    QSet<QString> occupied;
+    for (const QFileInfo &item : existing)
+        occupied.insert(item.fileName().normalized(QString::NormalizationForm_C).toCaseFolded());
+    const bool isDir = QFileInfo(payloadPath).isDir();
+    for (int suffix = 0; suffix < 100000; ++suffix) {
+        const QString candidateName = restoreTrashCandidateName(originalName, isDir, suffix);
+        if (candidateName.isEmpty() || QFile::encodeName(candidateName).isEmpty()
+            || QFile::decodeName(QFile::encodeName(candidateName)) != candidateName) {
+            error = QString::fromUtf8("Исходное имя слишком длинное для выбранной папки"); return false;
+        }
+        const QString folded = candidateName.normalized(QString::NormalizationForm_C).toCaseFolded();
+        const QString destination = QDir(targetDirectory).filePath(candidateName);
+        if (occupied.contains(folded) || QFileInfo(destination).exists() || QFileInfo(destination).isSymLink()) continue;
+        if (!moveLocalEntry(root, payloadPath, destination, error, false, allowAdds, allowKobo)) {
+            if (error == QString::fromUtf8("Имя уже занято")) { error.clear(); continue; }
+            return false;
+        }
+        restoredPath = destination;
+        if (wrapped && !removeTreeNoFollow(root, entryPath) && warning)
+            *warning = QString::fromUtf8("Файл восстановлен, но пустую папку-обёртку не удалось убрать");
+        if (hasMetadata && !removeTrashEntryMetadata(root, trash, entryPath) && warning)
+            *warning = QString::fromUtf8("Файл восстановлен, но запись о его исходном месте осталась в корзине");
+        return true;
+    }
+    error = QString::fromUtf8("Не удалось подобрать свободное имя для восстановления");
+    return false;
 }
 
 // Missing marker only requests removal if the app directory is actually present.

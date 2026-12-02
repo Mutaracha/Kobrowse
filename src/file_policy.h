@@ -165,11 +165,25 @@ inline bool writableLocalDirectory(const QString &root, const QString &dir, bool
     return !protectedLocalPath(base, target, allowAdds, allowKobo);
 }
 
-// Trash contents remain selectable for deletion; the trash directory itself
-// and other protected entries can only be browsed, not selected for mutation.
+// Internal restore records are hidden and never exposed as user files, even
+// though ordinary entries inside the trash remain selectable.
+inline QString trashMetadataDirectoryName() { return QLatin1String(".kobrowse-meta-v1"); }
+inline bool isTrashMetadataPath(const QString &trash, const QString &path) {
+    const QString bin = QDir::cleanPath(QFileInfo(trash).absoluteFilePath());
+    const QString item = QDir::cleanPath(QFileInfo(path).absoluteFilePath());
+    if (item == bin || !pathWithin(item, bin)) return false;
+    const QString first = item.mid(bin.size() + 1).section(QLatin1Char('/'), 0, 0);
+    if (first.compare(trashMetadataDirectoryName(), Qt::CaseInsensitive) == 0) return true;
+    const QByteArray metaName = QFile::encodeName(trashMetadataDirectoryName());
+    return rootComponentMatches(bin, first, metaName.constData());
+}
+
+// Trash contents remain selectable for deletion; the trash directory itself,
+// metadata and other protected entries can only be browsed, not selected.
 inline bool readOnlyLocalEntry(const QString &root, const QString &trash, const QString &path, bool allowAdds = false, bool allowKobo = false) {
     const QString item = QDir::cleanPath(QFileInfo(path).absoluteFilePath());
     const QString bin = QDir::cleanPath(QFileInfo(trash).absoluteFilePath());
+    if (isTrashMetadataPath(bin, item)) return true;
     const bool insideTrash = item != bin && pathWithin(item, bin);
     return protectedLocalPath(root, item, allowAdds, allowKobo) && !insideTrash;
 }

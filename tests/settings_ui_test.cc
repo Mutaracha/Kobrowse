@@ -541,6 +541,102 @@ class SettingsUiTest {
         require(QFile::remove(stored.fileName()) && QDir().rmdir(w.m_trash)
                 && QDir().rmdir(system) && QDir().rmdir(nested) && QDir().rmdir(w.m_root + "/visible"), "remove isolated fixtures");
     }
+    static void testTrashRestore(KobrowseWindow &w) {
+        const QString sourceDir = w.m_root + "/restore-source";
+        const QString source = sourceDir + "/restore.txt";
+        require(QDir().mkdir(sourceDir), "restore source directory fixture");
+        QFile original(source); require(original.open(QIODevice::WriteOnly) && original.write("restore me") == 10,
+                                        "restore source file fixture"); original.close();
+        struct utimbuf oldDate; oldDate.actime = oldDate.modtime = 1000000000;
+        require(::utime(QFile::encodeName(source).constData(), &oldDate) == 0, "set original modification date");
+        QString error, warning; bool wrapped = false;
+        require(moveEntryToTrash(w.m_root, w.m_trash, source, error, false, false, nullptr, &wrapped, &warning)
+                && !wrapped, "move restore fixture to trash");
+        QFileInfoList entries; require(operationEntries(w.m_trash, entries), "read trash restore fixture");
+        QString trashed;
+        for (const QFileInfo &entry : entries) {
+            if (isTrashMetadataPath(w.m_trash, entry.absoluteFilePath())) continue;
+            TrashEntryMetadata metadata; bool found = false; QString metadataError;
+            if (loadTrashEntryMetadata(w.m_root, w.m_trash, entry.absoluteFilePath(), metadata, found, metadataError)
+                && found && metadata.originalPath == source) trashed = entry.absoluteFilePath();
+        }
+        require(!trashed.isEmpty() && QFileInfo(trashed).lastModified().toTime_t() > uint(oldDate.modtime),
+                "trash entry modification time is the deletion time");
+        QFile collision(source); require(collision.open(QIODevice::WriteOnly) && collision.write("keep") == 4,
+                                         "restore collision fixture"); collision.close();
+        w.m_path = sourceDir; w.openTrash();
+        QTreeWidgetItem *trashRow = nullptr;
+        for (int i = 0; i < w.m_list->topLevelItemCount(); ++i)
+            if (w.m_list->topLevelItem(i)->data(0, ROLE_PATH).toString() == trashed) trashRow = w.m_list->topLevelItem(i);
+        require(trashRow && trashRow->data(0, ROLE_DATE).toString()
+                == QFileInfo(trashed).lastModified().toString("dd.MM.yy\nhh:mm"),
+                "trash date column shows the changed mtime");
+        w.m_marked.insert(trashed); w.m_selectionOrder << trashed; w.m_menuRequested = true; w.updateActions();
+        bool restoreAction = false;
+        for (int i = 0; i < w.m_actions->topLevelItemCount(); ++i)
+            if (w.m_actions->topLevelItem(i)->data(0, Qt::UserRole).toInt() == KobrowseWindow::ActRestore) restoreAction = true;
+        require(restoreAction, "trash selection offers a restore action");
+        w.runMenuAction(KobrowseWindow::ActRestore);
+        const QString restoredPath = sourceDir + "/restore_1.txt";
+        QFile restored(restoredPath); QFile kept(source);
+        require(restored.open(QIODevice::ReadOnly) && restored.readAll() == "restore me"
+                && kept.open(QIODevice::ReadOnly) && kept.readAll() == "keep"
+                && !QFileInfo(trashed).exists(), "restore action returns file and resolves conflicts without overwrite");
+        restored.close(); kept.close();
+        require(w.m_footerNotice->text().contains(QString::fromUtf8("Восстановлено: 1")), "restore result is reported");
+        require(QFile::remove(restoredPath) && QFile::remove(source) && QDir().rmdir(sourceDir), "remove restore fixtures");
+        require(QDir().rmdir(trashMetadataDirectoryPath(w.m_trash)), "remove empty metadata directory fixture");
+        w.m_path = w.m_root; w.m_trashReturn.clear(); w.clearSelection(); w.load();
+    }
+
+    static void testLegacyTrashPicker(KobrowseWindow &w) {
+        const QString destination = w.m_root + "/picked-restore-folder";
+        const QString source = w.m_root + "/legacy-picker-source.txt";
+        const QString trashed = w.m_trash + "/20250102-030405_picker-item.txt";
+        require(QDir().mkdir(destination), "legacy restore destination fixture");
+        QFile original(source); require(original.open(QIODevice::WriteOnly) && original.write("legacy data") == 11,
+                                        "legacy restore source fixture"); original.close();
+        QString error;
+        require(moveLocalEntry(w.m_root, source, trashed, error, true), "legacy entry without metadata fixture");
+        w.m_path = w.m_trash; w.m_trashReturn.clear(); w.clearSelection(); w.load();
+        w.m_marked.insert(trashed); w.m_selectionOrder << trashed; w.m_menuRequested = true; w.updateActions();
+        w.runMenuAction(KobrowseWindow::ActRestore);
+        require(w.m_restoreFolderPicker && w.m_path == w.m_root
+                && w.m_restorePendingPaths == (QStringList() << trashed),
+                "missing legacy restore location enters folder selection");
+        bool chooseHere = false, cancel = false;
+        for (int i = 0; i < w.m_actions->topLevelItemCount(); ++i) {
+            const int action = w.m_actions->topLevelItem(i)->data(0, Qt::UserRole).toInt();
+            if (action == KobrowseWindow::ActRestoreHere) chooseHere = true;
+            if (action == KobrowseWindow::ActCancelRestore) cancel = true;
+        }
+        require(chooseHere && cancel, "folder selection offers destination and cancel actions");
+        w.m_path = destination; w.load();
+        w.runMenuAction(KobrowseWindow::ActRestoreHere);
+        const QString restoredPath = destination + "/picker-item.txt";
+        QFile restored(restoredPath);
+        require(!w.m_restoreFolderPicker && QFileInfo(restoredPath).exists()
+                && restored.open(QIODevice::ReadOnly) && restored.readAll() == "legacy data"
+                && !QFileInfo(trashed).exists(), "selected destination receives a legacy entry");
+        restored.close(); require(QFile::remove(restoredPath), "remove picker restore result");
+
+        const QString cancelSource = w.m_root + "/legacy-cancel-source.txt";
+        const QString cancelEntry = w.m_trash + "/20250102-030406_cancel-item.txt";
+        QFile cancelFile(cancelSource); require(cancelFile.open(QIODevice::WriteOnly) && cancelFile.write("keep") == 4,
+                                                "legacy cancel source fixture"); cancelFile.close();
+        require(moveLocalEntry(w.m_root, cancelSource, cancelEntry, error, true), "legacy cancel entry fixture");
+        w.m_path = w.m_trash; w.m_trashReturn.clear(); w.clearSelection(); w.load();
+        w.m_marked.insert(cancelEntry); w.m_selectionOrder << cancelEntry; w.m_menuRequested = true; w.updateActions();
+        w.runMenuAction(KobrowseWindow::ActRestore);
+        require(w.m_restoreFolderPicker, "cancel case requests a restore folder");
+        w.cancelRestoreFolderSelection();
+        require(!w.m_restoreFolderPicker && w.m_path == w.m_trash && QFileInfo(cancelEntry).exists()
+                && w.m_marked.contains(cancelEntry), "cancel keeps the legacy entry selected in trash");
+        require(QFile::remove(cancelEntry) && QDir().rmdir(destination),
+                "remove legacy restore picker fixtures");
+        w.clearSelection(); w.m_trashReturn.clear(); w.m_path = w.m_root; w.load();
+    }
+
     static void slowChunkHook(OperationCancel *, qint64) { QThread::msleep(60); }
 
     // Отмена пакета: кнопка видна сразу, токен принадлежит запуску, уже готовые
@@ -1207,6 +1303,8 @@ public:
         testBrightness(w);
         testExtractAndLogging(w);
         testHiddenSystemDirectories(w);
+        testTrashRestore(w);
+        testLegacyTrashPicker(w);
         testFileOperations(w);
         w.openTrash(); QApplication::processEvents();
         require(w.m_emptyTrashButton->isVisible(), "empty trash button appears in trash");

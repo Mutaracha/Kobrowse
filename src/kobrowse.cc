@@ -2247,7 +2247,10 @@ public:
         m_trashButton = new ChromeButton(I_TRASH, QString(), m_toolbar);
         m_trashButton->setLargePlainIcon(true); m_trashButton->setIconScale(1.18); m_trashButton->setAccessibleName(u8("Открыть корзину")); m_trashButton->setFixedSize(chromeHeight, chromeHeight);
         m_trashButton->setVisible(TRASH_ENABLED); toolbar->addWidget(m_trashButton);
-        connect(m_trashButton, &QPushButton::clicked, [this]() { if (pathWithin(m_path, m_trash)) { m_path = m_trash; goUp(); } else openTrash(); });
+        connect(m_trashButton, &QPushButton::clicked, [this]() {
+            if (m_restoreFolderPicker) { cancelRestoreFolderSelection(); return; }
+            if (pathWithin(m_path, m_trash)) { m_path = m_trash; goUp(); } else openTrash();
+        });
         m_emptyTrashButton = new ChromeButton(I_TRASH, u8("Очистить корзину"), m_toolbar, true);
         m_emptyTrashButton->setObjectName(u8("emptyTrash"));
         m_emptyTrashButton->setFont(backFont); m_emptyTrashButton->setIconScale(1.5);
@@ -2257,8 +2260,14 @@ public:
         connect(m_emptyTrashButton, &QPushButton::clicked, [this]() { requestDeletion(2); });
         toolbar->addWidget(find); toolbar->addWidget(settings);
         connect(back, &QPushButton::clicked, [this]() { close(); });
-        connect(find, &QPushButton::clicked, [this]() { ksearch_open(); });
-        connect(settings, &QPushButton::clicked, [this]() { showSettings(true); });
+        connect(find, &QPushButton::clicked, [this]() {
+            if (m_restoreFolderPicker) cancelRestoreFolderSelection();
+            ksearch_open();
+        });
+        connect(settings, &QPushButton::clicked, [this]() {
+            if (m_restoreFolderPicker) cancelRestoreFolderSelection();
+            showSettings(true);
+        });
         lay->addWidget(m_toolbar);
 
         // Текущий путь остаётся видимым при прокрутке списка.
@@ -2467,6 +2476,9 @@ public:
                 m_holdFired = true; m_menuRequested = true; updateActions(); return;
             }
             if (m_holdPath.isEmpty()) return;
+            if (m_restoreFolderPicker) {
+                m_holdFired = true; m_menuRequested = true; updateActions(); return;
+            }
             for (int i = 0; i < m_list->topLevelItemCount(); ++i) {
                 QTreeWidgetItem *it = m_list->topLevelItem(i);
                 if (it->data(0, ROLE_PATH).toString() == m_holdPath) {
@@ -2936,6 +2948,12 @@ private:
                 klog(u8("tap list %1,%2 item=%3 long=%4")
                          .arg(vp.x()).arg(vp.y()).arg(it ? 1 : 0).arg(longTap));
             }
+            if (m_restoreFolderPicker) {
+                if (it && it->data(0, ROLE_PARENT).toBool()) goUp();
+                else if (it && it->data(0, ROLE_DIR).toBool()) onItem(it);
+                else if (it) showMessage(u8("В режиме выбора можно только открыть папку назначения"));
+                return;
+            }
             // Долгое нажатие — отметить; если уже что-то отмечено, короткое тоже отмечает
             if (longTap || !m_marked.isEmpty()) toggleMark(it);
             else onItem(it);
@@ -3058,14 +3076,16 @@ private:
         for (int i = 0; i < m_list->topLevelItemCount(); ++i) setMarkedLook(m_list->topLevelItem(i), false);
     }
 
-    enum MenuAction { ActCopy, ActCut, ActDelete, ActZip, ActHome, ActRename, ActPaste, ActClose, ActMkdir };
+    enum MenuAction { ActCopy, ActCut, ActDelete, ActZip, ActHome, ActRename, ActPaste, ActClose,
+                      ActMkdir, ActRestore, ActRestoreHere, ActCancelRestore };
 
     void placeActionMenu() {
         if (!m_actions) return;
         const QFontMetrics fm(m_actions->font());
         int widthNeeded = 0, heightNeeded = 6;
         const char *allLabels[] = { "Сделать домашней", "Вырезать", "Копировать", "Вставить",
-                                    "Архивировать", "Удалить", "Переименовать", "Создать папку", "Закрыть меню" };
+                                    "Архивировать", "Удалить", "Восстановить", "Восстановить сюда",
+                                    "Отменить восстановление", "Переименовать", "Создать папку", "Закрыть меню" };
         for (const char *label : allLabels) widthNeeded = qMax(widthNeeded, fm.width(u8(label)));
         for (int i = 0; i < m_actions->topLevelItemCount(); ++i)
             heightNeeded += m_actions->topLevelItem(i)->sizeHint(0).height();
@@ -3084,25 +3104,39 @@ private:
         const int separator = qMax(5, GAP / 2);
         QList<ActionMenuEntry> entries;
         const bool selected = !m_marked.isEmpty();
-        if (safeLocalPath(m_root, m_path) && writableLocalDirectory(m_root, m_path, ALLOW_ADDS, m_allowKobo))
-            entries << ActionMenuEntry(u8("Создать папку"), ActMkdir, row)
-                    << ActionMenuEntry(QString(), 0, separator, false);
-        if (selected) {
-            if (m_marked.size() == 1 && validHomeFolder(m_root, *m_marked.begin()))
-                entries << ActionMenuEntry(u8("Сделать домашней"), ActHome, row)
+        if (m_restoreFolderPicker) {
+            const bool canRestoreHere = safeLocalPath(m_root, m_path)
+                && writableLocalDirectory(m_root, m_path, ALLOW_ADDS, m_allowKobo)
+                && !pathWithin(m_path, m_trash);
+            entries << ActionMenuEntry(u8("Восстановить сюда"), ActRestoreHere, row, canRestoreHere)
+                    << ActionMenuEntry(QString(), 0, separator, false)
+                    << ActionMenuEntry(u8("Отменить восстановление"), ActCancelRestore, row);
+        } else {
+            if (safeLocalPath(m_root, m_path) && writableLocalDirectory(m_root, m_path, ALLOW_ADDS, m_allowKobo))
+                entries << ActionMenuEntry(u8("Создать папку"), ActMkdir, row)
                         << ActionMenuEntry(QString(), 0, separator, false);
-            entries << ActionMenuEntry(u8("Вырезать"), ActCut, row)
-                    << ActionMenuEntry(u8("Копировать"), ActCopy, row);
+            if (selected) {
+                if (m_path == m_trash)
+                    entries << ActionMenuEntry(u8("Восстановить"), ActRestore, row)
+                            << ActionMenuEntry(QString(), 0, separator, false);
+                else if (m_marked.size() == 1 && validHomeFolder(m_root, *m_marked.begin()))
+                    entries << ActionMenuEntry(u8("Сделать домашней"), ActHome, row)
+                            << ActionMenuEntry(QString(), 0, separator, false);
+                entries << ActionMenuEntry(u8("Вырезать"), ActCut, row)
+                        << ActionMenuEntry(u8("Копировать"), ActCopy, row);
+            }
+            if (!m_clip.isEmpty()) entries << ActionMenuEntry(u8("Вставить"), ActPaste, row);
+            if (selected) {
+                entries << ActionMenuEntry(QString(), 0, separator, false)
+                        << ActionMenuEntry(u8("Архивировать"), ActZip, row)
+                        << ActionMenuEntry(u8("Удалить"), ActDelete, row);
+                if (m_marked.size() == 1 && m_path != m_trash)
+                    entries << ActionMenuEntry(u8("Переименовать"), ActRename, row);
+            }
+            if (!entries.isEmpty() && entries.last().enabled)
+                entries << ActionMenuEntry(QString(), 0, separator, false);
+            entries << ActionMenuEntry(u8("Закрыть меню"), ActClose, row);
         }
-        if (!m_clip.isEmpty()) entries << ActionMenuEntry(u8("Вставить"), ActPaste, row);
-        if (selected) {
-            entries << ActionMenuEntry(QString(), 0, separator, false)
-                    << ActionMenuEntry(u8("Архивировать"), ActZip, row)
-                    << ActionMenuEntry(u8("Удалить"), ActDelete, row);
-            if (m_marked.size() == 1) entries << ActionMenuEntry(u8("Переименовать"), ActRename, row);
-        }
-        if (!entries.isEmpty() && entries.last().enabled) entries << ActionMenuEntry(QString(), 0, separator, false);
-        entries << ActionMenuEntry(u8("Закрыть меню"), ActClose, row);
         const bool changed = syncActionMenu(m_actions, entries);
         if (changed || !m_actions->isVisible()) placeActionMenu();
         if (!m_actions->isVisible()) { m_actions->show(); m_actions->raise(); }
@@ -3127,7 +3161,13 @@ private:
         case ActRename: startRename(); break;
         case ActMkdir: startCreateFolder(); break;
         case ActPaste: paste(); break;
-        case ActClose: clearSelection(); break;
+        case ActRestore: restoreSelectedFromTrash(); break;
+        case ActRestoreHere: restorePendingToCurrentFolder(); break;
+        case ActCancelRestore: cancelRestoreFolderSelection(); break;
+        case ActClose:
+            if (m_restoreFolderPicker) { m_menuRequested = true; updateActions(); }
+            else clearSelection();
+            break;
         default: break;
         }
     }
@@ -3353,6 +3393,118 @@ private:
         showMessage(u8("Создан архив: ") + QFileInfo(dest).fileName());
     }
 
+    QStringList selectedTrashPaths() const {
+        QStringList paths = m_selectionOrder;
+        for (const QString &path : m_marked) if (!paths.contains(path)) paths << path;
+        for (int i = paths.size() - 1; i >= 0; --i)
+            if (!m_marked.contains(paths.at(i))) paths.removeAt(i);
+        return paths;
+    }
+
+    void beginRestoreFolderSelection(const QStringList &paths) {
+        m_restorePendingPaths = paths;
+        m_restoreFolderPicker = true;
+        m_marked.clear(); m_selectionOrder.clear();
+        m_path = m_root;
+        m_menuRequested = true;
+        load();
+        showMessage(u8("У старой записи нет доступной исходной папки. Перейдите в папку назначения и выберите «Восстановить сюда»."));
+    }
+
+    void cancelRestoreFolderSelection() {
+        if (!m_restoreFolderPicker) return;
+        const QStringList pending = m_restorePendingPaths;
+        m_restorePendingPaths.clear(); m_restoreFolderPicker = false;
+        m_path = m_trash;
+        m_marked.clear(); m_selectionOrder.clear();
+        for (const QString &path : pending) {
+            QString entryName;
+            if (directTrashEntryName(m_trash, path, entryName) && safeLocalPath(m_root, path)
+                && QFileInfo(path).exists()) {
+                m_marked.insert(path); m_selectionOrder << path;
+            }
+        }
+        m_menuRequested = !m_marked.isEmpty();
+        load();
+        showMessage(u8("Выбор папки восстановления отменён"));
+    }
+
+    void restoreTrashPaths(const QStringList &paths, const QString &fallback) {
+        QSet<QString> failed;
+        int restoredCount = 0;
+        QString lastError, warnings;
+        for (const QString &path : paths) {
+            QString restoredPath, error, warning;
+            if (!restoreTrashEntry(m_root, m_trash, path, fallback, ALLOW_ADDS, m_allowKobo,
+                                  restoredPath, error, &warning)) {
+                failed.insert(path); lastError = error;
+                continue;
+            }
+            ++restoredCount;
+            removeClipboardTree(path);
+            if (!warning.isEmpty()) warnings = warnings.isEmpty() ? warning : warnings + u8("; ") + warning;
+        }
+        m_restoreFolderPicker = false; m_restorePendingPaths.clear();
+        m_path = m_trash;
+        m_marked = failed; m_selectionOrder.clear();
+        for (const QString &path : paths) if (failed.contains(path)) m_selectionOrder << path;
+        m_menuRequested = !failed.isEmpty();
+        ::sync();
+        klog(u8("trash restore total=%1 failed=%2").arg(restoredCount).arg(failed.size()));
+        load();
+        QString message = failed.isEmpty()
+            ? u8("Восстановлено: %1").arg(restoredCount)
+            : u8("Восстановлено: %1; не удалось: %2. %3").arg(restoredCount).arg(failed.size()).arg(lastError);
+        if (!warnings.isEmpty()) message += u8(". ") + warnings;
+        showMessage(message);
+    }
+
+    void restorePendingToCurrentFolder() {
+        if (!m_restoreFolderPicker) return;
+        const QString destination = QDir::cleanPath(QFileInfo(m_path).absoluteFilePath());
+        if (!safeLocalPath(m_root, destination) || !QFileInfo(destination).isDir()
+            || pathWithin(destination, m_trash)
+            || !writableLocalDirectory(m_root, destination, ALLOW_ADDS, m_allowKobo)) {
+            showMessage(u8("Эту папку нельзя использовать для восстановления"));
+            updateActions();
+            return;
+        }
+        const QStringList paths = m_restorePendingPaths;
+        restoreTrashPaths(paths, destination);
+    }
+
+    void restoreSelectedFromTrash() {
+        if (m_path != m_trash || m_marked.isEmpty()) return;
+        const QStringList paths = selectedTrashPaths();
+        if (paths.isEmpty()) return;
+        QString fallback;
+        const QString savedFolder = QDir::cleanPath(QFileInfo(m_trashReturn).absoluteFilePath());
+        if (!m_trashReturn.isEmpty() && safeLocalPath(m_root, savedFolder) && QFileInfo(savedFolder).isDir()
+            && !pathWithin(savedFolder, m_trash)
+            && writableLocalDirectory(m_root, savedFolder, ALLOW_ADDS, m_allowKobo)) fallback = savedFolder;
+
+        if (fallback.isEmpty()) {
+            for (const QString &path : paths) {
+                TrashEntryMetadata metadata; bool found = false; QString error;
+                if (!loadTrashEntryMetadata(m_root, m_trash, path, metadata, found, error)) {
+                    showMessage(error); return;
+                }
+                bool originalFolderAvailable = false;
+                if (found) {
+                    const QString originalDirectory = QFileInfo(metadata.originalPath).absolutePath();
+                    originalFolderAvailable = safeLocalPath(m_root, originalDirectory)
+                        && QFileInfo(originalDirectory).isDir()
+                        && writableLocalDirectory(m_root, originalDirectory, ALLOW_ADDS, m_allowKobo);
+                }
+                if (!originalFolderAvailable) {
+                    beginRestoreFolderSelection(paths);
+                    return;
+                }
+            }
+        }
+        restoreTrashPaths(paths, fallback);
+    }
+
     void openTrash() {
         if (!ensureTrashDirectory(m_root, m_trash)) {
             showMessage(u8("Корзина недоступна")); return;
@@ -3448,13 +3600,15 @@ private:
             if (!operationEntries(m_trash, entries)) {
                 showMessage(u8("Не удалось прочитать содержимое корзины")); return;
             }
-            for (const QFileInfo &item : entries) paths << item.absoluteFilePath();
+            for (const QFileInfo &item : entries)
+                if (!isTrashMetadataPath(m_trash, item.absoluteFilePath())) paths << item.absoluteFilePath();
         } else paths = m_deleteSnapshot;
         QSet<QString> failed;
         for (const QString &path : paths) {
             if (!mayDeleteLocalEntry(m_root, m_trash, path, ALLOW_ADDS, m_allowKobo) || !removeTreeNoFollow(m_root, path)) {
                 failed.insert(path); continue;
             }
+            if (QFileInfo(path).absolutePath() == m_trash) removeTrashEntryMetadata(m_root, m_trash, path);
             removeClipboardTree(path);
             m_marked.remove(path);
             m_selectionOrder.removeAll(path);
@@ -3474,25 +3628,32 @@ private:
             clearSelection(); showMessage(u8("Корзина недоступна")); return;
         }
         QSet<QString> remaining;
-        QString lastError;
+        QString lastError, warningSummary;
         const int total = m_marked.size();
         int wrappedCount = 0;
         for (const QString &src : m_marked) {
             if (isProtected(src) || !safeLocalPath(m_root, src)) {
                 remaining.insert(src); lastError = u8("Источник защищён или недоступен: ") + QFileInfo(src).fileName(); continue;
             }
-            QString error; bool wrapped = false;
-            if (!moveEntryToTrash(m_root, m_trash, src, error, ALLOW_ADDS, m_allowKobo, nullptr, &wrapped)) {
+            QString error, warning; bool wrapped = false;
+            if (!moveEntryToTrash(m_root, m_trash, src, error, ALLOW_ADDS, m_allowKobo, nullptr, &wrapped, &warning)) {
                 remaining.insert(src); lastError = error;
-            } else { removeClipboardTree(src); if (wrapped) ++wrappedCount; }
+            } else {
+                removeClipboardTree(src);
+                if (wrapped) ++wrappedCount;
+                if (!warning.isEmpty()) warningSummary = warningSummary.isEmpty() ? warning : warningSummary + u8("; ") + warning;
+            }
         }
         ::sync();
         klog(u8("trash move total=%1 failed=%2").arg(m_marked.size()).arg(remaining.size()));
         clearSelection();
         load();
-        if (!remaining.isEmpty()) showMessage(u8("Не удалено в корзину: %1 из %2. ").arg(remaining.size()).arg(total) + lastError);
-        else showMessage(wrappedCount ? u8("Удалено: %1. Длинные имена сохранены внутри папок в корзине: %2").arg(total).arg(wrappedCount)
-                                      : u8("Удалено в корзину: %1").arg(total));
+        QString message = !remaining.isEmpty()
+            ? u8("Не удалено в корзину: %1 из %2. ").arg(remaining.size()).arg(total) + lastError
+            : wrappedCount ? u8("Удалено: %1. Длинные имена сохранены внутри папок в корзине: %2").arg(total).arg(wrappedCount)
+                           : u8("Удалено в корзину: %1").arg(total);
+        if (!warningSummary.isEmpty()) message += u8(". ") + warningSummary;
+        showMessage(message);
     }
 
     void updateSortHeader() {
@@ -3508,7 +3669,7 @@ private:
 
     // Прочитать текущую папку и заполнить список
     void load() {
-        m_emptyTrashButton->setVisible(m_path == m_trash);
+        m_emptyTrashButton->setVisible(m_path == m_trash && !m_restoreFolderPicker);
         m_deviceStatus->refresh();
         m_pathLabel->setPath(m_root, m_path);
         m_fileCount = 0; m_dirCount = 0; m_pageIndex = 0; m_pageStarts.clear();
@@ -3527,7 +3688,9 @@ private:
         const QFileInfoList qtEntries = browserQtEntries(dir, m_showHidden);
         QFileInfoList entries = completeBrowserEntries(dir, qtEntries, m_showHidden);
         for (int i = entries.size() - 1; i >= 0; --i)
-            if (hideRootBrowserDirectory(m_root, entries.at(i))) entries.removeAt(i);
+            if (hideRootBrowserDirectory(m_root, entries.at(i))
+                || (m_path == m_trash && isTrashMetadataPath(m_trash, entries.at(i).absoluteFilePath())))
+                entries.removeAt(i);
         sortBrowserEntries(entries, m_sort, m_sortAscending);
         if (m_path == m_root && !m_rootDiagLogged) {
             m_rootDiagLogged = true;
@@ -3573,13 +3736,18 @@ private:
             if (isDir) ++m_dirCount; else ++m_fileCount;
             const QString path = fi.absoluteFilePath();
             it->setText(0, fi.fileName()); // имя целиком, с расширением; папки — полужирным
-            QString detail = fi.lastModified().toString(u8("dd.MM.yyyy hh:mm"));
+            QDateTime displayedDate = fi.lastModified();
+            if (m_path == m_trash) {
+                const QDateTime legacyDate = legacyTrashDeletionTime(fi.fileName());
+                if (legacyDate.isValid()) displayedDate = legacyDate;
+            }
+            QString detail = displayedDate.toString(u8("dd.MM.yyyy hh:mm"));
             if (!isDir && !fi.isSymLink()) detail += u8("  ·  ") + humanSize(fi.size());
             if (fi.isSymLink()) detail += u8("  ·  → ") + fi.symLinkTarget();
             const bool readOnly = readOnlyLocalEntry(m_root, m_trash, path, ALLOW_ADDS, m_allowKobo);
             if (readOnly) detail += u8("  ·  защищено");
             it->setData(0, ROLE_DETAIL, detail);
-            it->setData(0, ROLE_DATE, fi.lastModified().toString(u8("dd.MM.yy\nhh:mm")));
+            it->setData(0, ROLE_DATE, displayedDate.toString(u8("dd.MM.yy\nhh:mm")));
             it->setData(0, ROLE_SIZE, isDir ? QString() : fi.isSymLink() ? u8("—") : humanSize(fi.size()));
             it->setData(0, ROLE_PATH, path);
             it->setData(0, ROLE_DIR, isDir);
@@ -4209,7 +4377,8 @@ private:
     bool m_overlayHidePending = false;  // экран работы ждёт поднятия пальца
     CopyChunkHook m_pasteHook = nullptr; // тестовое замедление копирования
     QString       m_holdPath, m_operationDetail;
-    QStringList   m_deleteSnapshot;
+    QStringList   m_deleteSnapshot, m_restorePendingPaths;
+    bool          m_restoreFolderPicker = false;
     bool          m_menuTouch = false;
     int           m_menuScrollStart = 0;
     QWidget *m_pickerShade = nullptr; // shared shade for confirmation dialogs
