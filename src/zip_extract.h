@@ -1,6 +1,11 @@
 #ifndef KOBROWSE_ZIP_EXTRACT_H
 #define KOBROWSE_ZIP_EXTRACT_H
 #include <QString>
+#include <functional>
+
+#include "operation_cancel.h"
+
+using ZipExtractChunkHook = std::function<void(int, OperationCancel *)>;
 
 // Optional failure injection for isolated tests. A publish callback returns an
 // errno value (0 on success). Production always passes nullptr.
@@ -15,5 +20,8 @@ struct ZipExtractHooks {
 // collisions receive suffixes. On partial publication, error reports outputs
 // and the retained staging directory. Existing files are not overwritten.
 bool extractZipArchive(const QString &root, const QString &archive, QString &published,
-                       QString &error, bool allowAdds = false, const ZipExtractHooks *hooks = nullptr, bool allowKobo = false);
+                       QString &error, bool allowAdds = false, const ZipExtractHooks *hooks = nullptr,
+                       bool allowKobo = false, OperationCancel *cancel = nullptr,
+                       const ZipExtractChunkHook &chunkHook = ZipExtractChunkHook(),
+                       int *publishedCount = nullptr);
 #endif

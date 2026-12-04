@@ -416,7 +416,9 @@ int main(int argc, char **argv) {
                 "cancelled batch publishes only completed elements");
         require(QDir(destDir).entryList(QStringList() << ".kobrowse-copy-*", QDir::Dirs | QDir::Hidden).isEmpty(),
                 "cancelled batch leaves no staging directory");
-        require(stopped.summary.contains(QString::fromUtf8("Остановлено")), "batch reports the stop");
+        require(stopped.summary.contains(QString::fromUtf8("Отменено пользователем"))
+                && stopped.detail.isEmpty(),
+                "cancelled batch reports concise user cancellation without technical warnings");
         batchCancel.finish();
         require(!batchCancel.request(), "finished batch ignores a late tap");
 

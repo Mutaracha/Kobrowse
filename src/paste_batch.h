@@ -24,7 +24,8 @@ struct PasteRequest {
 
 struct PasteOutcome {
     QString summary;    // короткий итог для нижнего колонтитула
-    QString detail;     // подробный список: не выполнено и выполнено
+    QString detail;     // краткий список ошибок для UI (без технических путей)
+    QString errorLog;   // полная техническая сводка ошибок для errors.log
     QStringList remaining; // при cut — что осталось в буфере
     int done;
     int alreadyHere;
@@ -37,6 +38,10 @@ struct PasteOutcome {
 
 namespace PasteBatch {
 inline QString sourceLabel(const QString &path) { return QFileInfo(path).fileName(); }
+inline QString conciseError(const QString &raw) {
+    const QString head = raw.section(QLatin1Char(';'), 0, 0).trimmed();
+    return head.isEmpty() ? QString::fromUtf8("ошибка операции") : head;
+}
 
 inline QString uniqueName(const QString &dir, const QString &name, bool isDir) {
     QString base = name, ext;
@@ -55,28 +60,29 @@ inline QString uniqueName(const QString &dir, const QString &name, bool isDir) {
 // остановлен: уже завершённые элементы остаются, текущий публикуется целиком.
 inline PasteOutcome runPaste(const PasteRequest &request, OperationCancel *cancel) {
     PasteOutcome out;
-    QStringList completed, failed;
+    QStringList completedNames, uiFailed, logErrors;
     bool warned = false;
     const QString prefix = request.cut ? QString::fromUtf8("Перемещено")
                                        : QString::fromUtf8("Скопировано");
+    const QString opTag = request.cut ? QString::fromUtf8("move") : QString::fromUtf8("copy");
     for (int i = 0; i < request.sources.size(); ++i) {
         const QString source = request.sources.at(i);
         if (cancel && cancel->requested()) {
             out.cancelled = true;
             out.remaining << request.sources.mid(i);
-            for (int j = i; j < request.sources.size(); ++j)
-                failed << request.sources.at(j) + QString::fromUtf8(" — остановлено, не выполнялось");
             break;
         }
         QString error;
         const QFileInfo info(source);
+        const QString name = PasteBatch::sourceLabel(source);
         if (!safeLocalPath(request.root, source)
             || readOnlyLocalEntry(request.root, request.trash, source,
                                   request.allowAdds, request.allowKobo)) {
             ++out.failed;
             warned = true;
             out.remaining << source;
-            failed << source + QString::fromUtf8(" — недоступный или защищённый путь: ") + info.fileName();
+            uiFailed << name + QString::fromUtf8(" — нет доступа или защищён");
+            logErrors << QString::fromUtf8("paste %1 denied: %2").arg(opTag, source);
             continue;
         }
         const bool isDir = info.isDir();
@@ -84,7 +90,8 @@ inline PasteOutcome runPaste(const PasteRequest &request, OperationCancel *cance
             ++out.failed;
             warned = true;
             out.remaining << source;
-            failed << source + QString::fromUtf8(" — папку нельзя вставить в саму себя");
+            uiFailed << name + QString::fromUtf8(" — нельзя вставить папку в себя");
+            logErrors << QString::fromUtf8("paste %1 into self: %2 -> %3").arg(opTag, source, request.directory);
             continue;
         }
         if (request.cut && info.absolutePath() == request.directory) { ++out.alreadyHere; continue; }
@@ -92,27 +99,22 @@ inline PasteOutcome runPaste(const PasteRequest &request, OperationCancel *cance
             if (cancel && cancel->requested()) {
                 out.cancelled = true;
                 out.remaining << request.sources.mid(i);
-                for (int j = i; j < request.sources.size(); ++j)
-                    failed << request.sources.at(j) + QString::fromUtf8(" — остановлено, не выполнялось");
                 break;
             }
             ++out.failed;
             warned = true;
             out.remaining << source;
-            failed << source + QString::fromUtf8(" — не удалось скопировать: ссылка или недоступный файл в ")
-                      + info.fileName();
+            uiFailed << name + QString::fromUtf8(" — содержит ссылку или недоступный файл");
+            logErrors << QString::fromUtf8("paste copy unsafe/unreadable tree: %1").arg(source);
             continue;
         }
         const QString destination = PasteBatch::uniqueName(request.directory, info.fileName(), isDir);
+        const QString destName = QFileInfo(destination).fileName();
         bool ok;
         if (request.cut) {
-            // Переименование в пределах тома: исходник исчезает только вместе
-            // с появлением элемента под новым именем. Отмена перед вызовом.
             if (cancel && cancel->requested()) {
                 out.cancelled = true;
                 out.remaining << request.sources.mid(i);
-                for (int j = i; j < request.sources.size(); ++j)
-                    failed << request.sources.at(j) + QString::fromUtf8(" — остановлено, не выполнялось");
                 break;
             }
             ok = moveLocalEntry(request.root, source, destination, error, false,
@@ -124,51 +126,60 @@ inline PasteOutcome runPaste(const PasteRequest &request, OperationCancel *cance
         if (ok) {
             if (request.cut && QFileInfo(source).absolutePath() == QDir::cleanPath(QFileInfo(request.trash).absoluteFilePath())
                 && !removeTrashEntryMetadata(request.root, request.trash, source))
-                error = QString::fromUtf8("Элемент перемещён из корзины, но его запись о восстановлении осталась");
+                error = QString::fromUtf8("Запись корзины не удалена");
             ++out.done;
-            completed << source + QString::fromUtf8(" → ") + destination;
-            if (!error.isEmpty()) { warned = true; failed << error; }
+            completedNames << destName;
+            if (!error.isEmpty()) {
+                warned = true;
+                uiFailed << destName + QString::fromUtf8(" — ") + PasteBatch::conciseError(error);
+                logErrors << QString::fromUtf8("paste %1 warning (%2 -> %3): %4").arg(opTag, source, destination, error);
+            }
         } else if (cancel && cancel->requested()) {
             // Запрос пришёл во время публикации. Элемент либо уже опубликован
-            // целиком, либо не появился вовсе; отменой это не переименовывается.
+            // целиком, либо не появился вовсе; при отмене не засоряем UI
+            // техническими предупреждениями.
             out.cancelled = true;
             out.stopped = true;
             if (QFileInfo(destination).exists()) {
                 ++out.done;
-                completed << source + QString::fromUtf8(" → ") + destination
-                          + QString::fromUtf8(" (успел завершиться)");
+                completedNames << destName;
                 out.remaining << request.sources.mid(i + 1);
             } else {
                 out.remaining << request.sources.mid(i);
-                failed << source + QString::fromUtf8(" — остановлено, не опубликовано");
             }
-            for (int j = i + 1; j < request.sources.size(); ++j)
-                failed << request.sources.at(j) + QString::fromUtf8(" — остановлено, не выполнялось");
+            if (error.contains(QString::fromUtf8("временная папка")))
+                logErrors << QString::fromUtf8("paste %1 cancel cleanup (%2): %3").arg(opTag, source, error);
             break;
         } else {
             ++out.failed;
             out.remaining << source;
-            failed << source + QString::fromUtf8(" — ") + error;
+            uiFailed << name + QString::fromUtf8(" — ") + PasteBatch::conciseError(error);
+            logErrors << QString::fromUtf8("paste %1 failed (%2 -> %3): %4").arg(opTag, source, destination, error);
         }
     }
     ::sync();
-    if (!failed.isEmpty()) {
-        out.detail = QString::fromUtf8("Не выполнено или предупреждения:\n") + failed.join(QString::fromUtf8("\n"));
-        if (!completed.isEmpty())
-            out.detail += QString::fromUtf8("\n\nВыполнено:\n") + completed.join(QString::fromUtf8("\n"));
+    if (!logErrors.isEmpty()) out.errorLog = logErrors.join(QString::fromUtf8(" | "));
+    if (!uiFailed.isEmpty()) {
+        out.detail = QString::fromUtf8("Ошибки:\n") + uiFailed.join(QString::fromUtf8("\n"));
+        if (!completedNames.isEmpty())
+            out.detail += QString::fromUtf8("\nВыполнено: ") + completedNames.join(QString::fromUtf8(", "));
     }
     if (out.cancelled) {
-        out.summary = QString::fromUtf8("Остановлено. %1: %2%3").arg(prefix).arg(out.done)
-                          .arg(out.failed ? QString::fromUtf8("; не выполнено: %1").arg(out.remaining.size())
-                                          : QString());
+        if (out.done == 0 && out.failed == 0) {
+            out.summary = QString::fromUtf8("Отменено пользователем");
+        } else {
+            out.summary = QString::fromUtf8("Отменено пользователем. %1: %2%3").arg(prefix).arg(out.done)
+                              .arg(out.failed ? QString::fromUtf8("; ошибок: %1").arg(out.failed)
+                                              : QString());
+        }
     } else if (!out.remaining.isEmpty()) {
-        out.summary = QString::fromUtf8("Не выполнено: %1 из %2. Подробности выше")
+        out.summary = QString::fromUtf8("Не выполнено: %1 из %2")
                           .arg(out.remaining.size()).arg(out.done + out.alreadyHere + out.remaining.size());
     } else if (warned) {
-        out.summary = QString::fromUtf8("Выполнено с предупреждением; подробности выше");
+        out.summary = QString::fromUtf8("Выполнено с предупреждением");
     } else if (out.alreadyHere) {
         out.summary = out.done
-            ? QString::fromUtf8("Перемещено: %1; уже в этой папке: %2").arg(out.done).arg(out.alreadyHere)
+            ? QString::fromUtf8("Перемещено: %1; уже здесь: %2").arg(out.done).arg(out.alreadyHere)
             : QString::fromUtf8("Уже в этой папке: %1").arg(out.alreadyHere);
     } else {
         out.summary = QString::fromUtf8("%1: %2").arg(prefix).arg(out.done);

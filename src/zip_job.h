@@ -9,6 +9,7 @@
 #include <memory>
 
 #include "operation_cancel.h"
+#include "zip_extract.h"
 #include "zip_writer.h"
 
 struct ZipCreateRequest {
@@ -25,6 +26,7 @@ struct ZipCreateOutcome {
     QString destination;
     QString summary;
     QString detail;
+    QString errorLog;
     bool published;
     bool cancelled;
     bool suspended;
@@ -53,6 +55,54 @@ private:
     std::shared_ptr<OperationCancel> token_;
     mutable QMutex mutex_;
     ZipCreateOutcome outcome_;
+    bool hasOutcome_;
+    static std::atomic<int> active_;
+};
+
+struct ZipExtractRequest {
+    QString root;
+    QString archive;
+    bool allowAdds;
+    bool allowKobo;
+    const ZipExtractHooks *hooks;
+    ZipExtractChunkHook chunkHook;
+    ZipExtractRequest() : allowAdds(false), allowKobo(false), hooks(nullptr) {}
+};
+
+struct ZipExtractOutcome {
+    QString archive;
+    QString publishedDir;
+    QString summary;
+    QString detail;
+    QString errorLog;
+    int publishedCount;
+    bool ok;
+    bool cancelled;
+    bool suspended;
+    ZipExtractOutcome() : publishedCount(0), ok(false), cancelled(false), suspended(false) {}
+};
+
+ZipExtractOutcome runZipExtract(const ZipExtractRequest &request, OperationCancel *cancel);
+
+// Выполняет проверку и распаковку ZIP в отдельном потоке с отменой, защитой
+// от автосна и остановкой перед передачей накопителя по USB.
+class ZipExtractRunner : public QThread {
+public:
+    explicit ZipExtractRunner(const ZipExtractRequest &request, QObject *parent = nullptr);
+    ~ZipExtractRunner();
+    std::shared_ptr<OperationCancel> cancel() const { return token_; }
+    void requestCancel() { token_->request(); }
+    bool hasOutcome() const;
+    ZipExtractOutcome outcome() const;
+    static int activeJobs() { return active_.load(); }
+    static void cancelAll();
+protected:
+    void run() override;
+private:
+    ZipExtractRequest request_;
+    std::shared_ptr<OperationCancel> token_;
+    mutable QMutex mutex_;
+    ZipExtractOutcome outcome_;
     bool hasOutcome_;
     static std::atomic<int> active_;
 };

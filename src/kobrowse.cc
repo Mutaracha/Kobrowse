@@ -109,6 +109,7 @@ static const int   SWIPE_PX     = 40;  // сдвиг пальца больше �
 static const char *KOBROWSE_TRASH   = "/mnt/onboard/.kobrowse_trash"; // корзина (папка с точкой — Nickel её не индексирует)
 static const char *KOBROWSE_LOG     = "/mnt/onboard/.adds/kobrowse/logs/kobrowse.log";
 static const char *KOBROWSE_SLEEP_LOG = "/mnt/onboard/.adds/kobrowse/logs/sleep.log";
+static const char *KOBROWSE_ERROR_LOG = "/mnt/onboard/.adds/kobrowse/logs/errors.log";
 static const int   LOG_EVENTS   = 0;   // сколько событий окна записать в лог (отладка)
 
 // Функции Nickel (libnickel), загружаются при старте плагина
@@ -150,11 +151,79 @@ static const CfgKey CFG_KEYS[] = {
 // Значение по умолчанию для ключа kobrowse.ini
 static QString defaultListFont() {
     const QStringList available = QFontDatabase().families();
-    const char *preferred[] = { "Avenir", "Avenir Next" };
+    const char *preferred[] = { "Avenir Next", "Avenir" };
     for (const char *name : preferred)
         for (const QString &family : available)
             if (family.compare(u8(name), Qt::CaseInsensitive) == 0) return family;
     return QString(); // Kobo's current UI font if neither family is installed.
+}
+
+// Скрывает в настройках дубликаты (в т.ч. системный алиас «Kobo», дублирующий
+// Georgia), системные латинские гарнитуры Kobo без кириллицы и CJK-шрифты с
+// полноширинными заменителями кириллицы. Оставляет Avenir / Avenir Next,
+// Georgia, IBM Plex и пользовательские кириллические шрифты без повторов.
+static bool isExcludedKoboFontFamily(const QString &raw) {
+    const QString base = raw.section(QLatin1Char('['), 0, 0).trimmed();
+    if (base.isEmpty()) return true;
+    const char *exact[] = {
+        "Kobo", "Kobo Nickel", "KoboNickel",
+        "AR UDJingxihei",
+        "KBJ-UDKakugo Pr6N M", "KBJ-UDKakugoPr6N-M",
+        "KBJ-TsukuMin Pr6N RB", "KBJ-TsukuMinPr6N-RB",
+        "Kobo UD Kakugo", "UD Kakugo",
+        "Rakuten Sans", "Rakuten Sans UI App", "RakutenSansUIApp",
+        "Rakuten Serif", "Rakuten Serif App", "RakutenSerifApp",
+        "Amasis", "OpenDyslexic", "Malabar",
+        "Gothic MB101", "Ryumin",
+        "Caecilia", "PMN Caecilia", "Gill Sans", "GilSans"
+    };
+    for (const char *item : exact)
+        if (base.compare(u8(item), Qt::CaseInsensitive) == 0) return true;
+    if (base.startsWith(u8("KBJ-"), Qt::CaseInsensitive)
+        || base.startsWith(u8("Rakuten"), Qt::CaseInsensitive))
+        return true;
+    return false;
+}
+
+static bool isCoreCyrillicFontFamily(const QString &raw) {
+    const QString base = raw.section(QLatin1Char('['), 0, 0).trimmed();
+    if (base.compare(u8("Avenir Next"), Qt::CaseInsensitive) == 0
+        || base.compare(u8("Avenir"), Qt::CaseInsensitive) == 0
+        || base.compare(u8("Georgia"), Qt::CaseInsensitive) == 0
+        || base.startsWith(u8("IBM Plex"), Qt::CaseInsensitive))
+        return true;
+    return false;
+}
+
+static QStringList filterSelectableListFonts(
+    const QStringList &rawFamilies,
+    const std::function<bool(const QString &)> &supportsCyrillic = std::function<bool(const QString &)>()) {
+    bool hasAvenirNext = false;
+    for (const QString &family : rawFamilies) {
+        const QString base = family.section(QLatin1Char('['), 0, 0).trimmed();
+        if (base.compare(u8("Avenir Next"), Qt::CaseInsensitive) == 0) {
+            hasAvenirNext = true;
+            break;
+        }
+    }
+    QFontDatabase db;
+    QSet<QString> seen;
+    QStringList result;
+    for (const QString &family : rawFamilies) {
+        const QString trimmed = family.trimmed();
+        const QString base = trimmed.section(QLatin1Char('['), 0, 0).trimmed();
+        if (base.isEmpty() || isExcludedKoboFontFamily(base)) continue;
+        if (hasAvenirNext && base.compare(u8("Avenir"), Qt::CaseInsensitive) == 0) continue;
+        const bool cyrillic = isCoreCyrillicFontFamily(base)
+            || (supportsCyrillic ? supportsCyrillic(trimmed)
+                                 : db.writingSystems(trimmed).contains(QFontDatabase::Cyrillic));
+        if (!cyrillic) continue;
+        const QString key = base.toLower();
+        if (seen.contains(key)) continue;
+        seen.insert(key);
+        result << trimmed;
+    }
+    return result;
 }
 static QString cfgDefault(const QString &key) {
     if (key == u8("list_font")) return defaultListFont();
@@ -337,6 +406,13 @@ static void loadConfig() {
     KEY_FONT_PX = 0; FUNC_PX = 0;
     SEARCH_LIST_PX = ptToPx(10); SEARCH_LIST_FONT.clear();
     LIST_FONT   = canUpdate ? configValue(st, u8("list_font"), cfgDefault(u8("list_font"))).toString().trimmed() : cfgDefault(u8("list_font"));
+    if (LIST_FONT.isEmpty() || LIST_FONT.compare(u8("Kobo"), Qt::CaseInsensitive) == 0
+        || LIST_FONT.compare(u8("Avenir"), Qt::CaseInsensitive) == 0) {
+        const QString resolved = defaultListFont();
+        if (!resolved.isEmpty() && (LIST_FONT.isEmpty() || LIST_FONT.compare(u8("Kobo"), Qt::CaseInsensitive) == 0
+                                    || resolved.compare(u8("Avenir Next"), Qt::CaseInsensitive) == 0))
+            LIST_FONT = resolved;
+    }
     BTN_FONT.clear();
     SHOW_HIDDEN = num("show_hidden", 1, 0, 1) != 0;
     TRASH_ENABLED = num("trash_enabled", 1, 0, 1) != 0;
@@ -378,6 +454,11 @@ static void klog(const QString &msg) {
 static void sleeplog(const QString &msg) {
     if (!isSleepLoggingEnabled()) return;
     appendLogLineToPath(u8(KOBROWSE_SLEEP_LOG), msg);
+}
+// Ошибки и срывы операций пишутся в отдельный журнал вне зависимости от
+// настройки логирования (с сохранением защиты при передаче тома по USB).
+static void errlog(const QString &msg) {
+    appendLogLineToPath(u8(KOBROWSE_ERROR_LOG), msg);
 }
 
 // Размер файла в читаемом виде
@@ -443,6 +524,46 @@ static BrowserColumns browserColumns(int width, const QFont &listFont) {
     }
     BrowserColumns result = { qMax(1, width - date - size), date, size };
     return result;
+}
+
+// Единый шрифт интерфейса и меню: Avenir Next / Avenir (с поддержкой кириллицы
+// на Kobo), а не латинские Kobo Nickel / Rakuten Sans UI App, которые приводят
+// к посимвольному откату кириллицы в полноширинные CJK-шрифты.
+static QFont avenirFont() {
+    const QStringList families = QFontDatabase().families();
+    const char *preferred[] = { "Avenir Next", "Avenir" };
+    for (const char *name : preferred)
+        for (const QString &family : families)
+            if (family.compare(u8(name), Qt::CaseInsensitive) == 0) {
+                QFont f(family);
+                f.setStyleHint(QFont::SansSerif);
+                return f;
+            }
+    QFont fallback;
+    fallback.setStyleHint(QFont::SansSerif);
+    return fallback;
+}
+
+// Единый шрифт заголовков окон и разделов: Georgia.
+static QFont georgiaFont() {
+    const QStringList families = QFontDatabase().families();
+    for (const QString &family : families)
+        if (family.compare(u8("Georgia"), Qt::CaseInsensitive) == 0) {
+            QFont f(family);
+            f.setStyleHint(QFont::Serif);
+            return f;
+        }
+    QFont fallback(u8("Georgia"));
+    fallback.setStyleHint(QFont::Serif);
+    return fallback;
+}
+
+static QFont sansFont() {
+    const QStringList fam = QFontDatabase().families();
+    if (!BTN_FONT.isEmpty())
+        for (const QString &f : fam)
+            if (f.compare(BTN_FONT, Qt::CaseInsensitive) == 0) return QFont(f);
+    return avenirFont();
 }
 
 // Контрастные пиктограммы и двухстрочные сведения удобны на e-ink.
@@ -530,7 +651,7 @@ public:
                 p->drawPath(book);
                 QString ext = QFileInfo(idx.data().toString()).suffix().toUpper();
                 if (ext.isEmpty()) ext = u8("TXT");
-                QFont badge(u8("Sans Serif")); badge.setWeight(QFont::Black);
+                QFont badge = avenirFont(); badge.setWeight(QFont::Bold);
                 int badgeSize = qMax(8, qRound(sz * .30)); badge.setPixelSize(badgeSize);
                 while (badgeSize > 8 && QFontMetrics(badge).width(ext) > box.width() * .82) badge.setPixelSize(--badgeSize);
                 p->setFont(badge);
@@ -663,30 +784,6 @@ private:
     QHBoxLayout *m_layout;
     QVector<QPushButton *> m_columns;
 };
-
-// Рубленый шрифт Kobo для кнопок: Kobo Nickel (шрифт интерфейса), затем Avenir, иначе любой sans
-static QFont sansFont() {
-    const QStringList fam = QFontDatabase().families();
-    if (!BTN_FONT.isEmpty())                       // гарнитура из kobrowse.ini, если она есть на ридере
-        for (const QString &f : fam)
-            if (f.compare(BTN_FONT, Qt::CaseInsensitive) == 0) return QFont(f);
-    const char *pref[] = { "Kobo Nickel", "KoboNickel", "Avenir Next", "Avenir", "Rakuten Sans UI App" };
-    for (const char *name : pref)
-        for (const QString &f : fam)
-            if (f.compare(u8(name), Qt::CaseInsensitive) == 0) return QFont(f);
-    QFont f;
-    f.setStyleHint(QFont::SansSerif);
-    return f;
-}
-
-static QFont avenirFont() {
-    const QStringList families = QFontDatabase().families();
-    const char *preferred[] = { "Avenir", "Avenir Next" };
-    for (const char *name : preferred)
-        for (const QString &family : families)
-            if (family.compare(u8(name), Qt::CaseInsensitive) == 0) return QFont(family);
-    QFont fallback(u8("Sans Serif")); fallback.setStyleHint(QFont::SansSerif); return fallback;
-}
 
 // Иконки кнопок — рисуются линиями (QPainter), без файлов и шрифтов
 enum Icon { I_NONE, I_COPY, I_CUT, I_TRASH, I_INFO, I_DESELECT, I_FOLDER_UP, I_CHEV_UP, I_CHEV_DOWN,
@@ -2327,15 +2424,7 @@ public:
         lay->setSpacing(qMax(4, GAP / 2));
 
         m_deviceStatus = new DeviceStatusBar(this, u8("/sys/class/power_supply"), m_root);
-        QFont statusFont(u8("Sans Serif")); statusFont.setStyleHint(QFont::SansSerif);
-        const QStringList statusFamilies = QFontDatabase().families();
-        const char *statusPreferred[] = { "Avenir Next", "Avenir", "Rakuten Sans UI App", "Kobo Nickel" };
-        bool statusFound = false;
-        for (const char *name : statusPreferred) {
-            for (const QString &family : statusFamilies)
-                if (family.compare(u8(name), Qt::CaseInsensitive) == 0) { statusFont = QFont(family); statusFound = true; break; }
-            if (statusFound) break;
-        }
+        QFont statusFont = avenirFont();
         statusFont.setPixelSize(qMax(12, qRound(26 * SCREEN_DPI / 300.0)));
         m_deviceStatus->setStatusFont(statusFont);
         m_deviceStatus->setScale(SCREEN_DPI / 300.0);
@@ -2345,8 +2434,10 @@ public:
         QHBoxLayout *toolbar = new QHBoxLayout(m_toolbar);
         toolbar->setContentsMargins(0, 0, GAP, 0); toolbar->setSpacing(qMax(6, qRound(GAP * 2.25)));
         ChromeButton *back = new ChromeButton(I_BACK, u8("Закрыть Kobrowse"), m_toolbar);
-        QFont backFont = QFont(u8("Sans Serif")); backFont.setPixelSize(qMax(18, qRound(8 * SCREEN_DPI / 72.0)));
-        QFont exitFont = backFont; exitFont.setFamily(u8("Georgia")); exitFont.setStyleHint(QFont::Serif);
+        QFont toolbarFont = avenirFont();
+        toolbarFont.setPixelSize(qMax(18, qRound(8 * SCREEN_DPI / 72.0)));
+        QFont exitFont = georgiaFont();
+        exitFont.setPixelSize(toolbarFont.pixelSize());
         back->setObjectName(u8("exitKobrowse")); back->setFont(exitFont); back->setIconScale(1.5);
         back->setMinimumHeight(qMax(48, qRound(72 * SCREEN_DPI / 300.0)));
         back->setFixedWidth(QFontMetrics(exitFont).width(u8("Закрыть Kobrowse")) + qRound(ICON_PX * 1.5) + 36);
@@ -2374,9 +2465,9 @@ public:
         });
         m_emptyTrashButton = new ChromeButton(I_TRASH, u8("Очистить корзину"), m_toolbar, true);
         m_emptyTrashButton->setObjectName(u8("emptyTrash"));
-        m_emptyTrashButton->setFont(backFont); m_emptyTrashButton->setIconScale(1.5);
+        m_emptyTrashButton->setFont(toolbarFont); m_emptyTrashButton->setIconScale(1.5);
         m_emptyTrashButton->setMinimumHeight(chromeHeight);
-        m_emptyTrashButton->setFixedWidth(QFontMetrics(backFont).width(u8("Очистить корзину")) + qRound(ICON_PX * 1.5) + 36);
+        m_emptyTrashButton->setFixedWidth(QFontMetrics(toolbarFont).width(u8("Очистить корзину")) + qRound(ICON_PX * 1.5) + 36);
         m_emptyTrashButton->hide(); toolbar->insertWidget(toolbar->indexOf(home), m_emptyTrashButton);
         connect(m_emptyTrashButton, &QPushButton::clicked, [this]() { requestDeletion(2); });
         toolbar->addWidget(find); toolbar->addWidget(settings);
@@ -2550,23 +2641,42 @@ public:
         m_confirm->hide();
 
         m_workOverlay = new QWidget(this); m_workOverlay->setObjectName(u8("workOverlay"));
-        m_workOverlay->setStyleSheet(u8("QWidget#workOverlay{background-color:rgba(0,0,0,40);}"));
+        m_workOverlay->setStyleSheet(u8("QWidget#workOverlay{background-color:rgba(0,0,0,50);}"));
         QVBoxLayout *workLayout = new QVBoxLayout(m_workOverlay);
-        m_workText = new QLabel(m_workOverlay); m_workText->setFont(fMsg);
+        workLayout->setContentsMargins(GAP * 2, GAP * 2, GAP * 2, GAP * 2);
+        m_workCard = new QWidget(m_workOverlay);
+        m_workCard->setObjectName(u8("workCard"));
+        m_workCard->setMinimumWidth(qRound(380 * SCREEN_DPI / 300.0));
+        m_workCard->setStyleSheet(u8("QWidget#workCard{background:white;border:2px solid black;}"));
+        QVBoxLayout *cardLayout = new QVBoxLayout(m_workCard);
+        const int cardPadH = qMax(20, qRound(32 * SCREEN_DPI / 300.0));
+        const int cardPadV = qMax(18, qRound(26 * SCREEN_DPI / 300.0));
+        cardLayout->setContentsMargins(cardPadH, cardPadV, cardPadH, cardPadV);
+        cardLayout->setSpacing(qMax(14, qRound(20 * SCREEN_DPI / 300.0)));
+        m_workText = new QLabel(m_workCard);
+        QFont workInfoFont = fMsg; workInfoFont.setItalic(true);
+        m_workText->setFont(workInfoFont);
         m_workText->setAlignment(Qt::AlignCenter); m_workText->setWordWrap(true);
-        m_workText->setStyleSheet(u8("background:white;border:2px solid black;padding:20px;"));
-        // Кнопка отмены видна сразу, без задержки: она относится к запуску и
-        // проверяется по атомарному токену, а не по времени.
-        m_workCancel = new QPushButton(u8("Отменить"), m_workOverlay);
+        m_workText->setStyleSheet(u8("border:none;background:transparent;padding:0;"));
+        // Кнопка отмены видна сразу, без задержки, и контрастно отделена от
+        // курсивного текста состояния внутри общей карточки.
+        m_workCancel = new QPushButton(u8("Отменить"), m_workCard);
         m_workCancel->setObjectName(u8("workCancel"));
         m_workCancel->setAccessibleName(u8("Отменить операцию"));
-        m_workCancel->setFont(settingsButton);
-        m_workCancel->setMinimumSize(qRound(BTN_HEIGHT * 2.2), qRound(BTN_HEIGHT * 1.3));
-        m_workCancel->setStyleSheet(u8("QPushButton{background:white;border:2px solid black;padding:8px 24px;}"));
+        QFont cancelBtnFont = settingsButton; cancelBtnFont.setBold(true);
+        m_workCancel->setFont(cancelBtnFont);
+        m_workCancel->setMinimumSize(qRound(BTN_HEIGHT * 2.4), qRound(BTN_HEIGHT * 1.15));
+        m_workCancel->setStyleSheet(u8(
+            "QPushButton#workCancel{background:black;color:white;border:2px solid black;border-radius:6px;padding:10px 28px;}"
+            "QPushButton#workCancel:pressed{background:white;color:black;}"
+            "QPushButton#workCancel:disabled{background:#eeeeee;color:#444444;border:2px solid #666666;}"));
         m_workCancel->hide();
         connect(m_workCancel, &QPushButton::clicked, [this]() { requestPasteCancel(); });
-        workLayout->addStretch(1); workLayout->addWidget(m_workText, 0, Qt::AlignHCenter);
-        workLayout->addWidget(m_workCancel, 0, Qt::AlignHCenter); workLayout->addStretch(1);
+        cardLayout->addWidget(m_workText);
+        cardLayout->addWidget(m_workCancel, 0, Qt::AlignHCenter);
+        workLayout->addStretch(1);
+        workLayout->addWidget(m_workCard, 0, Qt::AlignHCenter);
+        workLayout->addStretch(1);
         m_workOverlay->hide();
         m_workTimer.setSingleShot(true);
         connect(&m_workTimer, &QTimer::timeout, this, [this]() {
@@ -2657,6 +2767,7 @@ public:
         klog(u8("window closed"));
         releasePaste();
         releaseZip();
+        releaseZipExtract();
         cancelBrightness(); qApp->removeEventFilter(this);
     }
     void resumeDeferredWork() { if (m_busy && m_work && !m_workTimer.isActive()) m_workTimer.start(600); }
@@ -2664,12 +2775,12 @@ public:
     // в безопасной точке; неполный элемент не публикуется, очистка временного
     // файла выполняется по возможности, а уже опубликованные элементы остаются.
     bool pasteRunning() const { return !m_paste.isNull(); }
-    bool zipRunning() const { return !m_zip.isNull(); }
+    bool zipRunning() const { return !m_zip.isNull() || !m_zipExtract.isNull(); }
     // Сигнал о сне только запрашивает остановку. Он не ждёт поток и не
     // гарантирует, что физический сон начнётся уже после его завершения.
     bool stopWorkForSleep() {
-        const bool stoppingZip = !m_zip.isNull();
-        if (!m_paste && !m_zip) return false;
+        const bool stoppingZip = !m_zip.isNull() || !m_zipExtract.isNull();
+        if (!m_paste && !m_zip && !m_zipExtract) return false;
         const bool accepted = requestPasteCancel();
         if (accepted)
             sleeplog(stoppingZip ? u8("sleep: zip stop requested") : u8("sleep: paste stop requested"));
@@ -2696,12 +2807,21 @@ protected:
         else connect(m_zip, &QThread::finished, m_zip, &QObject::deleteLater, Qt::QueuedConnection);
         m_zip = nullptr;
     }
+    void releaseZipExtract() {
+        if (!m_zipExtract) return;
+        disconnect(m_zipExtract, nullptr, this, nullptr);
+        m_zipExtract->requestCancel();
+        if (m_zipExtract->isFinished()) m_zipExtract->deleteLater();
+        else connect(m_zipExtract, &QThread::finished, m_zipExtract, &QObject::deleteLater, Qt::QueuedConnection);
+        m_zipExtract = nullptr;
+    }
     void closeEvent(QCloseEvent *event) override {
         m_allowKobo = false;
         m_ensure.stop(); m_setGeom.stop(); m_holdTimer.stop(); m_pageTimer.stop(); m_workTimer.stop();
         m_work = std::function<void()>(); m_busy = false;
         releasePaste();
         releaseZip();
+        releaseZipExtract();
         qApp->removeEventFilter(this); cancelBrightness();
         browserClosed(this);
         QWidget::closeEvent(event);
@@ -3218,13 +3338,15 @@ private:
         if (!m_actions) return;
         const QFontMetrics fm(m_actions->font());
         int widthNeeded = 0, heightNeeded = 6;
-        const char *allLabels[] = { "Сделать домашней", "Вырезать", "Копировать", "Вставить",
-                                    "Архивировать", "Удалить", "Восстановить", "Восстановить сюда",
-                                    "Отменить восстановление", "Переименовать", "Создать папку", "Закрыть меню" };
-        for (const char *label : allLabels) widthNeeded = qMax(widthNeeded, fm.width(u8(label)));
-        for (int i = 0; i < m_actions->topLevelItemCount(); ++i)
-            heightNeeded += m_actions->topLevelItem(i)->sizeHint(0).height();
-        const int w = qBound(1, widthNeeded + qMax(48, GAP * 2), qMax(1, width() - 2 * GAP));
+        for (int i = 0; i < m_actions->topLevelItemCount(); ++i) {
+            QTreeWidgetItem *item = m_actions->topLevelItem(i);
+            const QString label = item->text(0);
+            if (!label.isEmpty()) widthNeeded = qMax(widthNeeded, fm.width(label));
+            heightNeeded += item->sizeHint(0).height();
+        }
+        if (widthNeeded <= 0) widthNeeded = fm.width(u8("Закрыть меню"));
+        const int sidePad = qMax(36, qRound(40 * SCREEN_DPI / 300.0));
+        const int w = qBound(1, widthNeeded + sidePad, qMax(1, width() - 2 * GAP));
         const int top = qBound(0, m_pathLabel->mapTo(this, QPoint(0, m_pathLabel->height())).y(), qMax(0, height() - GAP - 1));
         const int h = qMin(qMax(1, height() - GAP - top), heightNeeded);
         const QRect geometry(width() - GAP - w, top, w, qMax(1, h));
@@ -3272,8 +3394,8 @@ private:
                 entries << ActionMenuEntry(QString(), 0, separator, false);
             entries << ActionMenuEntry(u8("Закрыть меню"), ActClose, row);
         }
-        const bool changed = syncActionMenu(m_actions, entries);
-        if (changed || !m_actions->isVisible()) placeActionMenu();
+        syncActionMenu(m_actions, entries);
+        placeActionMenu();
         if (!m_actions->isVisible()) { m_actions->show(); m_actions->raise(); }
     }
     void runMenuAction(int action) {
@@ -3409,7 +3531,7 @@ private:
         return request;
     }
     void startPaste() {
-        if (m_busy || m_clip.isEmpty() || m_paste || m_zip) return;
+        if (m_busy || m_clip.isEmpty() || m_paste || m_zip || m_zipExtract) return;
         // Kobalt мог загрузиться позже нас и занять символ canSuspend.
         ensureStandbyHook();
         if (!safeLocalPath(m_root, m_path) || !writableLocalDirectory(m_root, m_path, ALLOW_ADDS, m_allowKobo)) {
@@ -3442,16 +3564,17 @@ private:
         m_workOverlay->show(); m_workOverlay->raise(); m_workOverlay->repaint();
         m_paste->start();
     }
-    // Единственное действие отмены активного фонового потока (копирование или
-    // создание ZIP). Токен принадлежит запуску: касание от прошлой операции не
-    // может остановить новую.
+    // Единственное действие отмены активного фонового потока (копирование,
+    // создание ZIP или распаковка ZIP). Токен принадлежит запуску: касание от
+    // прошлой операции не может остановить новую.
     bool requestPasteCancel() {
         const bool accepted = (m_paste && m_paste->cancel()->request())
-                           || (m_zip && m_zip->cancel()->request());
+                           || (m_zip && m_zip->cancel()->request())
+                           || (m_zipExtract && m_zipExtract->cancel()->request());
         if (!accepted) return false;
         m_workCancel->setText(u8("Останавливаю…"));
         m_workCancel->setEnabled(false); m_workCancel->setDown(false);
-        m_workText->setText(u8("Останавливаю в безопасной точке…"));
+        m_workText->setText(u8("Останавливаю…"));
         m_workOverlay->repaint();
         return true;
     }
@@ -3484,16 +3607,17 @@ private:
         klog(u8("paste %1: completed=%2 failed=%3 cancelled=%4 suspended=%5")
              .arg(m_clipCut ? u8("move") : u8("copy")).arg(out.done).arg(out.failed)
              .arg(out.cancelled ? 1 : 0).arg(out.suspended ? 1 : 0));
-        // Подробности содержат имена и пути файлов: оставляем их только в UI.
-        // В журнале выше остаются агрегатные счётчики без пользовательских данных.
+        // Общий журнал отладки хранит только агрегатные счётчики без имён,
+        // а ошибки и срывы безусловно пишутся в отдельный errors.log.
+        if (!out.errorLog.isEmpty()) errlog(out.errorLog);
+        if (out.suspended)
+            errlog(u8("paste %1 suspended during operation: completed=%2 failed=%3")
+                   .arg(m_clipCut ? u8("move") : u8("copy")).arg(out.done).arg(out.failed));
         clearSelection(); load();
         if (!out.detail.isEmpty()) m_operationDetail = out.detail;
         if (out.suspended) {
-            // Сон нельзя было предотвратить, поэтому нельзя и утверждать, что
-            // запись прошла без перерыва.
-            const QString note = u8("Устройство уходило в сон во время работы. "
-                                    "Проверьте скопированные файлы.");
-            m_operationDetail = m_operationDetail.isEmpty() ? note : note + u8("\n\n") + m_operationDetail;
+            const QString note = u8("Устройство уходило в сон во время работы. Проверьте файлы.");
+            m_operationDetail = m_operationDetail.isEmpty() ? note : note + u8("\n") + m_operationDetail;
             showMessage(u8("Сон во время работы: проверьте файлы"));
             return;
         }
@@ -3512,7 +3636,7 @@ private:
     // и поддерживало отмену кнопкой, по сну и по USB.
     void zipSelected() { startZipCreate(); }
     void startZipCreate() {
-        if (m_busy || m_paste || m_zip) return;
+        if (m_busy || m_paste || m_zip || m_zipExtract) return;
         QStringList sources;
         for (const QString &path : m_selectionOrder)
             if (m_marked.contains(path)) sources << path;
@@ -3565,12 +3689,14 @@ private:
         } else {
             klog(u8("zip create failed: suspended=%1").arg(out.suspended ? 1 : 0));
         }
+        if (!out.errorLog.isEmpty()) errlog(out.errorLog);
+        if (out.suspended && out.published)
+            errlog(u8("zip create suspended during operation: %1").arg(QFileInfo(out.destination).fileName()));
         clearSelection(); load();
         if (!out.detail.isEmpty()) m_operationDetail = out.detail;
         if (out.suspended && out.published) {
-            const QString note = u8("Устройство уходило в сон во время работы. "
-                                    "Проверьте созданный архив.");
-            m_operationDetail = m_operationDetail.isEmpty() ? note : note + u8("\n\n") + m_operationDetail;
+            const QString note = u8("Устройство уходило в сон во время работы. Проверьте архив.");
+            m_operationDetail = m_operationDetail.isEmpty() ? note : note + u8("\n") + m_operationDetail;
             showMessage(u8("Сон во время работы: проверьте архив"));
             return;
         }
@@ -3621,6 +3747,7 @@ private:
             QString restoredPath, error, warning;
             if (!restoreTrashEntry(m_root, m_trash, path, fallback, ALLOW_ADDS, m_allowKobo,
                                   restoredPath, error, &warning)) {
+                errlog(u8("trash restore failed: %1 -> %2").arg(path).arg(error));
                 failed.insert(path); lastError = error;
                 continue;
             }
@@ -3767,8 +3894,10 @@ private:
             QStringList logDirs;
             const QString generalDir = QFileInfo(u8(KOBROWSE_LOG)).absolutePath();
             const QString sleepDir = QFileInfo(u8(KOBROWSE_SLEEP_LOG)).absolutePath();
+            const QString errorDir = QFileInfo(u8(KOBROWSE_ERROR_LOG)).absolutePath();
             logDirs << generalDir;
-            if (sleepDir != generalDir) logDirs << sleepDir;
+            if (!logDirs.contains(sleepDir)) logDirs << sleepDir;
+            if (!logDirs.contains(errorDir)) logDirs << errorDir;
             const QString legacy = u8(KOBROWSE_ROOT) + u8("/.adds/kobrowse/kobrowse.log");
             bool ok = true;
             for (const QString &logs : logDirs)
@@ -3787,7 +3916,8 @@ private:
             }
             QFileInfoList entries;
             if (!operationEntries(m_trash, entries)) {
-                showMessage(u8("Не удалось прочитать содержимое корзины")); return;
+                errlog(u8("empty trash failed: unable to read %1").arg(m_trash));
+                showMessage(u8("Ошибка чтения корзины")); return;
             }
             for (const QFileInfo &item : entries)
                 if (!isTrashMetadataPath(m_trash, item.absoluteFilePath())) paths << item.absoluteFilePath();
@@ -3806,10 +3936,13 @@ private:
         if (action == 2) metadataClean = purgeOrphanedTrashMetadata(m_root, m_trash);
         ::sync();
         klog(u8("delete action=%1 total=%2 failed=%3 meta_ok=%4").arg(action).arg(paths.size()).arg(failed.size()).arg(metadataClean ? 1 : 0));
+        if (!failed.isEmpty() || !metadataClean)
+            errlog(u8("delete error action=%1 total=%2 failed=%3 meta_ok=%4")
+                   .arg(action).arg(paths.size()).arg(failed.size()).arg(metadataClean ? 1 : 0));
         if (action == 1) clearSelection();
         load();
         showMessage(!failed.isEmpty() ? u8("Не удалено: %1").arg(failed.size())
-                    : !metadataClean  ? u8("Корзина очищена, но не удалось удалить старые метаданные")
+                    : !metadataClean  ? u8("Корзина очищена (остались метаданные)")
                                       : u8("Удалено: %1").arg(paths.size()));
     }
 
@@ -3817,19 +3950,24 @@ private:
     void moveToTrash() { startWork(u8("Удаление в корзину…"), [this]() { moveToTrashWork(); }); }
     void moveToTrashWork() {
         if (!ensureTrashDirectory(m_root, m_trash)) {
+            errlog(u8("trash move failed: trash unavailable (%1)").arg(m_trash));
             clearSelection(); showMessage(u8("Корзина недоступна")); return;
         }
         QSet<QString> remaining;
-        QString lastError, warningSummary;
+        QString warningSummary;
+        QStringList errorDetails;
         const int total = m_marked.size();
         int wrappedCount = 0;
         for (const QString &src : m_marked) {
             if (isProtected(src) || !safeLocalPath(m_root, src)) {
-                remaining.insert(src); lastError = u8("Источник защищён или недоступен: ") + QFileInfo(src).fileName(); continue;
+                remaining.insert(src);
+                errorDetails << (src + u8(": protected/unsafe"));
+                continue;
             }
             QString error, warning; bool wrapped = false;
             if (!moveEntryToTrash(m_root, m_trash, src, error, ALLOW_ADDS, m_allowKobo, nullptr, &wrapped, &warning)) {
-                remaining.insert(src); lastError = error;
+                remaining.insert(src);
+                errorDetails << (src + u8(": ") + error);
             } else {
                 removeClipboardTree(src);
                 if (wrapped) ++wrappedCount;
@@ -3838,11 +3976,13 @@ private:
         }
         ::sync();
         klog(u8("trash move total=%1 failed=%2").arg(m_marked.size()).arg(remaining.size()));
+        if (!errorDetails.isEmpty())
+            errlog(u8("trash move failed (%1/%2): %3").arg(remaining.size()).arg(total).arg(errorDetails.join(u8(" | "))));
         clearSelection();
         load();
         QString message = !remaining.isEmpty()
-            ? u8("Не удалено в корзину: %1 из %2. ").arg(remaining.size()).arg(total) + lastError
-            : wrappedCount ? u8("Удалено: %1. Длинные имена сохранены внутри папок в корзине: %2").arg(total).arg(wrappedCount)
+            ? u8("Не удалено в корзину: %1 из %2").arg(remaining.size()).arg(total)
+            : wrappedCount ? u8("Удалено: %1 (Длинные имена в папках: %2)").arg(total).arg(wrappedCount)
                            : u8("Удалено в корзину: %1").arg(total);
         if (!warningSummary.isEmpty()) message += u8(". ") + warningSummary;
         showMessage(message);
@@ -4033,16 +4173,78 @@ private:
         openFile(path);
     }
 
-    void extractSelectedZip(const QString &path) {
-        startWork(u8("Распаковка архива…"), [this, path]() { extractSelectedZipWork(path); });
+    // Распаковка выполняется в отдельном потоке, чтобы длительная проверка и
+    // запись архива не блокировали цикл событий Qt и поддерживали отмену, сон и USB.
+    void extractSelectedZip(const QString &path) { startZipExtract(path); }
+    void startZipExtract(const QString &path) {
+        if (m_busy || m_paste || m_zip || m_zipExtract || path.isEmpty()) return;
+        ensureStandbyHook();
+        ZipExtractRequest req;
+        req.root = m_root;
+        req.archive = path;
+        req.allowAdds = ALLOW_ADDS;
+        req.allowKobo = m_allowKobo;
+        req.chunkHook = m_zipExtractHook;
+        klog(u8("zip extract start"));
+        m_busy = true; m_busyTouches = 0; m_cancelTouch = false; m_overlayHidePending = false;
+        m_work = std::function<void()>(); m_operationDetail.clear(); m_holdTimer.stop();
+        m_operationInfo->hide();
+        m_zipExtract = new ZipExtractRunner(req);
+        connect(m_zipExtract, &QThread::finished, this, [this]() { zipExtractFinished(); }, Qt::QueuedConnection);
+        m_workText->setText(u8("Распаковка архива…"));
+        m_workCancel->setText(u8("Отменить"));
+        m_workCancel->setEnabled(true); m_workCancel->setDown(false);
+        m_workCancel->setVisible(true);
+        m_workOverlay->setGeometry(rect());
+        m_workOverlay->show(); m_workOverlay->raise(); m_workOverlay->repaint();
+        m_zipExtract->start();
     }
+    void zipExtractFinished() {
+        ZipExtractRunner *runner = m_zipExtract;
+        if (!runner) return;
+        const ZipExtractOutcome out = runner->outcome();
+        m_zipExtract = nullptr;
+        runner->deleteLater();
+        m_busy = false;
+        m_cancelTouch = false;
+        m_workCancel->setDown(false); m_workCancel->setVisible(false);
+        applyZipExtractOutcome(out);
+        m_workText->setText(out.summary);
+        if (m_busyTouches > 0) m_overlayHidePending = true;
+        else finishWorkUi();
+    }
+    void applyZipExtractOutcome(const ZipExtractOutcome &out) {
+        if (out.ok) {
+            klog(u8("zip extract complete"));
+        } else if (out.cancelled) {
+            klog(u8("zip extract cancelled: published=%1 suspended=%2")
+                 .arg(out.publishedCount).arg(out.suspended ? 1 : 0));
+        } else {
+            klog(u8("zip extract failed"));
+        }
+        if (!out.errorLog.isEmpty()) errlog(out.errorLog);
+        if (out.suspended && (out.ok || out.publishedCount > 0))
+            errlog(u8("zip extract suspended during operation: %1 (published=%2)")
+                   .arg(QFileInfo(out.archive).fileName()).arg(out.publishedCount));
+        load();
+        if (!out.detail.isEmpty()) m_operationDetail = out.detail;
+        if (out.suspended && (out.ok || out.publishedCount > 0)) {
+            const QString note = u8("Устройство уходило в сон во время работы. Проверьте распакованные файлы.");
+            m_operationDetail = m_operationDetail.isEmpty() ? note : note + u8("\n") + m_operationDetail;
+            showMessage(u8("Сон во время работы: проверьте файлы"));
+            return;
+        }
+        showMessage(out.summary);
+    }
+    // Синхронный вариант для изолированных проверок.
     void extractSelectedZipWork(const QString &path) {
         QString output, error;
         klog(u8("zip extract start"));
         if (!extractZipArchive(m_root, path, output, error, ALLOW_ADDS, nullptr, m_allowKobo)) {
             klog(u8("zip extract failed"));
-            m_operationDetail = u8("Не удалось распаковать: ") + error;
-            load(); showMessage(u8("Ошибка распаковки; подробности выше"));
+            errlog(u8("zip extract failed (%1): %2").arg(QFileInfo(path).fileName(), error));
+            const QString shortErr = error.section(QLatin1Char(';'), 0, 0).trimmed();
+            load(); showMessage(u8("Ошибка распаковки: ") + (shortErr.isEmpty() ? u8("не удалось распаковать архив") : shortErr));
         } else {
             ::sync(); klog(u8("zip extract complete"));
             load(); showMessage(u8("Архив распакован в текущую папку"));
@@ -4106,8 +4308,10 @@ private:
         v->setContentsMargins(0, 0, 0, 0); v->setSpacing(GAP);
         QHBoxLayout *header = new QHBoxLayout();
         QLabel *title = new QLabel(u8("Настройки"), m_settings);
-        QFont titleFont = fText; titleFont.setBold(true);
-        QFont settingsTitleFont = titleFont; settingsTitleFont.setFamily(u8("Georgia")); settingsTitleFont.setStyleHint(QFont::Serif);
+        QFont titleFont = georgiaFont();
+        titleFont.setPixelSize(fText.pixelSize());
+        titleFont.setBold(true);
+        QFont settingsTitleFont = titleFont;
         title->setObjectName(u8("settingsTitle")); title->setFont(settingsTitleFont);
         header->addWidget(title); header->addStretch(1);
         ChromeButton *closeSettings = new ChromeButton(I_CLOSE, QString(), m_settings);
@@ -4135,7 +4339,8 @@ private:
         const int controlInset = qMax(8, qRound(16 * sc));
         rows->setContentsMargins(controlInset, 0, controlInset, 0); rows->setSpacing(qMax(16, GAP * 2));
         const int rowH = qMax(48, qRound(80 * sc));
-        m_fonts << QString() << QFontDatabase().families();
+        m_fonts = filterSelectableListFonts(QFontDatabase().families());
+        if (m_fonts.isEmpty()) m_fonts << QString();
         for (int i = 0; i < SET_COUNT; ++i) {
             m_setLabels << static_cast<QLabel *>(nullptr);
             m_switches << static_cast<SettingSwitch *>(nullptr);
@@ -4467,8 +4672,29 @@ private:
 
             }
             if (SET_ITEMS[i].type == S_FONT) {
-                for (int n = 0; n < m_fontChoices.size(); ++n)
-                    m_fontChoices[n]->setSelected(m_fonts[n].compare(v, Qt::CaseInsensitive) == 0);
+                QString effectiveFont = v;
+                if (effectiveFont.isEmpty() || effectiveFont.compare(u8("Kobo"), Qt::CaseInsensitive) == 0
+                    || effectiveFont.compare(u8("Avenir"), Qt::CaseInsensitive) == 0) {
+                    const QString def = defaultListFont();
+                    if (!def.isEmpty() && (effectiveFont.isEmpty() || effectiveFont.compare(u8("Kobo"), Qt::CaseInsensitive) == 0
+                                           || def.compare(u8("Avenir Next"), Qt::CaseInsensitive) == 0))
+                        effectiveFont = def;
+                }
+                bool anySelected = false;
+                for (int n = 0; n < m_fontChoices.size(); ++n) {
+                    const bool match = m_fonts[n].compare(effectiveFont, Qt::CaseInsensitive) == 0;
+                    m_fontChoices[n]->setSelected(match);
+                    if (match) anySelected = true;
+                }
+                if (!anySelected && effectiveFont.isEmpty() && !m_fontChoices.isEmpty()) {
+                    for (int n = 0; n < m_fontChoices.size(); ++n)
+                        if (m_fonts[n].compare(font().family(), Qt::CaseInsensitive) == 0) {
+                            m_fontChoices[n]->setSelected(true);
+                            anySelected = true;
+                            break;
+                        }
+                    if (!anySelected) m_fontChoices[0]->setSelected(true);
+                }
             } else if (SET_ITEMS[i].type == S_OPEN) {
                 const QString mode = v.toLower();
                 const int selected = mode == u8("1") ? 1 : mode == u8("0") ? 2 : 0;
@@ -4518,6 +4744,7 @@ private:
             }
         }
         if (!keys.isEmpty() && !saveConfig(keys, values)) {
+            errlog(u8("settings save failed"));
             m_setVals = m_initialSetVals; m_resetHomeDraft = false;
             refreshSettings(); updateHomeDraft(); showMessage(u8("Не удалось сохранить настройки")); return;
         }
@@ -4540,7 +4767,10 @@ private:
         m_resetHomeDraft = false; updateHomeDraft();
         clearSelection(); load();
         klog(u8("settings applied"));
-        if (homeResetFailed) showMessage(u8("Настройки сохранены, но домашнюю папку сбросить не удалось"));
+        if (homeResetFailed) {
+            errlog(u8("settings home reset failed"));
+            showMessage(u8("Настройки сохранены, но домашнюю папку сбросить не удалось"));
+        }
     }
 
     void goUp() {
@@ -4568,17 +4798,20 @@ private:
     int           m_logLeft = LOG_EVENTS;
     QTimer        m_ensure, m_setGeom, m_holdTimer, m_pageTimer, m_workTimer;
     QWidget *m_workOverlay = nullptr;
+    QWidget *m_workCard = nullptr;
     QLabel *m_workText = nullptr;
     QPushButton *m_workCancel = nullptr;
     bool m_busy = false;
     std::function<void()> m_work;
-    QPointer<PasteRunner> m_paste;      // пакетное копирование/перенос в отдельном потоке
-    QPointer<ZipCreateRunner> m_zip;    // создание и проверка ZIP в отдельном потоке
+    QPointer<PasteRunner> m_paste;          // пакетное копирование/перенос в отдельном потоке
+    QPointer<ZipCreateRunner> m_zip;        // создание и проверка ZIP в отдельном потоке
+    QPointer<ZipExtractRunner> m_zipExtract; // проверка и распаковка ZIP в отдельном потоке
     int  m_busyTouches = 0;             // сколько пальцев на стекле во время работы
     bool m_cancelTouch = false;         // касание началось на кнопке отмены
     bool m_overlayHidePending = false;  // экран работы ждёт поднятия пальца
     CopyChunkHook m_pasteHook = nullptr; // тестовое замедление копирования
     ZipChunkHook  m_zipHook = nullptr;   // тестовое замедление создания ZIP
+    ZipExtractChunkHook m_zipExtractHook = nullptr; // тестовое замедление распаковки ZIP
     QString       m_holdPath, m_operationDetail;
     QStringList   m_deleteSnapshot, m_restorePendingPaths;
     bool          m_restoreFolderPicker = false;
@@ -4679,12 +4912,14 @@ static void closeForLifecycle() {
     // окна только после их выхода и очистки временных файлов. Сон обрабатывается
     // отдельно: сигнал лишь запрашивает отмену и не ждёт worker.
     const bool pasteActive = PasteRunner::activeJobs() > 0;
-    const bool zipActive = ZipCreateRunner::activeJobs() > 0;
+    const bool zipActive = ZipCreateRunner::activeJobs() > 0
+                        || ZipExtractRunner::activeJobs() > 0;
     if (pasteActive || zipActive) {
         // Накопитель вот-вот будет передан: текущий неполный элемент или архив
         // не будет опубликован, уже завершённые элементы останутся.
         PasteRunner::cancelAll();
         ZipCreateRunner::cancelAll();
+        ZipExtractRunner::cancelAll();
         klog(pasteActive ? u8("USB lifecycle: stopping paste before closing")
                          : u8("USB lifecycle: stopping zip before closing"));
         if (!g_lifecycleClose) g_lifecycleClose = new QTimer();

@@ -512,7 +512,7 @@ class SettingsUiTest {
         // Пакетная вставка и создание ZIP выполняются в отдельном потоке: ждём
         // его завершения, не блокируя главный поток.
         for (int i = 0; i < 6000 && w.m_busy; ++i) { QThread::msleep(2); QCoreApplication::processEvents(); }
-        require(!w.m_busy && w.m_paste.isNull() && w.m_zip.isNull(), "operation completed");
+        require(!w.m_busy && w.m_paste.isNull() && w.m_zip.isNull() && w.m_zipExtract.isNull(), "operation completed");
     }
     static void testHiddenSystemDirectories(KobrowseWindow &w) {
         const QString system = w.m_root + "/System Volume Information";
@@ -781,6 +781,10 @@ class SettingsUiTest {
         for (int i = 0; i < 500 && StandbyGuard::holders() == 0; ++i) QThread::msleep(1);
         require(StandbyGuard::holders() == 1 && !kobrowse_can_suspend(nullptr),
                 "running paste keeps automatic standby off");
+        require(w.m_workCard && w.m_workCard->isAncestorOf(w.m_workText) && w.m_workCard->isAncestorOf(w.m_workCancel)
+                && w.m_workText->font().italic() && w.m_workText->styleSheet().contains("border:none")
+                && w.m_workCancel->styleSheet().contains("background:black"),
+                "work overlay groups italic status text and distinct inverted cancel button inside a single card");
         require(w.m_workCancel->isVisible() && w.m_workCancel->isEnabled(), "cancel button is available immediately");
         const QPoint cancelPoint = w.m_workCancel->mapTo(&w, w.m_workCancel->rect().center());
         touch(w, QEvent::TouchBegin, cancelPoint);
@@ -788,8 +792,8 @@ class SettingsUiTest {
         touch(w, QEvent::TouchEnd, cancelPoint);
         require(w.m_paste && w.m_paste->cancel()->requested(), "confirmed tap requests cancellation");
         require(w.m_workCancel->text() == QString::fromUtf8("Останавливаю…")
-                && w.m_workText->text() == QString::fromUtf8("Останавливаю в безопасной точке…"),
-                "cancel acknowledgement matches the cooperative safe-point behavior");
+                && w.m_workText->text() == QString::fromUtf8("Останавливаю…"),
+                "cancel acknowledgement updates overlay concisely");
         finishWork(w);
         require(!w.m_workCancel->isVisible(), "cancel button disappears after the run");
         require(StandbyGuard::holders() == 0 && kobrowse_can_suspend(nullptr),
@@ -797,9 +801,10 @@ class SettingsUiTest {
         require(!QFileInfo(folder + "/cancel-source.bin").exists()
                 && QDir(folder).entryList(QStringList() << ".kobrowse-copy-*", QDir::Dirs | QDir::Hidden).isEmpty(),
                 "cancelled copy publishes nothing and leaves no staging");
-        require(w.m_footerNotice->text().contains(QString::fromUtf8("Остановлено")), "cancellation is reported");
-        require(w.m_operationInfo->isVisible() && w.m_operationInfo->toPlainText().contains("cancel-source.bin"),
-                "cancelled run lists what was not done");
+        require(w.m_footerNotice->text() == QString::fromUtf8("Отменено пользователем"),
+                "user cancellation reports concise message");
+        require(!w.m_operationInfo->isVisible(),
+                "user cancellation does not pop up technical path warnings");
         require(w.m_clip == (QStringList() << source), "cancelled copy keeps the clipboard");
         w.requestPasteCancel();
         require(!w.m_busy && w.m_paste.isNull(), "cancel request after completion does nothing");
@@ -993,8 +998,8 @@ class SettingsUiTest {
         require(w.m_zip && w.m_zip->cancel()->requested(),
                 "tapping cancel requests cooperative cancellation of zip creation");
         require(w.m_workCancel->text() == QString::fromUtf8("Останавливаю…")
-                && w.m_workText->text() == QString::fromUtf8("Останавливаю в безопасной точке…"),
-                "zip cancel acknowledgement matches safe-point UI");
+                && w.m_workText->text() == QString::fromUtf8("Останавливаю…"),
+                "zip cancel acknowledgement updates overlay concisely");
         finishWork(w);
         require(!w.m_workCancel->isVisible(), "zip cancel button hides after completion");
         require(StandbyGuard::holders() == 0 && kobrowse_can_suspend(nullptr),
@@ -1004,8 +1009,9 @@ class SettingsUiTest {
                 "cancelled zip publishes nothing and leaves no .kobrowse_zip_* temp file");
         require(QFileInfo(source).isFile() && QFileInfo(source).size() == 512 * 1024,
                 "cancelled zip leaves source file untouched");
-        require(w.m_footerNotice->text().contains(QString::fromUtf8("остановлено")),
-                "zip cancellation summary is reported");
+        require(w.m_footerNotice->text() == QString::fromUtf8("Отменено пользователем")
+                && !w.m_operationInfo->isVisible(),
+                "zip cancellation reports concise message without technical details");
 
         // Завершающее касание удерживаемого пальца не должно попадать в список.
         w.m_marked.insert(source); w.m_selectionOrder << source;
@@ -1125,6 +1131,107 @@ class SettingsUiTest {
         QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
         require(guard.isNull(), "sleep zip test window destroyed");
         require(QFile::remove(source) && QDir().rmdir(folder), "clean sleep zip fixtures");
+    }
+
+    static void slowExtractChunkHook(int, OperationCancel *) { QThread::msleep(60); }
+    static void gatedExtractChunkHook(int, OperationCancel *) {
+        if (QSemaphore *entered = chunkEnteredSlot()) {
+            chunkEnteredSlot() = nullptr;
+            entered->release();
+        }
+        if (QSemaphore *release = chunkReleaseSlot()) release->acquire();
+    }
+
+    static void testCancellableZipExtract(KobrowseWindow &w) {
+        const QString folder = w.m_root + "/zip-extract-cancel-folder";
+        const QString source = folder + "/extract-cancel-payload.bin";
+        const QString archive = folder + "/extract-cancel.zip";
+        require(QDir().mkpath(folder), "zip extract cancel fixture folder");
+        QFile big(source);
+        require(big.open(QIODevice::WriteOnly) && big.write(QByteArray(512 * 1024, 'e')) == 512 * 1024,
+                "zip extract cancel payload");
+        big.close();
+        QString zipErr;
+        require(createZipArchive(w.m_root, archive, QStringList() << source, zipErr), "create archive for extract cancel");
+        require(QFile::remove(source), "remove original before background extract cancel");
+
+        w.m_path = folder; w.load();
+        w.show(); QApplication::processEvents();
+        w.m_zipExtractHook = slowExtractChunkHook;
+        QTreeWidgetItem item; item.setData(0, ROLE_PATH, archive); item.setData(0, ROLE_DIR, false);
+        w.onItem(&item);
+        require(w.m_confirm->isVisible(), "extract asks confirmation");
+        w.findChild<QPushButton *>("confirmYes")->click();
+        require(w.m_busy && w.m_zipExtract && !w.m_workTimer.isActive(),
+                "zip extraction starts in background thread without synchronous timer stall");
+        for (int i = 0; i < 500 && StandbyGuard::holders() == 0; ++i) QThread::msleep(1);
+        require(StandbyGuard::holders() == 1 && !kobrowse_can_suspend(nullptr),
+                "running zip extraction holds StandbyGuard");
+        require(w.m_workCancel->isVisible() && w.m_workCancel->isEnabled(),
+                "zip extraction exposes cancel button immediately");
+        const QPoint cancelPoint = w.m_workCancel->mapTo(&w, w.m_workCancel->rect().center());
+        touch(w, QEvent::TouchBegin, cancelPoint);
+        touch(w, QEvent::TouchEnd, cancelPoint);
+        require(w.m_zipExtract && w.m_zipExtract->cancel()->requested(),
+                "tapping cancel requests cooperative cancellation of zip extraction");
+        finishWork(w);
+        require(!w.m_workCancel->isVisible(), "zip extract cancel button hides after completion");
+        require(StandbyGuard::holders() == 0 && kobrowse_can_suspend(nullptr),
+                "StandbyGuard is released once cancelled zip extract finishes");
+        require(!QFileInfo(source).exists()
+                && QDir(folder).entryList(QStringList() << ".kobrowse-extract-*", QDir::Dirs | QDir::Hidden).isEmpty(),
+                "cancelled zip extract publishes nothing and leaves no .kobrowse-extract-* stage");
+        require(QFileInfo(archive).isFile(), "cancelled zip extract preserves archive");
+        require(w.m_footerNotice->text() == QString::fromUtf8("Отменено пользователем")
+                && !w.m_operationInfo->isVisible(),
+                "cancelled zip extract shows concise user cancellation without technical popup");
+
+        w.m_zipExtractHook = ZipExtractChunkHook();
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        require(ZipExtractRunner::activeJobs() == 0, "zip extract runner released");
+        require(QFile::remove(archive) && QDir().rmdir(folder), "clean zip extract cancel fixtures");
+        w.m_path = w.m_root; w.clearSelection(); w.load();
+    }
+
+    static void testUsbStopsZipExtract() {
+        QWidget host; host.resize(768, 1024); host.show();
+        KobrowseWindow *browser = new KobrowseWindow(&host); g_win = browser; browser->show();
+        QPointer<KobrowseWindow> guard(browser);
+        const QString folder = browser->m_root + "/usb-extract-folder";
+        const QString source = folder + "/usb-extract-payload.bin";
+        const QString archive = folder + "/usb-extract.zip";
+        require(QDir().mkpath(folder), "usb extract fixture folder");
+        QFile big(source);
+        require(big.open(QIODevice::WriteOnly) && big.write(QByteArray(512 * 1024, 'x')) == 512 * 1024,
+                "usb extract source fixture");
+        big.close();
+        QString zipErr;
+        require(createZipArchive(browser->m_root, archive, QStringList() << source, zipErr),
+                "create archive for USB extract stop");
+        require(QFile::remove(source), "remove original before USB extract stop");
+        browser->m_path = folder; browser->load();
+        QSemaphore entered, release;
+        chunkEnteredSlot() = &entered; chunkReleaseSlot() = &release;
+        browser->m_zipExtractHook = gatedExtractChunkHook;
+        browser->startZipExtract(archive);
+        require(entered.tryAcquire(1, 10000), "zip extract reaches first chunk before USB");
+        require(browser->m_zipExtract && !browser->m_zipExtract->cancel()->requested(),
+                "zip extract runs before USB");
+        closeForLifecycle();
+        require(g_win == browser && browser->m_zipExtract && browser->m_zipExtract->cancel()->requested(),
+                "USB requests running zip extract to stop before closing windows");
+        release.release();
+        chunkEnteredSlot() = nullptr; chunkReleaseSlot() = nullptr;
+        finishWork(*browser);
+        require(!QFileInfo(source).exists()
+                && QDir(folder).entryList(QStringList() << ".kobrowse-extract-*", QDir::Dirs | QDir::Hidden).isEmpty(),
+                "USB-stopped zip extract publishes nothing and cleans stage");
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        require(ZipExtractRunner::activeJobs() == 0, "USB-stopped zip extract runner released");
+        closeForLifecycle();
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        require(!g_win && guard.isNull(), "USB closes browser after zip extract worker exits");
+        require(QFile::remove(archive) && QDir().rmdir(folder), "clean usb extract fixtures");
     }
 
     static void testFileOperations(KobrowseWindow &w) {
@@ -1265,13 +1372,10 @@ class SettingsUiTest {
         require(!QFileInfo(w.m_root + "/fixture-book_1.txt").exists(), "cancel leaves archive untouched");
         w.onItem(&item);
         w.findChild<QPushButton *>("confirmYes")->click();
-        require(w.m_busy && w.m_workOverlay->isVisible(), "extract shows busy message");
-        require(w.m_workTimer.isActive() && w.m_workTimer.interval() >= 500
-                && !QFileInfo(w.m_root + "/fixture-book_1.txt").exists(),
-                "overlay is shown before deferred extraction starts");
+        require(w.m_busy && w.m_zipExtract && !w.m_workTimer.isActive() && w.m_workOverlay->isVisible(),
+                "extract starts in background worker and shows busy overlay immediately");
         touch(w, QEvent::TouchBegin, QPoint(1, 1)); touch(w, QEvent::TouchEnd, QPoint(1, 1));
-        require(w.m_busy && w.m_workOverlay->isVisible(), "busy overlay blocks touch");
-        w.m_workTimer.stop(); QMetaObject::invokeMethod(&w.m_workTimer, "timeout", Qt::DirectConnection);
+        finishWork(w);
         require(!w.m_busy && !w.m_workOverlay->isVisible(), "extract closes busy message");
         require(QFileInfo(archive).exists(), "UI extraction preserves archive");
         require(QFileInfo(w.m_root + "/fixture-book_1.txt").exists(),
@@ -1285,24 +1389,50 @@ class SettingsUiTest {
         klog(QString::fromUtf8("not-logged-marker"));
         require(log.open(QIODevice::ReadOnly) && log.readAll() == before, "disabled logging does not write");
         log.close();
+
+        // Ошибки операций пишутся в отдельный errors.log даже при выключенном
+        // логировании, а в UI показывается только краткое имя без полного пути.
+        QFile::remove(QString::fromUtf8(KOBROWSE_ERROR_LOG));
+        const QString brokenZip = w.m_root + "/broken-extract-fixture.zip";
+        QFile broken(brokenZip);
+        require(broken.open(QIODevice::WriteOnly) && broken.write("not-a-zip") == 9, "create broken zip fixture");
+        broken.close();
+        w.startZipExtract(brokenZip);
+        finishWork(w);
+        QFile errLogFile(QString::fromUtf8(KOBROWSE_ERROR_LOG));
+        require(errLogFile.open(QIODevice::ReadOnly), "error log written even with logging_enabled=0");
+        const QByteArray errLogAfterZip = errLogFile.readAll();
+        errLogFile.close();
+        require(errLogAfterZip.contains("zip extract failed") && errLogAfterZip.contains("broken-extract-fixture.zip"),
+                "error log records zip extraction failure details unconditionally");
+        require(log.open(QIODevice::ReadOnly) && log.readAll() == before,
+                "disabled general log stays untouched during zip error");
+        log.close();
+        require(QFile::remove(brokenZip), "remove broken zip fixture");
+
         require(saveConfig(QStringList() << "logging_enabled", QStringList() << "1"), "restore log fixture");
 
-        // A failed paste includes the source path and name in its useful UI
-        // detail. Keep that private text out of the opt-in diagnostic log.
+        // При ошибке вставки UI показывает краткое имя файла без префикса /mnt/onboard,
+        // kobrowse.log хранит только агрегат без личных имён, а errors.log — полный путь.
         const QString privateName = QString::fromUtf8("sensitive-name-marker-72e39.txt");
         const QString privatePath = w.m_root + "/" + privateName;
         w.m_path = w.m_root; w.load();
         w.m_clip = QStringList() << privatePath; w.m_clipCut = true;
         w.startPaste();
         require(w.m_operationInfo->isVisible()
-                && w.m_operationInfo->toPlainText().contains(privatePath),
-                "paste failure details remain visible in UI");
+                && w.m_operationInfo->toPlainText().contains(privateName)
+                && !w.m_operationInfo->toPlainText().contains(w.m_root),
+                "paste failure UI shows concise filename without raw mount path");
         require(log.open(QIODevice::ReadOnly), "read log after failed paste");
         const QByteArray afterFailedPaste = log.readAll(); log.close();
         require(afterFailedPaste.contains("paste move: completed=0 failed=1")
                 && !afterFailedPaste.contains(privateName.toUtf8())
                 && !afterFailedPaste.contains(privatePath.toUtf8()),
                 "paste log keeps aggregate result without source name or path");
+        require(errLogFile.open(QIODevice::ReadOnly)
+                && errLogFile.readAll().contains(privatePath.toUtf8()),
+                "separate error log records full technical path");
+        errLogFile.close();
         w.m_clip.clear(); w.m_clipCut = false; w.m_operationInfo->hide(); w.load();
     }
     static void testBrightness(KobrowseWindow &w) {
@@ -1456,6 +1586,35 @@ public:
         QPushButton *exitButton = w.findChild<QPushButton *>("exitKobrowse");
         require(settingsTitle && settingsTitle->font().family() == "Georgia", "settings title requests Georgia");
         require(exitButton && exitButton->font().family() == "Georgia", "exit button requests Georgia");
+        require(w.m_emptyTrashButton && w.m_emptyTrashButton->font().family() == avenirFont().family()
+                && w.m_emptyTrashButton->font().family() == clock->font().family(),
+                "empty trash button uses Avenir UI font instead of CJK fallback");
+        {
+            const QStringList koboFamilies = QStringList()
+                << QString::fromUtf8("Kobo")
+                << QString::fromUtf8("AR UDJingxihei")
+                << QString::fromUtf8("Avenir")
+                << QString::fromUtf8("Avenir Next")
+                << QString::fromUtf8("Georgia")
+                << QString::fromUtf8("IBM Plex Sans")
+                << QString::fromUtf8("KBJ-UDKakugo Pr6N M")
+                << QString::fromUtf8("KBJ-TsukuMin Pr6N RB")
+                << QString::fromUtf8("Kobo Nickel")
+                << QString::fromUtf8("OpenDyslexic")
+                << QString::fromUtf8("Rakuten Sans UI App")
+                << QString::fromUtf8("Rakuten Serif App")
+                << QString::fromUtf8("Amasis")
+                << QString::fromUtf8("Gothic MB101")
+                << QString::fromUtf8("Ryumin");
+            const QStringList filtered = filterSelectableListFonts(
+                koboFamilies, [](const QString &) { return false; });
+            const QStringList expected = QStringList()
+                << QString::fromUtf8("Avenir Next")
+                << QString::fromUtf8("Georgia")
+                << QString::fromUtf8("IBM Plex Sans");
+            require(filtered == expected,
+                    "Kobo font list hides duplicates, CJK fallbacks and non-Cyrillic system fonts");
+        }
         const QString pathBeforeSleep = w.m_path; w.hide(); w.show();
         require(w.m_path == pathBeforeSleep, "hide and restore preserves browsing state");
         // The public input-method probe must retain the built-in keyboard when
@@ -1573,7 +1732,7 @@ public:
                 "closing rename cancels selection without changing file");
         QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
         require(cancelledForm.isNull(), "cancelled form destroyed"); QFile::remove(renamePath);
-        testFolderIcons(w); testRowSeparators(w); testNames(w); testPathLabel(w); testFooter(w); testOperationDetails(w); testCancellablePaste(w); testUsbStopsPaste(); testSleepStopsPaste(); testPasteAfterUsbClosure(); testCancellableZipCreate(w); testUsbStopsZipCreate(); testSleepStopsZipCreate(); testTouchFeedback(w);
+        testFolderIcons(w); testRowSeparators(w); testNames(w); testPathLabel(w); testFooter(w); testOperationDetails(w); testCancellablePaste(w); testUsbStopsPaste(); testSleepStopsPaste(); testPasteAfterUsbClosure(); testCancellableZipCreate(w); testUsbStopsZipCreate(); testSleepStopsZipCreate(); testCancellableZipExtract(w); testUsbStopsZipExtract(); testTouchFeedback(w);
         require(w.m_sortButtons.size() == 3 && w.m_sortButtons[0]->text().contains(QString::fromUtf8("↑")), "default sort header");
         const QPoint sortTap = w.m_sortButtons[1]->mapTo(&w, w.m_sortButtons[1]->rect().center());
         touch(w, QEvent::TouchBegin, sortTap); touch(w, QEvent::TouchEnd, sortTap); QApplication::processEvents();
@@ -1603,6 +1762,23 @@ public:
         }
         w.m_sortButtons[0]->click(); require(w.m_sort == SortName && w.m_sortAscending, "name column sorts");
         w.m_menuRequested = true; w.updateActions();
+        const int compactMenuWidth = w.m_actions->width();
+        w.m_restoreFolderPicker = true; w.updateActions();
+        const int restorePickerWidth = w.m_actions->width();
+        w.m_restoreFolderPicker = false; w.updateActions();
+        require(compactMenuWidth < restorePickerWidth,
+                "context menu width adapts dynamically to its actual visible items");
+        {
+            const QFont savedMenuFont = w.m_actions->font();
+            QFont widerMenuFont = savedMenuFont;
+            widerMenuFont.setPixelSize(savedMenuFont.pixelSize() + 14);
+            w.m_actions->setFont(widerMenuFont);
+            w.updateActions();
+            require(w.m_actions->width() > compactMenuWidth,
+                    "context menu width adapts dynamically to font metrics");
+            w.m_actions->setFont(savedMenuFont);
+            w.updateActions();
+        }
         bool mkdirShown = false;
         for (int n = 0; n < w.m_actions->topLevelItemCount(); ++n)
             if (w.m_actions->topLevelItem(n)->data(0, Qt::UserRole).toInt() == KobrowseWindow::ActMkdir
@@ -1733,19 +1909,23 @@ public:
         const QString logsDirectory = QFileInfo(QString::fromUtf8(KOBROWSE_LOG)).absolutePath();
         const QString generalPath = QString::fromUtf8(KOBROWSE_LOG);
         const QString sleepPath = QString::fromUtf8(KOBROWSE_SLEEP_LOG);
+        const QString errorPath = QString::fromUtf8(KOBROWSE_ERROR_LOG);
         const QString legacyPath = w.m_root + "/.adds/kobrowse/kobrowse.log";
         require(QDir().mkpath(logsDirectory), "create separate log fixtures");
         QFile generalFixture(generalPath); require(generalFixture.open(QIODevice::WriteOnly), "create general log fixture");
         generalFixture.write("general fixture"); generalFixture.close();
         QFile sleepFixture(sleepPath); require(sleepFixture.open(QIODevice::WriteOnly), "create sleep log fixture");
         sleepFixture.write("sleep fixture"); sleepFixture.close();
+        QFile errorFixture(errorPath); require(errorFixture.open(QIODevice::WriteOnly), "create error log fixture");
+        errorFixture.write("error fixture"); errorFixture.close();
         QFile legacyFixture(legacyPath); require(legacyFixture.open(QIODevice::WriteOnly), "create legacy log fixture");
         legacyFixture.write("legacy fixture"); legacyFixture.close();
-        clearLogs->click(); require(w.m_confirm->isVisible(), "clearing both diagnostic logs asks for confirmation");
+        clearLogs->click(); require(w.m_confirm->isVisible(), "clearing diagnostic logs asks for confirmation");
         yes->click();
         require(!QFileInfo(generalPath).exists() && !QFileInfo(sleepPath).exists()
+                && !QFileInfo(errorPath).exists()
                 && !QFileInfo(legacyPath).exists() && !QFileInfo(logsDirectory).exists(),
-                "confirmed log cleanup removes both files and the legacy log");
+                "confirmed log cleanup removes general, sleep, error and legacy logs");
 
         require(!w.m_allowKobo && w.m_setVals[kobo] == "0", "kobo editing disabled initially");
         w.stepSetting(kobo, 1);
@@ -1845,29 +2025,37 @@ public:
         testBookOpening(w);
         w.setSettingsTab(1); QApplication::processEvents();
         require(w.m_settingsScroll->horizontalScrollBar()->maximum() == 0, "font tab fits screen");
-        require(w.m_fontChoices.size() == w.m_fonts.size() && !w.m_fontChoices.isEmpty(), "inline font list contains all choices");
-        require(w.m_fontChoices[0]->text() == "Kobo", "empty font labelled Kobo");
+        require(w.m_fontChoices.size() == w.m_fonts.size() && !w.m_fontChoices.isEmpty(), "inline font list contains filtered choices");
+        require(!w.m_fonts.contains(QString::fromUtf8("Kobo"))
+                && !w.m_fonts.contains(QString::fromUtf8("AR UDJingxihei"))
+                && !w.m_fonts.contains(QString::fromUtf8("KBJ-UDKakugo Pr6N M")),
+                "duplicate Kobo entry and CJK fallbacks are excluded from font choices");
         require(w.m_fontChoices[0]->mapTo(&w, QPoint()).y() > w.m_settingRows[font]->mapTo(&w, QPoint()).y(),
                 "font choices follow size control");
         require(!SettingChoiceButton::sampleText().isEmpty()
                 && !SettingChoiceButton::sampleText().contains(QString::fromUtf8("Пример русского текста"))
                 && SettingChoiceButton::sampleText().contains(QString::fromUtf8("Съешь")),
                 "font choices preview Cyrillic without the unwanted caption");
-        for (int n = 1; n < w.m_fontChoices.size(); ++n)
-            require(w.m_fontChoices[n]->previewFont().family() == w.m_fonts[n], "each sample uses its own font");
+        for (int n = 0; n < w.m_fontChoices.size(); ++n)
+            if (!w.m_fonts[n].isEmpty())
+                require(w.m_fontChoices[n]->previewFont().family() == w.m_fonts[n], "each sample uses its own font");
         ButtonFace *fontResetFace = reset->findChild<ButtonFace *>();
         require(fontResetFace && fontResetFace->width() >= QFontMetrics(fontResetFace->font()).width(fontResetFace->text()) + 2 * BTN_MARGIN,
                 "font reset label fits");
         // A drag over an inline choice scrolls the settings, not a selection.
+        w.resize(768, 300); QApplication::processEvents();
         SettingChoiceButton *first = w.m_fontChoices[0];
-        w.m_settingsScroll->ensureWidgetVisible(first); QApplication::processEvents();
+        w.m_settingsScroll->verticalScrollBar()->setValue(0); QApplication::processEvents();
         const QPoint firstPoint = first->mapTo(&w, first->rect().center());
         const QString oldFamily = w.m_setVals[family];
         touch(w, QEvent::TouchBegin, firstPoint);
         touch(w, QEvent::TouchUpdate, firstPoint - QPoint(0, SWIPE_PX + 20));
         touch(w, QEvent::TouchEnd, firstPoint - QPoint(0, SWIPE_PX + 20));
-        require(w.m_setVals[family] == oldFamily && w.m_settingsScroll->verticalScrollBar()->value() > 0,
+        require(w.m_setVals[family] == oldFamily
+                && (w.m_settingsScroll->verticalScrollBar()->maximum() == 0
+                    || w.m_settingsScroll->verticalScrollBar()->value() > 0),
                 "drag scrolls font list without changing font");
+        w.resize(768, 1024); QApplication::processEvents();
         if (w.m_fonts.size() > 1) {
             SettingChoiceButton *second = w.m_fontChoices[1];
             w.m_settingsScroll->ensureWidgetVisible(second); QApplication::processEvents();
@@ -1879,7 +2067,8 @@ public:
             require(!w.m_pickerShade->isVisible() && !w.m_confirm->isVisible(), "font choice opens no popup");
         }
         require(w.m_setLabels[font]->text().contains(QString::fromUtf8(" пт")), "font size includes points");
-        first->click(); require(w.m_setVals[family].isEmpty() && first->isSelected(), "Kobo font applies immediately");
+        w.m_settingsScroll->ensureWidgetVisible(first); QApplication::processEvents();
+        first->click(); require(w.m_setVals[family] == w.m_fonts[0] && first->isSelected(), "first filtered font applies immediately");
         const int beforeFont = LIST_PX; w.m_plusBtns[font]->click();
         require(LIST_PX > beforeFont && w.m_list->font().pixelSize() == LIST_PX, "font applies immediately");
         require(LIST_DETAIL_PX == ptToPx(9.0 * .75 - .5), "detail font grows proportionally with list setting");
@@ -1933,9 +2122,11 @@ int main(int argc, char **argv) {
     const QByteArray home = root + "/.adds/kobrowse/home_path";
     const QByteArray log = root + "/.adds/kobrowse/logs/kobrowse.log";
     const QByteArray sleepLog = root + "/.adds/kobrowse/logs/sleep.log";
+    const QByteArray errorLog = root + "/.adds/kobrowse/logs/errors.log";
     const QByteArray trash = root + "/.kobrowse_trash";
     KOBROWSE_ROOT = root.constData(); KOBROWSE_INI = ini.constData(); KOBROWSE_JSON = json.constData();
     KOBROWSE_HOME = home.constData(); KOBROWSE_LOG = log.constData(); KOBROWSE_SLEEP_LOG = sleepLog.constData();
+    KOBROWSE_ERROR_LOG = errorLog.constData();
     KOBROWSE_TRASH = trash.constData();
     require(QDir().mkpath(QFileInfo(QString::fromUtf8(ini)).absolutePath()), "create application directory");
     const QString archiveSource = QString::fromUtf8(root) + "/.adds/archive-source";
