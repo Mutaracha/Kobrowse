@@ -2043,17 +2043,22 @@ public:
         require(fontResetFace && fontResetFace->width() >= QFontMetrics(fontResetFace->font()).width(fontResetFace->text()) + 2 * BTN_MARGIN,
                 "font reset label fits");
         // A drag over an inline choice scrolls the settings, not a selection.
-        w.resize(768, 300); QApplication::processEvents();
+        w.resize(768, 600); QApplication::processEvents();
         SettingChoiceButton *first = w.m_fontChoices[0];
-        w.m_settingsScroll->verticalScrollBar()->setValue(0); QApplication::processEvents();
+        w.m_settingsScroll->ensureWidgetVisible(first); QApplication::processEvents();
+        const int beforeScroll = w.m_settingsScroll->verticalScrollBar()->value();
+        const int maxScroll = w.m_settingsScroll->verticalScrollBar()->maximum();
         const QPoint firstPoint = first->mapTo(&w, first->rect().center());
+        const QPoint dragDelta = (beforeScroll < maxScroll || beforeScroll == 0)
+            ? QPoint(0, -(SWIPE_PX + 20))
+            : QPoint(0, SWIPE_PX + 20);
         const QString oldFamily = w.m_setVals[family];
         touch(w, QEvent::TouchBegin, firstPoint);
-        touch(w, QEvent::TouchUpdate, firstPoint - QPoint(0, SWIPE_PX + 20));
-        touch(w, QEvent::TouchEnd, firstPoint - QPoint(0, SWIPE_PX + 20));
+        touch(w, QEvent::TouchUpdate, firstPoint + dragDelta);
+        touch(w, QEvent::TouchEnd, firstPoint + dragDelta);
         require(w.m_setVals[family] == oldFamily
                 && (w.m_settingsScroll->verticalScrollBar()->maximum() == 0
-                    || w.m_settingsScroll->verticalScrollBar()->value() > 0),
+                    || w.m_settingsScroll->verticalScrollBar()->value() != beforeScroll),
                 "drag scrolls font list without changing font");
         w.resize(768, 1024); QApplication::processEvents();
         if (w.m_fonts.size() > 1) {
