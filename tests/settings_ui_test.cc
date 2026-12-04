@@ -508,10 +508,10 @@ class SettingsUiTest {
         if (w.m_workTimer.isActive()) {
             w.m_workTimer.stop(); QMetaObject::invokeMethod(&w.m_workTimer, "timeout", Qt::DirectConnection);
         }
-        // Пакетная вставка выполняется в отдельном потоке: ждём его завершения,
-        // не блокируя главный поток (иначе не пришло бы событие finished).
+        // Пакетная вставка и создание ZIP выполняются в отдельном потоке: ждём
+        // его завершения, не блокируя главный поток.
         for (int i = 0; i < 6000 && w.m_busy; ++i) { QThread::msleep(2); QCoreApplication::processEvents(); }
-        require(!w.m_busy && w.m_paste.isNull(), "operation completed");
+        require(!w.m_busy && w.m_paste.isNull() && w.m_zip.isNull(), "operation completed");
     }
     static void testHiddenSystemDirectories(KobrowseWindow &w) {
         const QString system = w.m_root + "/System Volume Information";
@@ -965,6 +965,167 @@ class SettingsUiTest {
         require(secondGuard.isNull(), "after-usb window destroyed");
     }
 
+    static void testCancellableZipCreate(KobrowseWindow &w) {
+        const QString folder = w.m_root + "/zip-cancel-folder";
+        const QString source = folder + "/zip-cancel-secret-source.bin";
+        const QString archive = folder + "/zip-cancel-secret-source.bin.zip";
+        require(QDir().mkpath(folder), "zip cancel fixture folder");
+        QFile big(source);
+        require(big.open(QIODevice::WriteOnly) && big.write(QByteArray(512 * 1024, 'z')) == 512 * 1024,
+                "zip cancel source fixture");
+        big.close();
+        w.m_path = folder; w.load();
+        w.show(); QApplication::processEvents();
+        w.m_marked.insert(source); w.m_selectionOrder << source;
+        w.m_zipHook = slowChunkHook;
+        w.runMenuAction(KobrowseWindow::ActZip);
+        require(w.m_busy && w.m_zip && !w.m_workTimer.isActive(),
+                "zip creation runs in background thread without main-thread timer stall");
+        for (int i = 0; i < 500 && StandbyGuard::holders() == 0; ++i) QThread::msleep(1);
+        require(StandbyGuard::holders() == 1 && !kobrowse_can_suspend(nullptr),
+                "running zip creation holds StandbyGuard and denies automatic suspend");
+        require(w.m_workCancel->isVisible() && w.m_workCancel->isEnabled(),
+                "zip creation exposes cancel button immediately");
+        const QPoint cancelPoint = w.m_workCancel->mapTo(&w, w.m_workCancel->rect().center());
+        touch(w, QEvent::TouchBegin, cancelPoint);
+        touch(w, QEvent::TouchEnd, cancelPoint);
+        require(w.m_zip && w.m_zip->cancel()->requested(),
+                "tapping cancel requests cooperative cancellation of zip creation");
+        require(w.m_workCancel->text() == QString::fromUtf8("Останавливаю…")
+                && w.m_workText->text() == QString::fromUtf8("Останавливаю в безопасной точке…"),
+                "zip cancel acknowledgement matches safe-point UI");
+        finishWork(w);
+        require(!w.m_workCancel->isVisible(), "zip cancel button hides after completion");
+        require(StandbyGuard::holders() == 0 && kobrowse_can_suspend(nullptr),
+                "StandbyGuard is released once cancelled zip finishes");
+        require(!QFileInfo(archive).exists()
+                && QDir(folder).entryList(QStringList() << ".kobrowse_zip_*", QDir::Files | QDir::Hidden).isEmpty(),
+                "cancelled zip publishes nothing and leaves no .kobrowse_zip_* temp file");
+        require(QFileInfo(source).isFile() && QFileInfo(source).size() == 512 * 1024,
+                "cancelled zip leaves source file untouched");
+        require(w.m_footerNotice->text().contains(QString::fromUtf8("остановлено")),
+                "zip cancellation summary is reported");
+
+        // Завершающее касание удерживаемого пальца не должно попадать в список.
+        w.m_marked.insert(source); w.m_selectionOrder << source;
+        w.m_zipHook = slowChunkHook;
+        w.runMenuAction(KobrowseWindow::ActZip);
+        QApplication::processEvents();
+        touch(w, QEvent::TouchBegin, cancelPoint);
+        require(w.m_busyTouches == 1, "finger tracked during zip creation");
+        for (int i = 0; i < 6000 && w.m_busy; ++i) { QThread::msleep(2); QCoreApplication::processEvents(); }
+        require(!w.m_busy && w.m_overlayHidePending && w.m_workOverlay->isVisible(),
+                "zip work overlay stays until held finger is lifted");
+        touch(w, QEvent::TouchEnd, cancelPoint);
+        require(!w.m_overlayHidePending && !w.m_workOverlay->isVisible(),
+                "lifting finger dismisses completed zip overlay cleanly");
+        require(QFileInfo(archive).isFile(), "completed background zip archive is published");
+
+        // Проверка отмены на этапе валидации ZIP.
+        {
+            QFile validZip(archive);
+            require(validZip.open(QIODevice::ReadOnly), "open created archive for cancel-validation check");
+            OperationCancel preCancelled;
+            preCancelled.request();
+            QString valErr;
+            require(!validateZipArchive(validZip, valErr, &preCancelled)
+                    && valErr.contains(QString::fromUtf8("остановлена")),
+                    "validateZipArchive honors OperationCancel immediately");
+        }
+
+        // Журнал содержит агрегатный итог без пользовательских имён и путей.
+        QFile log(QString::fromUtf8(KOBROWSE_LOG));
+        if (log.open(QIODevice::ReadOnly)) {
+            const QByteArray text = log.readAll();
+            require(text.contains("zip create cancelled") && text.contains("zip create complete")
+                    && !text.contains("zip-cancel-secret-source"),
+                    "zip diagnostic log records outcome without private filenames");
+        }
+
+        w.m_zipHook = ZipChunkHook();
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        require(ZipCreateRunner::activeJobs() == 0, "zip runner released");
+        require(QFile::remove(archive) && QFile::remove(source) && QDir().rmdir(folder),
+                "clean zip cancel fixtures");
+        w.m_path = w.m_root; w.clearSelection(); w.load();
+    }
+
+    static void testUsbStopsZipCreate() {
+        QWidget host; host.resize(768, 1024); host.show();
+        KobrowseWindow *browser = new KobrowseWindow(&host); g_win = browser; browser->show();
+        QPointer<KobrowseWindow> guard(browser);
+        const QString folder = browser->m_root + "/usb-zip-folder";
+        const QString source = folder + "/usb-zip-source.bin";
+        require(QDir().mkpath(folder), "usb zip fixture folder");
+        QFile big(source);
+        require(big.open(QIODevice::WriteOnly) && big.write(QByteArray(512 * 1024, 'u')) == 512 * 1024,
+                "usb zip source fixture");
+        big.close();
+        browser->m_path = folder; browser->load();
+        browser->m_marked.insert(source); browser->m_selectionOrder << source;
+        QSemaphore entered, release;
+        chunkEnteredSlot() = &entered; chunkReleaseSlot() = &release;
+        browser->m_zipHook = gatedChunkHook;
+        browser->runMenuAction(KobrowseWindow::ActZip);
+        require(entered.tryAcquire(1, 10000), "zip reaches first chunk before USB");
+        require(browser->m_zip && !browser->m_zip->cancel()->requested(), "zip runs before USB");
+        closeForLifecycle();
+        require(g_win == browser && browser->m_zip && browser->m_zip->cancel()->requested(),
+                "USB requests running zip to stop before closing windows");
+        release.release();
+        chunkEnteredSlot() = nullptr; chunkReleaseSlot() = nullptr;
+        finishWork(*browser);
+        require(!QFileInfo(source + ".zip").exists()
+                && QDir(folder).entryList(QStringList() << ".kobrowse_zip_*", QDir::Files | QDir::Hidden).isEmpty(),
+                "USB-stopped zip publishes nothing and cleans staging file");
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        require(ZipCreateRunner::activeJobs() == 0, "USB-stopped zip runner released");
+        closeForLifecycle();
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        require(!g_win && guard.isNull(), "USB closes browser after zip worker exits");
+        require(QFile::remove(source) && QDir().rmdir(folder), "clean usb zip fixtures");
+    }
+
+    static void testSleepStopsZipCreate() {
+        QWidget host; host.resize(768, 1024); host.show();
+        KobrowseWindow *browser = new KobrowseWindow(&host); g_win = browser; browser->show();
+        QPointer<KobrowseWindow> guard(browser);
+        const QString folder = browser->m_root + "/sleep-zip-folder";
+        const QString source = folder + "/sleep-zip-source.bin";
+        require(QDir().mkpath(folder), "sleep zip fixture folder");
+        QFile big(source);
+        require(big.open(QIODevice::WriteOnly) && big.write(QByteArray(512 * 1024, 's')) == 512 * 1024,
+                "sleep zip source fixture");
+        big.close();
+        browser->m_path = folder; browser->load();
+        browser->m_marked.insert(source); browser->m_selectionOrder << source;
+        QSemaphore entered, release;
+        chunkEnteredSlot() = &entered; chunkReleaseSlot() = &release;
+        browser->m_zipHook = gatedChunkHook;
+        browser->runMenuAction(KobrowseWindow::ActZip);
+        require(entered.tryAcquire(1, 10000), "zip reaches first chunk before sleep");
+        initSleepLifecycle();
+        require(QMetaObject::invokeMethod(g_sleepLifecycle, "aboutToSleep", Qt::DirectConnection),
+                "simulate sleep during zip creation");
+        require(browser->m_zip && browser->m_zip->cancel()->requested(),
+                "sleep requests running zip creation to stop");
+        release.release();
+        chunkEnteredSlot() = nullptr; chunkReleaseSlot() = nullptr;
+        finishWork(*browser);
+        require(!QFileInfo(source + ".zip").exists()
+                && QDir(folder).entryList(QStringList() << ".kobrowse_zip_*", QDir::Files | QDir::Hidden).isEmpty(),
+                "sleep-stopped zip publishes nothing and cleans staging file");
+        require(QFileInfo(source).isFile(), "sleep-stopped zip preserves source");
+        require(QMetaObject::invokeMethod(g_sleepLifecycle, "tryRestore", Qt::DirectConnection),
+                "restore after simulated sleep during zip");
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        require(ZipCreateRunner::activeJobs() == 0, "sleep-stopped zip runner released");
+        delete browser; g_win = nullptr;
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        require(guard.isNull(), "sleep zip test window destroyed");
+        require(QFile::remove(source) && QDir().rmdir(folder), "clean sleep zip fixtures");
+    }
+
     static void testFileOperations(KobrowseWindow &w) {
         const QString source = w.m_root + "/operation-source.txt", selected = w.m_root + "/operation-selected.txt";
         QFile sourceFile(source); require(sourceFile.open(QIODevice::WriteOnly) && sourceFile.write("source") == 6, "operation source"); sourceFile.close();
@@ -1411,7 +1572,7 @@ public:
                 "closing rename cancels selection without changing file");
         QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
         require(cancelledForm.isNull(), "cancelled form destroyed"); QFile::remove(renamePath);
-        testFolderIcons(w); testRowSeparators(w); testNames(w); testPathLabel(w); testFooter(w); testOperationDetails(w); testCancellablePaste(w); testUsbStopsPaste(); testSleepStopsPaste(); testPasteAfterUsbClosure(); testTouchFeedback(w);
+        testFolderIcons(w); testRowSeparators(w); testNames(w); testPathLabel(w); testFooter(w); testOperationDetails(w); testCancellablePaste(w); testUsbStopsPaste(); testSleepStopsPaste(); testPasteAfterUsbClosure(); testCancellableZipCreate(w); testUsbStopsZipCreate(); testSleepStopsZipCreate(); testTouchFeedback(w);
         require(w.m_sortButtons.size() == 3 && w.m_sortButtons[0]->text().contains(QString::fromUtf8("↑")), "default sort header");
         const QPoint sortTap = w.m_sortButtons[1]->mapTo(&w, w.m_sortButtons[1]->rect().center());
         touch(w, QEvent::TouchBegin, sortTap); touch(w, QEvent::TouchEnd, sortTap); QApplication::processEvents();

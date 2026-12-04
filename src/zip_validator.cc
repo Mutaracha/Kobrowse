@@ -1,4 +1,5 @@
 #include "zip_validator.h"
+#include "operation_cancel.h"
 #include "zip_path_manifest.h"
 #include "zip_limits.h"
 
@@ -93,12 +94,14 @@ struct ZipEntry {
 
 class ZipArchiveInspector {
 public:
-    ZipArchiveInspector(QIODevice &source, QString &error, ZipSink *sink)
-        : source_(source), error_(error), sink_(sink), fileLength_(0), directoryOffset_(0),
-          directoryBytes_(0), endRecordOffset_(0), entryCount_(0), expandedBytes_(0) {}
+    ZipArchiveInspector(QIODevice &source, QString &error, ZipSink *sink, OperationCancel *cancel)
+        : source_(source), error_(error), sink_(sink), cancel_(cancel), fileLength_(0),
+          directoryOffset_(0), directoryBytes_(0), endRecordOffset_(0), entryCount_(0),
+          expandedBytes_(0) {}
 
     bool run() {
         error_.clear();
+        if (cancelled()) return false;
         if (!prepareSource()) return false;
         if (!readEndRecord()) return false;
         if (!readDirectory()) return false;
@@ -108,6 +111,10 @@ public:
     }
 
 private:
+    bool cancelled() {
+        return cancel_ && cancel_->requested() && !reject(error_, "Операция остановлена");
+    }
+
     bool prepareSource() {
         if (!source_.isOpen() || !source_.isReadable() || source_.isSequential())
             return reject(error_, "Архив недоступен для чтения");
@@ -189,6 +196,7 @@ private:
         quint64 totalPlainBytes = 0;
         int cursor = 0;
         for (int index = 0; index < entryCount_; ++index) {
+            if (cancelled()) return false;
             if (rawDirectory.size() - cursor < 46
                 || number32(rawDirectory, cursor) != kDirectoryEntry)
                 return reject(error_, "Повреждён каталог ZIP");
@@ -257,6 +265,7 @@ private:
 
     bool readLocalRecords() {
         for (int index = 0; index < entries_.size(); ++index) {
+            if (cancelled()) return false;
             ZipEntry &entry = entries_[index];
             const quint64 headerOffset = entry.headerOffset;
             if (headerOffset > directoryOffset_ || directoryOffset_ - headerOffset < 30)
@@ -346,6 +355,7 @@ private:
     bool verifyEntryBodies() {
         if (sink_ && !sink_->beginArchive(expandedBytes_, entries_.size(), error_)) return false;
         for (int index = 0; index < entries_.size(); ++index) {
+            if (cancelled()) return false;
             const ZipEntry &entry = entries_.at(index);
             const QString name = QString::fromUtf8(entry.rawName.constData(), entry.rawName.size());
             if (sink_ && !sink_->begin(name, entry.directory, error_)) return false;
@@ -361,6 +371,7 @@ private:
     bool readPayloadBlock(char *buffer, int bytes) {
         int filled = 0;
         while (filled < bytes) {
+            if (cancelled()) return false;
             const qint64 got = source_.read(buffer + filled, bytes - filled);
             if (got <= 0) return false;
             filled += int(got);
@@ -379,6 +390,7 @@ private:
         if (entry.method == 0) {
             if (entry.packedBytes != entry.plainBytes) return false;
             while (packedRemaining) {
+                if (cancelled()) return false;
                 const int block = int(qMin<quint64>(packedRemaining, kTransferBlockBytes));
                 if (!readPayloadBlock(compressed, block)) return false;
                 checksum = crc32(checksum, reinterpret_cast<const Bytef *>(compressed), uInt(block));
@@ -401,6 +413,7 @@ private:
         z_stream *stream = inflater.state();
         bool finished = false;
         while (!finished) {
+            if (cancelled()) return false;
             if (!stream->avail_in && packedRemaining) {
                 const int block = int(qMin<quint64>(packedRemaining, kTransferBlockBytes));
                 if (!readPayloadBlock(compressed, block)) return false;
@@ -435,6 +448,7 @@ private:
     QIODevice &source_;
     QString &error_;
     ZipSink *sink_;
+    OperationCancel *cancel_;
     qint64 fileLength_;
     quint64 directoryOffset_;
     quint32 directoryBytes_;
@@ -446,7 +460,8 @@ private:
 };
 }
 
-bool processZipArchive(QIODevice &source, QString &error, ZipSink *sink) {
-    ZipArchiveInspector inspection(source, error, sink);
+bool processZipArchive(QIODevice &source, QString &error, ZipSink *sink,
+                       OperationCancel *cancel) {
+    ZipArchiveInspector inspection(source, error, sink, cancel);
     return inspection.run();
 }

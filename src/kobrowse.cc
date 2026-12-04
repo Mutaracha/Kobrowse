@@ -77,6 +77,7 @@
 #include "file_mutations.h"
 #include "paste_batch.h"
 #include "paste_job.h"
+#include "zip_job.h"
 #include "standby_guard.h"
 #include "zip_writer.h"
 #include "zip_extract.h"
@@ -2655,19 +2656,23 @@ public:
     ~KobrowseWindow() {
         klog(u8("window closed"));
         releasePaste();
+        releaseZip();
         cancelBrightness(); qApp->removeEventFilter(this);
     }
     void resumeDeferredWork() { if (m_busy && m_work && !m_workTimer.isActive()) m_workTimer.start(600); }
-    // Пакет работает в отдельном потоке. Закрытие просит остановить его в
-    // безопасной точке; неполный элемент не публикуется, очистка временной
-    // копии выполняется по возможности, а уже опубликованные элементы остаются.
+    // Фоновые задачи работают в отдельном потоке. Закрытие просит остановить их
+    // в безопасной точке; неполный элемент не публикуется, очистка временного
+    // файла выполняется по возможности, а уже опубликованные элементы остаются.
     bool pasteRunning() const { return !m_paste.isNull(); }
+    bool zipRunning() const { return !m_zip.isNull(); }
     // Сигнал о сне только запрашивает остановку. Он не ждёт поток и не
     // гарантирует, что физический сон начнётся уже после его завершения.
     bool stopWorkForSleep() {
-        if (!m_paste) return false;
+        const bool stoppingZip = !m_zip.isNull();
+        if (!m_paste && !m_zip) return false;
         const bool accepted = requestPasteCancel();
-        if (accepted) sleeplog(u8("sleep: paste stop requested"));
+        if (accepted)
+            sleeplog(stoppingZip ? u8("sleep: zip stop requested") : u8("sleep: paste stop requested"));
         return accepted;
     }
 
@@ -2683,11 +2688,20 @@ protected:
         else connect(m_paste, &QThread::finished, m_paste, &QObject::deleteLater, Qt::QueuedConnection);
         m_paste = nullptr;
     }
+    void releaseZip() {
+        if (!m_zip) return;
+        disconnect(m_zip, nullptr, this, nullptr);
+        m_zip->requestCancel();
+        if (m_zip->isFinished()) m_zip->deleteLater();
+        else connect(m_zip, &QThread::finished, m_zip, &QObject::deleteLater, Qt::QueuedConnection);
+        m_zip = nullptr;
+    }
     void closeEvent(QCloseEvent *event) override {
         m_allowKobo = false;
         m_ensure.stop(); m_setGeom.stop(); m_holdTimer.stop(); m_pageTimer.stop(); m_workTimer.stop();
         m_work = std::function<void()>(); m_busy = false;
         releasePaste();
+        releaseZip();
         qApp->removeEventFilter(this); cancelBrightness();
         browserClosed(this);
         QWidget::closeEvent(event);
@@ -3395,7 +3409,7 @@ private:
         return request;
     }
     void startPaste() {
-        if (m_busy || m_clip.isEmpty() || m_paste) return;
+        if (m_busy || m_clip.isEmpty() || m_paste || m_zip) return;
         // Kobalt мог загрузиться позже нас и занять символ canSuspend.
         ensureStandbyHook();
         if (!safeLocalPath(m_root, m_path) || !writableLocalDirectory(m_root, m_path, ALLOW_ADDS, m_allowKobo)) {
@@ -3428,12 +3442,13 @@ private:
         m_workOverlay->show(); m_workOverlay->raise(); m_workOverlay->repaint();
         m_paste->start();
     }
-    // Единственное действие отмены. Токен принадлежит запуску: касание,
-    // относящееся к прошлой операции, уже не может остановить новую.
-    // Возвращает true, если запрос принят: тест сна опирается на это, потому
-    // что завершившийся поток уже не отличить по состоянию токена.
+    // Единственное действие отмены активного фонового потока (копирование или
+    // создание ZIP). Токен принадлежит запуску: касание от прошлой операции не
+    // может остановить новую.
     bool requestPasteCancel() {
-        if (!m_paste || !m_paste->cancel()->request()) return false;
+        const bool accepted = (m_paste && m_paste->cancel()->request())
+                           || (m_zip && m_zip->cancel()->request());
+        if (!accepted) return false;
         m_workCancel->setText(u8("Останавливаю…"));
         m_workCancel->setEnabled(false); m_workCancel->setDown(false);
         m_workText->setText(u8("Останавливаю в безопасной точке…"));
@@ -4608,14 +4623,18 @@ static void attachSleepWindow(QWidget *window) {
                            : u8("sleep: lifecycle signals or native queries unavailable"));
 }
 static void closeForLifecycle() {
-    // При USB просим worker остановиться в безопасной точке и закрываем окна
-    // только после его выхода и попытки очистить временную копию. Сон
-    // обрабатывается отдельно: сигнал лишь запрашивает отмену и не ждёт worker.
-    if (PasteRunner::activeJobs() > 0) {
-        // Накопитель вот-вот будет передан: текущий неполный элемент не будет
-        // опубликован, уже завершённые элементы останутся.
+    // При USB просим фоновые потоки остановиться в безопасной точке и закрываем
+    // окна только после их выхода и очистки временных файлов. Сон обрабатывается
+    // отдельно: сигнал лишь запрашивает отмену и не ждёт worker.
+    const bool pasteActive = PasteRunner::activeJobs() > 0;
+    const bool zipActive = ZipCreateRunner::activeJobs() > 0;
+    if (pasteActive || zipActive) {
+        // Накопитель вот-вот будет передан: текущий неполный элемент или архив
+        // не будет опубликован, уже завершённые элементы останутся.
         PasteRunner::cancelAll();
-        klog(u8("USB lifecycle: stopping paste before closing"));
+        ZipCreateRunner::cancelAll();
+        klog(pasteActive ? u8("USB lifecycle: stopping paste before closing")
+                         : u8("USB lifecycle: stopping zip before closing"));
         if (!g_lifecycleClose) g_lifecycleClose = new QTimer();
         if (!g_lifecycleClose->isActive()) g_lifecycleClose->start(200);
         return;

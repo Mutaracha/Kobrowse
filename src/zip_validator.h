@@ -3,6 +3,8 @@
 #include <QIODevice>
 #include <QString>
 
+class OperationCancel;
+
 // A sink receives only names validated by the same parser that reads and
 // checks each payload. It must stage outputs and discard them on any failure.
 class ZipSink {
@@ -15,8 +17,10 @@ public:
 };
 // An already-open regular file is used for the entire operation. A null sink
 // only validates; a non-null sink receives payloads while CRC is checked.
-bool processZipArchive(QIODevice &source, QString &error, ZipSink *sink = nullptr);
-inline bool validateZipArchive(QIODevice &source, QString &error) {
-    return processZipArchive(source, error);
+bool processZipArchive(QIODevice &source, QString &error, ZipSink *sink = nullptr,
+                       OperationCancel *cancel = nullptr);
+inline bool validateZipArchive(QIODevice &source, QString &error,
+                               OperationCancel *cancel = nullptr) {
+    return processZipArchive(source, error, nullptr, cancel);
 }
 #endif
