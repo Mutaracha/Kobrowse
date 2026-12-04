@@ -1,6 +1,7 @@
 // Exercise the real settings window against an isolated temporary onboard tree.
 #define KOBROWSE_SETTINGS_TEST
 #include "../src/kobrowse.cc"
+#include "../src/zip_validator.h"
 #include <QTemporaryDir>
 #include <QTextStream>
 #include <QTouchDevice>
