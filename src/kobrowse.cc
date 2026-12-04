@@ -3507,24 +3507,74 @@ private:
         applyPasteOutcome(runPaste(pasteRequest(), nullptr));
     }
 
-    // Архив создаётся рядом с выбранными элементами, исходники не меняются.
-    void zipSelected() { startWork(u8("Создание архива…"), [this]() { zipSelectedWork(); }); }
-    void zipSelectedWork() {
+    // Архив создаётся и проверяется в отдельном потоке, чтобы длительное сжатие
+    // больших файлов не блокировало главный цикл Qt (sickel watchdog на Kobo)
+    // и поддерживало отмену кнопкой, по сну и по USB.
+    void zipSelected() { startZipCreate(); }
+    void startZipCreate() {
+        if (m_busy || m_paste || m_zip) return;
         QStringList sources;
         for (const QString &path : m_selectionOrder)
             if (m_marked.contains(path)) sources << path;
         if (sources.isEmpty()) return;
-        const QString dest = archiveDestination(m_path, QFileInfo(sources.first()).fileName());
-        QString error;
-        klog(u8("zip create start: count=%1").arg(sources.size()));
-        if (!createZipArchive(m_root, dest, sources, error, ALLOW_ADDS, m_allowKobo)) {
-            klog(u8("zip create failed")); clearSelection(); showMessage(error); return;
+        ensureStandbyHook();
+        if (!safeLocalPath(m_root, m_path) || !writableLocalDirectory(m_root, m_path, ALLOW_ADDS, m_allowKobo)) {
+            clearSelection(); showMessage(u8("Недопустимое место или имя архива")); return;
         }
-        klog(u8("zip create complete"));
-        ::sync();
-        m_marked.clear(); m_selectionOrder.clear();
-        load();
-        showMessage(u8("Создан архив: ") + QFileInfo(dest).fileName());
+        ZipCreateRequest req;
+        req.root = m_root;
+        req.destination = archiveDestination(m_path, QFileInfo(sources.first()).fileName());
+        req.sources = sources;
+        req.allowAdds = ALLOW_ADDS;
+        req.allowKobo = m_allowKobo;
+        req.hook = m_zipHook;
+        klog(u8("zip create start: count=%1").arg(sources.size()));
+        m_busy = true; m_busyTouches = 0; m_cancelTouch = false; m_overlayHidePending = false;
+        m_work = std::function<void()>(); m_operationDetail.clear(); m_holdTimer.stop();
+        m_operationInfo->hide();
+        m_zip = new ZipCreateRunner(req);
+        connect(m_zip, &QThread::finished, this, [this]() { zipFinished(); }, Qt::QueuedConnection);
+        m_workText->setText(u8("Создание архива…"));
+        m_workCancel->setText(u8("Отменить"));
+        m_workCancel->setEnabled(true); m_workCancel->setDown(false);
+        m_workCancel->setVisible(true);
+        m_workOverlay->setGeometry(rect());
+        m_workOverlay->show(); m_workOverlay->raise(); m_workOverlay->repaint();
+        m_zip->start();
+    }
+    void zipFinished() {
+        ZipCreateRunner *runner = m_zip;
+        if (!runner) return;
+        const ZipCreateOutcome out = runner->outcome();
+        m_zip = nullptr;
+        runner->deleteLater();
+        m_busy = false;
+        m_cancelTouch = false;
+        m_workCancel->setDown(false); m_workCancel->setVisible(false);
+        applyZipOutcome(out);
+        m_workText->setText(out.summary);
+        if (m_busyTouches > 0) m_overlayHidePending = true;
+        else finishWorkUi();
+    }
+    void applyZipOutcome(const ZipCreateOutcome &out) {
+        if (out.published) {
+            klog(u8("zip create complete: cancelled=%1 suspended=%2")
+                 .arg(out.cancelled ? 1 : 0).arg(out.suspended ? 1 : 0));
+        } else if (out.cancelled) {
+            klog(u8("zip create cancelled: suspended=%1").arg(out.suspended ? 1 : 0));
+        } else {
+            klog(u8("zip create failed: suspended=%1").arg(out.suspended ? 1 : 0));
+        }
+        clearSelection(); load();
+        if (!out.detail.isEmpty()) m_operationDetail = out.detail;
+        if (out.suspended && out.published) {
+            const QString note = u8("Устройство уходило в сон во время работы. "
+                                    "Проверьте созданный архив.");
+            m_operationDetail = m_operationDetail.isEmpty() ? note : note + u8("\n\n") + m_operationDetail;
+            showMessage(u8("Сон во время работы: проверьте архив"));
+            return;
+        }
+        showMessage(out.summary);
     }
 
     QStringList selectedTrashPaths() const {
@@ -4523,10 +4573,12 @@ private:
     bool m_busy = false;
     std::function<void()> m_work;
     QPointer<PasteRunner> m_paste;      // пакетное копирование/перенос в отдельном потоке
+    QPointer<ZipCreateRunner> m_zip;    // создание и проверка ZIP в отдельном потоке
     int  m_busyTouches = 0;             // сколько пальцев на стекле во время работы
     bool m_cancelTouch = false;         // касание началось на кнопке отмены
     bool m_overlayHidePending = false;  // экран работы ждёт поднятия пальца
     CopyChunkHook m_pasteHook = nullptr; // тестовое замедление копирования
+    ZipChunkHook  m_zipHook = nullptr;   // тестовое замедление создания ZIP
     QString       m_holdPath, m_operationDetail;
     QStringList   m_deleteSnapshot, m_restorePendingPaths;
     bool          m_restoreFolderPicker = false;
