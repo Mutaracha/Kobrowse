@@ -1950,6 +1950,19 @@ public:
             require(saveConfig(QStringList() << "logging_enabled", QStringList() << "0"),
                     "restore general logging flag after USB search teardown test");
         }
+        w.startCreateFolder();
+        require(g_search == nullptr, "startCreateFolder inside trash is refused");
+        w.openTrash(); QApplication::processEvents();
+        const QString trashFixture = w.m_trash + "/only-fixture";
+        QFile trashFile(trashFixture); require(trashFile.open(QIODevice::WriteOnly), "trash fixture"); trashFile.close();
+        w.m_emptyTrashButton->click(); require(w.m_confirm->isVisible(), "empty trash asks for confirmation");
+        w.findChild<QPushButton *>("confirmNo")->click(); require(QFileInfo(trashFixture).exists(), "cancel keeps trash");
+        w.m_emptyTrashButton->click(); w.findChild<QPushButton *>("confirmYes")->click();
+        require(w.m_busy && w.m_workOverlay->isVisible(), "empty trash shows busy message");
+        w.m_workTimer.stop(); QMetaObject::invokeMethod(&w.m_workTimer, "timeout", Qt::DirectConnection);
+        require(!QFileInfo(trashFixture).exists(), "confirmed empty trash removes fixture");
+        w.m_trashButton->click(); QApplication::processEvents();
+        require(w.m_path == w.m_root && !w.m_emptyTrashButton->isVisible(), "trash icon closes trash and returns to folder");
         {
             // Интерактивное создание папки через submitInput() закрывает форму без
             // синхронного reset() нативной клавиатуры (объект уничтожается на DeferredDelete).
@@ -1969,17 +1982,6 @@ public:
                     "NameInputWindow and NativeKeyboard destroyed cleanly on DeferredDelete");
             require(removeTreeNoFollow(w.m_root, createdDir), "remove mkdir-submit-fixture");
         }
-        w.openTrash(); QApplication::processEvents();
-        const QString trashFixture = w.m_trash + "/only-fixture";
-        QFile trashFile(trashFixture); require(trashFile.open(QIODevice::WriteOnly), "trash fixture"); trashFile.close();
-        w.m_emptyTrashButton->click(); require(w.m_confirm->isVisible(), "empty trash asks for confirmation");
-        w.findChild<QPushButton *>("confirmNo")->click(); require(QFileInfo(trashFixture).exists(), "cancel keeps trash");
-        w.m_emptyTrashButton->click(); w.findChild<QPushButton *>("confirmYes")->click();
-        require(w.m_busy && w.m_workOverlay->isVisible(), "empty trash shows busy message");
-        w.m_workTimer.stop(); QMetaObject::invokeMethod(&w.m_workTimer, "timeout", Qt::DirectConnection);
-        require(!QFileInfo(trashFixture).exists(), "confirmed empty trash removes fixture");
-        w.m_trashButton->click(); QApplication::processEvents();
-        require(w.m_path == w.m_root && !w.m_emptyTrashButton->isVisible(), "trash icon closes trash and returns to folder");
         require(saveConfig(QStringList() << "list_pt" << "long_tap_ms", QStringList() << "20" << "1200"), "legacy settings fixture");
         loadConfig(); require(LIST_PX == ptToPx(14) && LIST_DETAIL_PX == ptToPx(14 * .75 - .5)
                               && LONG_TAP_MS == 700, "legacy settings bounded and detail font scales");
