@@ -558,7 +558,8 @@ inline bool copyStagedTree(const QString &root, const QString &src, const QStrin
     const QFileInfo source(src), target(dst);
     const QString parent = target.absolutePath();
     const QString trash = QDir::cleanPath(QFileInfo(root).absoluteFilePath()) + QLatin1String("/.kobrowse_trash");
-    if (readOnlyLocalEntry(root, trash, src, allowAdds, allowKobo) || !safeCopyTree(root, src, cancel)
+    if (trashSubtreePath(root, src) || trashSubtreePath(root, dst) || trashSubtreePath(root, parent)
+        || readOnlyLocalEntry(root, trash, src, allowAdds, allowKobo) || !safeCopyTree(root, src, cancel)
         || !safeLocalPath(root, parent) || !QFileInfo(parent).isDir()
         || !writableLocalDirectory(root, parent, allowAdds, allowKobo)
         || protectedLocalPath(root, dst, allowAdds, allowKobo)

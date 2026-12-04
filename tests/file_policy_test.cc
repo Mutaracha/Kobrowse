@@ -649,7 +649,42 @@ int main(int argc, char **argv) {
     const QString trash = root + "/.kobrowse_trash";
     require(QDir().mkpath(trash + "/nested"), "trash folder");
     writeFile(trash + "/nested/book", "trash");
-    require(copyStagedTree(root, trash + "/nested/book", destDir + "/trash-copy", copyError), "copy trash contents remains available");
+    require(!copyStagedTree(root, trash + "/nested/book", destDir + "/trash-copy", copyError)
+            && !QFileInfo(destDir + "/trash-copy").exists(),
+            "copy out of trash denied");
+    {
+        const QString outsidePasteSrc = root + "/paste-outside-src.txt";
+        writeFile(outsidePasteSrc, "outside");
+        PasteRequest copyFromTrash;
+        copyFromTrash.root = root; copyFromTrash.trash = trash; copyFromTrash.directory = destDir;
+        copyFromTrash.sources << (trash + "/nested/book");
+        const PasteOutcome copyOut = runPaste(copyFromTrash, nullptr);
+        require(copyOut.done == 0 && copyOut.failed == 1 && !QFileInfo(destDir + "/book").exists(),
+                "batch copy from trash denied");
+
+        PasteRequest cutFromTrash = copyFromTrash;
+        cutFromTrash.cut = true;
+        const PasteOutcome cutOut = runPaste(cutFromTrash, nullptr);
+        require(cutOut.done == 0 && cutOut.failed == 1 && QFileInfo(trash + "/nested/book").isFile(),
+                "batch move from trash denied");
+
+        PasteRequest pasteIntoTrash;
+        pasteIntoTrash.root = root; pasteIntoTrash.trash = trash; pasteIntoTrash.directory = trash;
+        pasteIntoTrash.sources << outsidePasteSrc;
+        const PasteOutcome intoRootOut = runPaste(pasteIntoTrash, nullptr);
+        require(intoRootOut.done == 0 && intoRootOut.failed == 1
+                && !QFileInfo(trash + "/paste-outside-src.txt").exists(),
+                "batch copy into trash root denied");
+
+        pasteIntoTrash.directory = trash + "/nested";
+        pasteIntoTrash.cut = true;
+        const PasteOutcome intoNestedOut = runPaste(pasteIntoTrash, nullptr);
+        require(intoNestedOut.done == 0 && intoNestedOut.failed == 1
+                && QFileInfo(outsidePasteSrc).isFile()
+                && !QFileInfo(trash + "/nested/paste-outside-src.txt").exists(),
+                "batch move into nested trash folder denied");
+        require(QFile::remove(outsidePasteSrc), "remove outside paste source fixture");
+    }
     require(::symlink((root + "/Books/book.epub").toLocal8Bit().constData(),
                       (trash + "/nested/link").toLocal8Bit().constData()) == 0, "trash link");
     require(!mayDeleteLocalEntry(root, trash, trash), "trash root cannot be deleted");

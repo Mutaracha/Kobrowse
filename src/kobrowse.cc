@@ -3,6 +3,7 @@
 // /tmp/kobrowse.open, который создаёт пункт NickelMenu.
 // Ограничения NickelTC: GCC 4.9, Qt 5.2.1, C++11 — без QTimer::singleShot(лямбда).
 
+#include <QAction>
 #include <QApplication>
 #include <QBrush>
 #include <QDesktopWidget>
@@ -430,11 +431,14 @@ static bool usbPluggedInViewVisible() {
     return usb && usbVisible && usbVisible(usb);
 }
 
+static std::atomic<bool> g_usbClosingWindows(false);
+static void setupLifecycleSignals();
+
 // Every diagnostic log opens and closes its file immediately; Nickel may later
 // hand /mnt/onboard to USB, so no file descriptor is kept across events.
 // Disabled logs return from the in-memory atomic cache without touching storage.
 static void appendLogLineToPath(const QString &path, const QString &msg) {
-    if (usbPluggedInViewVisible()) return;
+    if (g_usbClosingWindows.load() || usbPluggedInViewVisible()) return;
     const QString root = u8(KOBROWSE_ROOT);
     const QString app = root + u8("/.adds/kobrowse");
     if (!safeLocalPath(root, app) || !QFileInfo(app).isDir()) return;
@@ -1788,6 +1792,18 @@ protected:
     void closeEvent(QCloseEvent *event) override {
         m_longTimer.stop(); m_inputTimer.stop(); m_submitTimer.stop(); m_msgTimer.stop();
         qApp->removeEventFilter(this);
+        if ((m_inputPending || m_systemInput) && QGuiApplication::inputMethod())
+            QGuiApplication::inputMethod()->hide();
+        if (m_nativeField && m_nativeField->hasFocus()) m_nativeField->clearFocus();
+        if (m_nativeKeyboard) {
+            if (g_usbClosingWindows.load())
+                m_nativeKeyboard->setLogger(std::function<void(const QString &)>());
+            // Освобождаем KeyboardFrame и контроллер Nickel синхронно при закрытии,
+            // не дожидаясь отложенного DeferredDelete, чтобы при авто-подключении USB
+            // размонтирование /mnt/onboard не задерживалось живыми ресурсами клавиатуры.
+            m_nativeKeyboard->reset();
+        }
+        m_nativeActive = false; m_inputPending = false; m_systemInput = false;
         if (g_search == this) g_search = nullptr;
         if (!m_completed && m_cancelled) { const std::function<void()> cancel = m_cancelled; m_cancelled = std::function<void()>(); cancel(); }
         QWidget::closeEvent(event);
@@ -1813,6 +1829,7 @@ protected:
     }
     bool event(QEvent *e) override { if (handleTouch(e)) return true; return QWidget::event(e); }
     bool eventFilter(QObject *obj, QEvent *e) override {
+        if (!isVisible()) return false;
         const QEvent::Type t = e->type();
         if (!(t == QEvent::TouchBegin || t == QEvent::TouchUpdate || t == QEvent::TouchEnd
               || t == QEvent::TouchCancel) || obj == this || !obj->isWidgetType()) return false;
@@ -2287,6 +2304,7 @@ private:
 static void ksearch_open() {
     if (g_search) { g_search->raise(); return; }
     loadConfig();
+    setupLifecycleSignals();
     QWidget *host = koboHostWindow();
     if (!host) { klog(u8("ksearch: no host")); return; }
     g_search = new SearchWindow(host);
@@ -2305,6 +2323,7 @@ static void krename_open(const QString &name, const std::function<QString(const 
                          const QString &title = u8("Переименовать"), const QString &action = u8("Готово"),
                          const std::function<void()> &cancelled = std::function<void()>(), int initialCursor = -1) {
     if (g_search) return;
+    setupLifecycleSignals();
     QWidget *host = koboHostWindow();
     if (!host) return;
     g_search = new NameInputWindow(host);
@@ -3352,6 +3371,10 @@ private:
         const QRect geometry(width() - GAP - w, top, w, qMax(1, h));
         if (m_actions->geometry() != geometry) m_actions->setGeometry(geometry);
     }
+    bool inTrashView() const {
+        return pathWithin(m_path, m_trash) || trashSubtreePath(m_root, m_path);
+    }
+
     void updateActions() {
         m_deviceStatus->setSelectionCount(m_marked.size());
         m_info->hide(); m_operationInfo->hide();
@@ -3361,22 +3384,29 @@ private:
         const int separator = qMax(5, GAP / 2);
         QList<ActionMenuEntry> entries;
         const bool selected = !m_marked.isEmpty();
+        const bool inTrash = inTrashView();
         if (m_restoreFolderPicker) {
             const bool canRestoreHere = safeLocalPath(m_root, m_path)
                 && writableLocalDirectory(m_root, m_path, ALLOW_ADDS, m_allowKobo)
-                && !pathWithin(m_path, m_trash);
+                && !inTrash;
             entries << ActionMenuEntry(u8("Восстановить сюда"), ActRestoreHere, row, canRestoreHere)
                     << ActionMenuEntry(QString(), 0, separator, false)
                     << ActionMenuEntry(u8("Отменить восстановление"), ActCancelRestore, row);
+        } else if (inTrash) {
+            if (selected) {
+                if (m_path == m_trash)
+                    entries << ActionMenuEntry(u8("Восстановить"), ActRestore, row)
+                            << ActionMenuEntry(QString(), 0, separator, false);
+                entries << ActionMenuEntry(u8("Удалить"), ActDelete, row)
+                        << ActionMenuEntry(QString(), 0, separator, false);
+            }
+            entries << ActionMenuEntry(u8("Закрыть меню"), ActClose, row);
         } else {
             if (safeLocalPath(m_root, m_path) && writableLocalDirectory(m_root, m_path, ALLOW_ADDS, m_allowKobo))
                 entries << ActionMenuEntry(u8("Создать папку"), ActMkdir, row)
                         << ActionMenuEntry(QString(), 0, separator, false);
             if (selected) {
-                if (m_path == m_trash)
-                    entries << ActionMenuEntry(u8("Восстановить"), ActRestore, row)
-                            << ActionMenuEntry(QString(), 0, separator, false);
-                else if (m_marked.size() == 1 && validHomeFolder(m_root, *m_marked.begin()))
+                if (m_marked.size() == 1 && validHomeFolder(m_root, *m_marked.begin()))
                     entries << ActionMenuEntry(u8("Сделать домашней"), ActHome, row)
                             << ActionMenuEntry(QString(), 0, separator, false);
                 entries << ActionMenuEntry(u8("Вырезать"), ActCut, row)
@@ -3387,7 +3417,7 @@ private:
                 entries << ActionMenuEntry(QString(), 0, separator, false)
                         << ActionMenuEntry(u8("Архивировать"), ActZip, row)
                         << ActionMenuEntry(u8("Удалить"), ActDelete, row);
-                if (m_marked.size() == 1 && m_path != m_trash)
+                if (m_marked.size() == 1)
                     entries << ActionMenuEntry(u8("Переименовать"), ActRename, row);
             }
             if (!entries.isEmpty() && entries.last().enabled)
@@ -3475,9 +3505,15 @@ private:
 
     // Копировать / Вырезать: запомнить отмеченное, снять выбор
     void toClipboard(bool cut) {
+        if (inTrashView()) {
+            clearSelection();
+            showMessage(u8("Копирование и вырезание из корзины недоступны"));
+            return;
+        }
         QStringList list;
         for (const QString &p : m_marked) {
-            if (!safeLocalPath(m_root, p) || readOnlyLocalEntry(m_root, m_trash, p, ALLOW_ADDS, m_allowKobo)) continue;
+            if (!safeLocalPath(m_root, p) || pathWithin(p, m_trash) || trashSubtreePath(m_root, p)
+                || readOnlyLocalEntry(m_root, m_trash, p, ALLOW_ADDS, m_allowKobo)) continue;
             list << p;
         }
         const bool skipped = list.size() < m_marked.size();
@@ -3534,7 +3570,8 @@ private:
         if (m_busy || m_clip.isEmpty() || m_paste || m_zip || m_zipExtract) return;
         // Kobalt мог загрузиться позже нас и занять символ canSuspend.
         ensureStandbyHook();
-        if (!safeLocalPath(m_root, m_path) || !writableLocalDirectory(m_root, m_path, ALLOW_ADDS, m_allowKobo)) {
+        if (inTrashView() || !safeLocalPath(m_root, m_path)
+            || !writableLocalDirectory(m_root, m_path, ALLOW_ADDS, m_allowKobo)) {
             clearSelection(); showMessage(u8("Сюда вставлять нельзя")); return;
         }
         if (m_clipCut) {
@@ -3625,7 +3662,8 @@ private:
     }
     // Синхронный вариант для тестов и для вызовов без окна.
     void pasteWork() {
-        if (!safeLocalPath(m_root, m_path) || !writableLocalDirectory(m_root, m_path, ALLOW_ADDS, m_allowKobo)) {
+        if (inTrashView() || !safeLocalPath(m_root, m_path)
+            || !writableLocalDirectory(m_root, m_path, ALLOW_ADDS, m_allowKobo)) {
             clearSelection(); showMessage(u8("Сюда вставлять нельзя")); return;
         }
         applyPasteOutcome(runPaste(pasteRequest(), nullptr));
@@ -3711,6 +3749,31 @@ private:
         return paths;
     }
 
+    QString formatRestoreRelativePath(const QString &fullPath, bool asDirectory) const {
+        const QString base = QDir::cleanPath(QFileInfo(m_root).absoluteFilePath());
+        const QString clean = QDir::cleanPath(QFileInfo(fullPath).absoluteFilePath());
+        if (clean == base) return u8("/");
+        QString rel = clean.startsWith(base + QLatin1Char('/')) ? clean.mid(base.size()) : clean;
+        if (asDirectory && !rel.endsWith(QLatin1Char('/'))) rel += QLatin1Char('/');
+        return rel;
+    }
+
+    QString formatRestoreTargetHint(const QStringList &restoredPaths) const {
+        if (restoredPaths.isEmpty()) return QString();
+        if (restoredPaths.size() == 1) {
+            const QString single = restoredPaths.first();
+            return formatRestoreRelativePath(single, QFileInfo(single).isDir());
+        }
+        QStringList uniqueDirs;
+        for (const QString &restored : restoredPaths) {
+            const QString dirHint = formatRestoreRelativePath(QFileInfo(restored).absolutePath(), true);
+            if (!uniqueDirs.contains(dirHint)) uniqueDirs << dirHint;
+        }
+        if (uniqueDirs.size() == 1) return uniqueDirs.first();
+        if (uniqueDirs.size() == 2) return uniqueDirs.join(u8(", "));
+        return u8("%1 и ещё %2").arg(uniqueDirs.first()).arg(uniqueDirs.size() - 1);
+    }
+
     void beginRestoreFolderSelection(const QStringList &paths) {
         m_restorePendingPaths = paths;
         m_restoreFolderPicker = true;
@@ -3718,7 +3781,7 @@ private:
         m_path = m_root;
         m_menuRequested = true;
         load();
-        showMessage(u8("У старой записи нет доступной исходной папки. Перейдите в папку назначения и выберите «Восстановить сюда»."));
+        showMessage(u8("Исходная папка недоступна. Перейдите в папку назначения и выберите «Восстановить сюда»."));
     }
 
     void cancelRestoreFolderSelection() {
@@ -3741,6 +3804,7 @@ private:
 
     void restoreTrashPaths(const QStringList &paths, const QString &fallback) {
         QSet<QString> failed;
+        QStringList restoredPaths;
         int restoredCount = 0;
         QString lastError, warnings;
         for (const QString &path : paths) {
@@ -3752,6 +3816,7 @@ private:
                 continue;
             }
             ++restoredCount;
+            restoredPaths << restoredPath;
             removeClipboardTree(path);
             if (!warning.isEmpty()) warnings = warnings.isEmpty() ? warning : warnings + u8("; ") + warning;
         }
@@ -3763,9 +3828,18 @@ private:
         ::sync();
         klog(u8("trash restore total=%1 failed=%2").arg(restoredCount).arg(failed.size()));
         load();
-        QString message = failed.isEmpty()
-            ? u8("Восстановлено: %1").arg(restoredCount)
-            : u8("Восстановлено: %1; не удалось: %2. %3").arg(restoredCount).arg(failed.size()).arg(lastError);
+        const QString targetHint = formatRestoreTargetHint(restoredPaths);
+        QString message;
+        if (failed.isEmpty()) {
+            message = targetHint.isEmpty()
+                ? u8("Восстановлено: %1").arg(restoredCount)
+                : u8("Восстановлено: %1 → %2").arg(restoredCount).arg(targetHint);
+        } else {
+            message = targetHint.isEmpty()
+                ? u8("Восстановлено: %1; не удалось: %2. %3").arg(restoredCount).arg(failed.size()).arg(lastError)
+                : u8("Восстановлено: %1; не удалось: %2 (→ %3). %4")
+                      .arg(restoredCount).arg(failed.size()).arg(targetHint).arg(lastError);
+        }
         if (!warnings.isEmpty()) message += u8(". ") + warnings;
         showMessage(message);
     }
@@ -3774,7 +3848,7 @@ private:
         if (!m_restoreFolderPicker) return;
         const QString destination = QDir::cleanPath(QFileInfo(m_path).absoluteFilePath());
         if (!safeLocalPath(m_root, destination) || !QFileInfo(destination).isDir()
-            || pathWithin(destination, m_trash)
+            || pathWithin(destination, m_trash) || trashSubtreePath(m_root, destination)
             || !writableLocalDirectory(m_root, destination, ALLOW_ADDS, m_allowKobo)) {
             showMessage(u8("Эту папку нельзя использовать для восстановления"));
             updateActions();
@@ -3788,32 +3862,26 @@ private:
         if (m_path != m_trash || m_marked.isEmpty()) return;
         const QStringList paths = selectedTrashPaths();
         if (paths.isEmpty()) return;
-        QString fallback;
-        const QString savedFolder = QDir::cleanPath(QFileInfo(m_trashReturn).absoluteFilePath());
-        if (!m_trashReturn.isEmpty() && safeLocalPath(m_root, savedFolder) && QFileInfo(savedFolder).isDir()
-            && !pathWithin(savedFolder, m_trash)
-            && writableLocalDirectory(m_root, savedFolder, ALLOW_ADDS, m_allowKobo)) fallback = savedFolder;
-
-        if (fallback.isEmpty()) {
-            for (const QString &path : paths) {
-                TrashEntryMetadata metadata; bool found = false; QString error;
-                if (!loadTrashEntryMetadata(m_root, m_trash, path, metadata, found, error)) {
-                    showMessage(error); return;
-                }
-                bool originalFolderAvailable = false;
-                if (found) {
-                    const QString originalDirectory = QFileInfo(metadata.originalPath).absolutePath();
-                    originalFolderAvailable = safeLocalPath(m_root, originalDirectory)
-                        && QFileInfo(originalDirectory).isDir()
-                        && writableLocalDirectory(m_root, originalDirectory, ALLOW_ADDS, m_allowKobo);
-                }
-                if (!originalFolderAvailable) {
-                    beginRestoreFolderSelection(paths);
-                    return;
-                }
+        for (const QString &path : paths) {
+            TrashEntryMetadata metadata; bool found = false; QString error;
+            if (!loadTrashEntryMetadata(m_root, m_trash, path, metadata, found, error)) {
+                showMessage(error); return;
+            }
+            bool originalFolderAvailable = false;
+            if (found) {
+                const QString originalDirectory = QFileInfo(metadata.originalPath).absolutePath();
+                originalFolderAvailable = safeLocalPath(m_root, originalDirectory)
+                    && QFileInfo(originalDirectory).isDir()
+                    && !pathWithin(originalDirectory, m_trash)
+                    && !trashSubtreePath(m_root, originalDirectory)
+                    && writableLocalDirectory(m_root, originalDirectory, ALLOW_ADDS, m_allowKobo);
+            }
+            if (!originalFolderAvailable) {
+                beginRestoreFolderSelection(paths);
+                return;
             }
         }
-        restoreTrashPaths(paths, fallback);
+        restoreTrashPaths(paths, QString());
     }
 
     void openTrash() {
@@ -4162,6 +4230,10 @@ private:
             load();
             return;
         }
+        if (inTrashView() || pathWithin(path, m_trash) || trashSubtreePath(m_root, path)) {
+            showMessage(u8("Открытие и распаковка файлов в корзине недоступны"));
+            return;
+        }
         // The internal reader stages and verifies the entire archive; the ZIP
         // itself is always kept, whether extraction succeeds or fails.
         if (path.endsWith(u8(".zip"), Qt::CaseInsensitive)) {
@@ -4178,6 +4250,10 @@ private:
     void extractSelectedZip(const QString &path) { startZipExtract(path); }
     void startZipExtract(const QString &path) {
         if (m_busy || m_paste || m_zip || m_zipExtract || path.isEmpty()) return;
+        if (inTrashView() || pathWithin(path, m_trash) || trashSubtreePath(m_root, path)) {
+            showMessage(u8("Открытие и распаковка файлов в корзине недоступны"));
+            return;
+        }
         ensureStandbyHook();
         ZipExtractRequest req;
         req.root = m_root;
@@ -4238,6 +4314,10 @@ private:
     }
     // Синхронный вариант для изолированных проверок.
     void extractSelectedZipWork(const QString &path) {
+        if (inTrashView() || pathWithin(path, m_trash) || trashSubtreePath(m_root, path)) {
+            showMessage(u8("Открытие и распаковка файлов в корзине недоступны"));
+            return;
+        }
         QString output, error;
         klog(u8("zip extract start"));
         if (!extractZipArchive(m_root, path, output, error, ALLOW_ADDS, nullptr, m_allowKobo)) {
@@ -4254,6 +4334,10 @@ private:
     // Открыть книгу. Окно менеджера сначала прячется (иначе останется поверх читалки);
     // при ошибке показывается снова с сообщением, при успехе — закрывается.
     void openFile(const QString &path) {
+        if (inTrashView() || pathWithin(path, m_trash) || trashSubtreePath(m_root, path)) {
+            showMessage(u8("Открытие и распаковка файлов в корзине недоступны"));
+            return;
+        }
         const QString denial = bookOpenDenial();
         if (!denial.isEmpty()) { showMessage(denial); return; }
         hide();
@@ -4892,8 +4976,30 @@ static QTimer              *g_poll = nullptr;  // страховка: inotify н
 
 // Signals and read-only queries do not replace Kobalt's NickelHook entries.
 static QTimer *g_lifecycleClose = nullptr;
+static QAction *g_usbPlugAction = nullptr;
 static SleepLifecycle *g_sleepLifecycle = nullptr;
 static QPointer<QObject> g_plugManager;
+static QPointer<QObject> g_plugWorkflow;
+
+static void closeForLifecycle(bool usbSignal = false);
+
+static QTimer *ensureLifecycleCloseTimer() {
+    if (!g_lifecycleClose) {
+        g_lifecycleClose = new QTimer(QCoreApplication::instance());
+        g_lifecycleClose->setSingleShot(true);
+        g_lifecycleClose->setInterval(0);
+        QObject::connect(g_lifecycleClose, &QTimer::timeout, []() { closeForLifecycle(true); });
+    }
+    return g_lifecycleClose;
+}
+
+static QAction *ensureUsbPlugAction() {
+    if (!g_usbPlugAction && QCoreApplication::instance()) {
+        g_usbPlugAction = new QAction(QCoreApplication::instance());
+        QObject::connect(g_usbPlugAction, &QAction::triggered, []() { closeForLifecycle(true); });
+    }
+    return g_usbPlugAction;
+}
 
 static void attachSleepWindow(QWidget *window) {
     if (!g_sleepLifecycle || !window) return;
@@ -4908,7 +5014,7 @@ static void attachSleepWindow(QWidget *window) {
                            : u8("sleep: lifecycle signals or native queries unavailable"));
 }
 static bool g_lifecycleStopLogged = false;
-static void closeForLifecycle() {
+static void closeForLifecycle(bool usbSignal) {
     // При USB просим фоновые потоки остановиться в безопасной точке и закрываем
     // окна только после их выхода и очистки временных файлов. Сон обрабатывается
     // отдельно: сигнал лишь запрашивает отмену и не ждёт worker.
@@ -4923,27 +5029,32 @@ static void closeForLifecycle() {
         PasteRunner::cancelAll();
         ZipCreateRunner::cancelAll();
         ZipExtractRunner::cancelAll();
-        if (!g_lifecycleStopLogged) {
+        if (!usbSignal && !g_lifecycleStopLogged) {
             g_lifecycleStopLogged = true;
             klog(pasteActive ? u8("USB lifecycle: stopping paste before closing")
                              : u8("USB lifecycle: stopping zip before closing"));
         }
-        if (!g_lifecycleClose) {
-            g_lifecycleClose = new QTimer();
-            g_lifecycleClose->setSingleShot(true);
-        }
-        if (!g_lifecycleClose->isActive()) g_lifecycleClose->start(200);
+        QTimer *timer = ensureLifecycleCloseTimer();
+        if (!timer->isActive()) timer->start(200);
         return;
     }
     g_lifecycleStopLogged = false;
     // Ждать больше нечего: снимаем взведённое ожидание и возвращаем нулевой
-    // интервал для следующего сигнала PlugManager::plugged() -> SLOT(start()),
-    // чтобы следующий приход USB сразу запрашивал отмену без задержки 200 мс.
+    // интервал для следующего вызова.
     if (g_lifecycleClose) {
         if (g_lifecycleClose->isActive()) g_lifecycleClose->stop();
         g_lifecycleClose->setInterval(0);
     }
-    if (g_search || g_win) klog(u8("USB lifecycle: closing windows"));
+    struct UsbLogSilenceGuard {
+        bool active;
+        explicit UsbLogSilenceGuard(bool enable) : active(enable) {
+            if (active) g_usbClosingWindows.store(true);
+        }
+        ~UsbLogSilenceGuard() {
+            if (active) g_usbClosingWindows.store(false);
+        }
+    } silenceLogs(usbSignal);
+    if (!usbSignal && (g_search || g_win)) klog(u8("USB lifecycle: closing windows"));
     if (g_search) g_search->close();
     if (g_win) g_win->close();
 }
@@ -4991,20 +5102,28 @@ static bool tryBindSleepLifecycle(bool logIfDeferred) {
     return bound;
 }
 static void setupLifecycleSignals() {
+    QAction *usbAction = ensureUsbPlugAction();
     typedef QObject *(*Manager)();
     Manager plug = nsym<Manager>("_ZN11PlugManager14sharedInstanceEv");
     QObject *p = plug ? plug() : nullptr;
-    if (p && p != g_plugManager) {
+    if (p && usbAction && p != g_plugManager) {
         g_plugManager = p;
-        QObject::connect(p, SIGNAL(plugged()), g_lifecycleClose, SLOT(start()), Qt::AutoConnection);
+        // AutoConnection вызывает слот синхронно на потоке GUI без постановки
+        // в конец очереди событий, как делал QTimer::start().
+        QObject::connect(p, SIGNAL(plugged()), usbAction, SLOT(trigger()), Qt::AutoConnection);
+    }
+    // PlugWorkflowManager испускает aboutToConnect() перед передачей тома по USB
+    // (и при диалоге, и при включённом Авто USB).
+    Manager usbWorkflow = nsym<Manager>("_ZN19PlugWorkflowManager14sharedInstanceEv");
+    QObject *usb = usbWorkflow ? usbWorkflow() : nullptr;
+    if (usb && usbAction && usb != g_plugWorkflow) {
+        g_plugWorkflow = usb;
+        QObject::connect(usb, SIGNAL(aboutToConnect()), usbAction, SLOT(trigger()), Qt::AutoConnection);
     }
     // Fallback if a signal was missed, using the same optional Nickel queries as Kobalt.
-    typedef const void *(*GetManager)();
     typedef bool (*Query)(const void *);
-    GetManager usbWorkflow = nsym<GetManager>("_ZN19PlugWorkflowManager14sharedInstanceEv");
     Query usbVisible = nsym<Query>("_ZN19PlugWorkflowManager20pluggedInViewVisibleEv");
-    const void *usb = usbWorkflow ? usbWorkflow() : nullptr;
-    if (usb && usbVisible && usbVisible(usb)) closeForLifecycle();
+    if (usb && usbVisible && usbVisible(usb)) closeForLifecycle(true);
 }
 
 // Главное окно Nickel. MWC_currentView на главном экране может вернуть nullptr —
@@ -5034,6 +5153,7 @@ static void kobrowse_open() {
     if (!host) { klog(u8("no host window")); return; }
 
     loadConfig();                     // kobrowse.ini читается при каждом открытии
+    setupLifecycleSignals();
     g_win = new KobrowseWindow(host);
     // Hide without destroying the window; restore only after Nickel's sleep,
     // PIN and USB views are gone. Never replace Kobalt's lifecycle hooks.
@@ -5253,10 +5373,9 @@ static int kobrowse_init() {
              .arg(QString::fromLatin1(KOBROWSE_BUILD_NUMBER))
              .arg(describeCanSuspendSlots()));
     }
-    g_lifecycleClose = new QTimer();
-    g_lifecycleClose->setSingleShot(true); g_lifecycleClose->setInterval(0);
-    QObject::connect(g_lifecycleClose, &QTimer::timeout, []() { closeForLifecycle(); });
-    QObject::connect(QCoreApplication::instance(), &QCoreApplication::aboutToQuit, []() { closeForLifecycle(); });
+    ensureLifecycleCloseTimer();
+    ensureUsbPlugAction();
+    QObject::connect(QCoreApplication::instance(), &QCoreApplication::aboutToQuit, []() { closeForLifecycle(false); });
     // Не дёргаем ленивые синглтоны Nickel синхронно внутри dlopen imageformats:
     // привязываем сигналы сна и USB в цикле событий после завершения старта.
     QTimer *startupBind = new QTimer(QCoreApplication::instance());

@@ -65,6 +65,12 @@ inline PasteOutcome runPaste(const PasteRequest &request, OperationCancel *cance
     const QString prefix = request.cut ? QString::fromUtf8("Перемещено")
                                        : QString::fromUtf8("Скопировано");
     const QString opTag = request.cut ? QString::fromUtf8("move") : QString::fromUtf8("copy");
+    const QString cleanTrash = request.trash.isEmpty()
+        ? QString()
+        : QDir::cleanPath(QFileInfo(request.trash).absoluteFilePath());
+    const QString cleanDirectory = QDir::cleanPath(QFileInfo(request.directory).absoluteFilePath());
+    const bool directoryInTrash = trashSubtreePath(request.root, request.directory)
+        || (!cleanTrash.isEmpty() && pathWithin(cleanDirectory, cleanTrash));
     for (int i = 0; i < request.sources.size(); ++i) {
         const QString source = request.sources.at(i);
         if (cancel && cancel->requested()) {
@@ -74,15 +80,21 @@ inline PasteOutcome runPaste(const PasteRequest &request, OperationCancel *cance
         }
         QString error;
         const QFileInfo info(source);
+        const QString cleanSource = QDir::cleanPath(info.absoluteFilePath());
+        const bool sourceInTrash = trashSubtreePath(request.root, source)
+            || (!cleanTrash.isEmpty() && pathWithin(cleanSource, cleanTrash));
         const QString name = PasteBatch::sourceLabel(source);
-        if (!safeLocalPath(request.root, source)
+        if (directoryInTrash || sourceInTrash
+            || !safeLocalPath(request.root, source)
             || readOnlyLocalEntry(request.root, request.trash, source,
                                   request.allowAdds, request.allowKobo)) {
             ++out.failed;
             warned = true;
             out.remaining << source;
-            uiFailed << name + QString::fromUtf8(" — нет доступа или защищён");
-            logErrors << QString::fromUtf8("paste %1 denied: %2").arg(opTag, source);
+            uiFailed << name + QString::fromUtf8(directoryInTrash || sourceInTrash
+                                                 ? " — операция с корзиной недоступна"
+                                                 : " — нет доступа или защищён");
+            logErrors << QString::fromUtf8("paste %1 denied: %2 -> %3").arg(opTag, source, request.directory);
             continue;
         }
         const bool isDir = info.isDir();
@@ -124,9 +136,6 @@ inline PasteOutcome runPaste(const PasteRequest &request, OperationCancel *cance
                                 request.allowAdds, request.allowKobo, cancel, request.hook);
         }
         if (ok) {
-            if (request.cut && QFileInfo(source).absolutePath() == QDir::cleanPath(QFileInfo(request.trash).absoluteFilePath())
-                && !removeTrashEntryMetadata(request.root, request.trash, source))
-                error = QString::fromUtf8("Запись корзины не удалена");
             ++out.done;
             completedNames << destName;
             if (!error.isEmpty()) {

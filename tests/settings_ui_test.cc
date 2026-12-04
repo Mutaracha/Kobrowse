@@ -587,7 +587,9 @@ class SettingsUiTest {
                 && kept.open(QIODevice::ReadOnly) && kept.readAll() == "keep"
                 && !QFileInfo(trashed).exists(), "restore action returns file and resolves conflicts without overwrite");
         restored.close(); kept.close();
-        require(w.m_footerNotice->text().contains(QString::fromUtf8("Восстановлено: 1")), "restore result is reported");
+        require(w.m_footerNotice->text().contains(QString::fromUtf8("Восстановлено: 1"))
+                && w.m_footerNotice->text().contains(QString::fromUtf8("/restore-source/restore_1.txt")),
+                "restore result reports count and destination path");
         require(QFile::remove(restoredPath) && QFile::remove(source) && QDir().rmdir(sourceDir), "remove restore fixtures");
         require(QDir().rmdir(trashMetadataDirectoryPath(w.m_trash)), "remove empty metadata directory fixture");
         w.m_path = w.m_root; w.m_trashReturn.clear(); w.clearSelection(); w.load();
@@ -632,8 +634,9 @@ class SettingsUiTest {
         require(retainedBad.open(QIODevice::ReadOnly) && retainedBad.readAll() == "bad data"
                 && QFileInfo(badMetadataPath).exists() && w.m_marked.contains(badEntry),
                 "batch restore retains failed entry and its metadata");
-        require(w.m_footerNotice->text().contains(QString::fromUtf8("Восстановлено: 1; не удалось: 1")),
-                "batch restore reports partial success");
+        require(w.m_footerNotice->text().contains(QString::fromUtf8("Восстановлено: 1; не удалось: 1"))
+                && w.m_footerNotice->text().contains(QString::fromUtf8("/partial-restore-destination/good.txt")),
+                "batch restore reports partial success and destination path");
         restoredGood.close(); retainedBad.close();
         require(QFile::remove(goodSource) && QFile::remove(badEntry) && QFile::remove(badMetadataPath)
                 && QDir().rmdir(destination) && QDir().rmdir(trashMetadataDirectoryPath(w.m_trash))
@@ -680,18 +683,25 @@ class SettingsUiTest {
                 "legacy fallback source fixture");
         fallbackFile.close();
         require(moveLocalEntry(w.m_root, fallbackSource, fallbackEntry, error, true),
-                "legacy entry for saved-folder fallback");
+                "legacy entry when trash opened from a live folder");
         w.m_path = destination; w.openTrash();
         require(w.m_trashReturn == destination, "opening trash remembers the return folder");
         w.m_marked.insert(fallbackEntry); w.m_selectionOrder << fallbackEntry;
         w.m_menuRequested = true; w.updateActions();
         w.runMenuAction(KobrowseWindow::ActRestore);
+        require(w.m_restoreFolderPicker && w.m_path == w.m_root
+                && !QFileInfo(destination + "/fallback-item.txt").exists()
+                && QFileInfo(fallbackEntry).exists(),
+                "legacy entry with unknown origin enters folder selection instead of using m_trashReturn");
+        w.m_path = destination; w.load();
+        w.runMenuAction(KobrowseWindow::ActRestoreHere);
         QFile restoredFallback(destination + "/fallback-item.txt");
         require(!w.m_restoreFolderPicker && restoredFallback.open(QIODevice::ReadOnly)
-                && restoredFallback.readAll() == "fallback data" && !QFileInfo(fallbackEntry).exists(),
-                "legacy entry restores to the saved folder without opening the picker");
+                && restoredFallback.readAll() == "fallback data" && !QFileInfo(fallbackEntry).exists()
+                && w.m_footerNotice->text().contains(QString::fromUtf8("/picked-restore-folder/fallback-item.txt")),
+                "legacy entry restores to the chosen folder and reports destination path");
         restoredFallback.close();
-        require(QFile::remove(restoredFallback.fileName()), "remove saved-folder restore result");
+        require(QFile::remove(restoredFallback.fileName()), "remove chosen-folder restore result");
 
         const QString cancelSource = w.m_root + "/legacy-cancel-source.txt";
         const QString cancelEntry = w.m_trash + "/20250102-030406_cancel-item.txt";
@@ -727,19 +737,24 @@ class SettingsUiTest {
                 && found && metadata.originalPath == missingSource) unavailableSourceEntry = entry.absoluteFilePath();
         }
         require(!unavailableSourceEntry.isEmpty(), "find entry with unavailable saved source");
-        w.m_path = w.m_trash; w.m_trashReturn.clear(); w.clearSelection(); w.load();
+        // Реальный сценарий пользователя: корзина открыта из родительской папки (w.m_root),
+        // поэтому m_trashReturn заполнен, но конечная исходная папка удалена.
+        w.m_path = w.m_root; w.openTrash();
+        require(w.m_trashReturn == w.m_root, "opening trash from parent sets m_trashReturn");
         w.m_marked.insert(unavailableSourceEntry); w.m_selectionOrder << unavailableSourceEntry;
         w.m_menuRequested = true; w.updateActions();
         w.runMenuAction(KobrowseWindow::ActRestore);
         require(w.m_restoreFolderPicker && w.m_path == w.m_root
+                && !QFileInfo(w.m_root + "/new-record.txt").exists()
                 && w.m_restorePendingPaths == (QStringList() << unavailableSourceEntry),
-                "unavailable saved source asks the user for a destination");
+                "unavailable saved source enters folder picker even when m_trashReturn is non-empty");
         w.m_path = destination; w.load();
         w.runMenuAction(KobrowseWindow::ActRestoreHere);
         QFile restoredNewRecord(destination + "/new-record.txt");
         require(!w.m_restoreFolderPicker && restoredNewRecord.open(QIODevice::ReadOnly)
-                && restoredNewRecord.readAll() == "new record" && !QFileInfo(unavailableSourceEntry).exists(),
-                "new metadata entry restores to the user-selected destination");
+                && restoredNewRecord.readAll() == "new record" && !QFileInfo(unavailableSourceEntry).exists()
+                && w.m_footerNotice->text().contains(QString::fromUtf8("/picked-restore-folder/new-record.txt")),
+                "new metadata entry restores to the user-selected destination and reports path");
         restoredNewRecord.close();
         require(QFile::remove(restoredNewRecord.fileName()), "remove unavailable-source restore result");
         QString orphanMetaError;
@@ -1831,24 +1846,109 @@ public:
         testTrashRestorePartialFailure(w);
         testLegacyTrashPicker(w);
         testFileOperations(w);
+        const QString outsideClipFile = w.m_root + "/outside-clip-source.txt";
+        QFile outsideClip(outsideClipFile);
+        require(outsideClip.open(QIODevice::WriteOnly) && outsideClip.write("outside") == 7,
+                "outside clipboard fixture");
+        outsideClip.close();
+        w.m_clip = QStringList() << outsideClipFile; w.m_clipCut = false;
         w.openTrash(); QApplication::processEvents();
         require(w.m_emptyTrashButton->isVisible(), "empty trash button appears in trash");
-        const QString cutFixture = w.m_trash + "/cut-fixture.txt";
-        QFile cutFile(cutFixture); require(cutFile.open(QIODevice::WriteOnly), "trash cut fixture");
-        cutFile.write("keep"); cutFile.close();
-        w.m_marked.insert(cutFixture); w.m_selectionOrder << cutFixture; w.toClipboard(true);
-        require(w.m_clipCut && w.m_clip == (QStringList() << cutFixture), "cut from trash populates clipboard");
-        w.m_trashButton->click(); QApplication::processEvents();
+        const QString trashBook = w.m_trash + "/trashed-book.epub";
+        const QString trashZip = w.m_trash + "/trashed-archive.zip";
+        const QString trashNestedDir = w.m_trash + "/trashed-folder";
+        const QString trashNestedBook = trashNestedDir + "/inside.epub";
+        QFile tb(trashBook), tz(trashZip), tnb(trashNestedBook);
+        require(QDir().mkpath(trashNestedDir)
+                && tb.open(QIODevice::WriteOnly) && tb.write("epub") == 4
+                && tz.open(QIODevice::WriteOnly) && tz.write("PK\x05\x06" + QByteArray(18, '\0')) == 22
+                && tnb.open(QIODevice::WriteOnly) && tnb.write("nested") == 6,
+                "trash isolation fixtures");
+        tb.close(); tz.close(); tnb.close();
+        w.load();
+        QTreeWidgetItem *bookRow = nullptr, *zipRow = nullptr, *dirRow = nullptr;
+        for (int i = 0; i < w.m_list->topLevelItemCount(); ++i) {
+            QTreeWidgetItem *it = w.m_list->topLevelItem(i);
+            const QString p = it->data(0, ROLE_PATH).toString();
+            if (p == trashBook) bookRow = it;
+            else if (p == trashZip) zipRow = it;
+            else if (p == trashNestedDir) dirRow = it;
+        }
+        require(bookRow && zipRow && dirRow, "trash rows loaded");
+        w.onItem(bookRow);
+        require(w.isVisible() && w.m_path == w.m_trash
+                && w.m_footerNotice->text().contains(QString::fromUtf8("недоступны")),
+                "opening book inside trash is blocked");
+        w.onItem(zipRow);
+        require(!w.m_confirm->isVisible() && w.m_pendingZip.isEmpty()
+                && w.m_footerNotice->text().contains(QString::fromUtf8("недоступны")),
+                "extracting zip inside trash is blocked without confirmation dialog");
+        w.m_marked.insert(trashBook); w.m_selectionOrder << trashBook;
         w.m_menuRequested = true; w.updateActions();
-        bool canPaste = false;
-        for (int i = 0; i < w.m_actions->topLevelItemCount(); ++i)
-            if (w.m_actions->topLevelItem(i)->data(0, Qt::UserRole).toInt() == KobrowseWindow::ActPaste) canPaste = true;
-        require(canPaste, "paste offered after cut from trash");
+        bool hasRestore = false, hasDelete = false, hasForbiddenInTrash = false;
+        for (int i = 0; i < w.m_actions->topLevelItemCount(); ++i) {
+            const int act = w.m_actions->topLevelItem(i)->data(0, Qt::UserRole).toInt();
+            if (!(w.m_actions->topLevelItem(i)->flags() & Qt::ItemIsEnabled)) continue;
+            if (act == KobrowseWindow::ActRestore) hasRestore = true;
+            else if (act == KobrowseWindow::ActDelete) hasDelete = true;
+            else if (act != KobrowseWindow::ActClose) hasForbiddenInTrash = true;
+        }
+        require(hasRestore && hasDelete && !hasForbiddenInTrash,
+                "trash context menu hides cut, copy, paste, zip, rename, mkdir, and home");
+        w.toClipboard(false);
+        require(w.m_clip == (QStringList() << outsideClipFile),
+                "copy from trash is refused and preserves existing clipboard");
+        w.m_marked.insert(trashBook); w.m_selectionOrder << trashBook;
+        w.toClipboard(true);
+        require(w.m_clip == (QStringList() << outsideClipFile),
+                "cut from trash is refused and preserves existing clipboard");
         w.pasteWork();
-        QFile restored(w.m_root + "/cut-fixture.txt");
-        require(restored.open(QIODevice::ReadOnly) && restored.readAll() == "keep" && !QFileInfo(cutFixture).exists()
-                && w.m_clip.isEmpty(), "cut and paste moves trash file with contents");
-        restored.close(); require(QFile::remove(restored.fileName()), "remove isolated restored fixture");
+        require(!QFileInfo(w.m_trash + "/outside-clip-source.txt").exists()
+                && w.m_footerNotice->text().contains(QString::fromUtf8("Сюда вставлять нельзя")),
+                "pasting into trash root is blocked");
+        // Вход в удалённую папку внутри корзины сохраняется, но операции с файлами там тоже запрещены.
+        w.onItem(dirRow);
+        require(w.m_path == trashNestedDir, "entering subfolder inside trash still works");
+        QTreeWidgetItem *nestedBookRow = nullptr, *parentRow = nullptr;
+        for (int i = 0; i < w.m_list->topLevelItemCount(); ++i) {
+            QTreeWidgetItem *it = w.m_list->topLevelItem(i);
+            if (it->data(0, ROLE_PARENT).toBool()) parentRow = it;
+            else if (it->data(0, ROLE_PATH).toString() == trashNestedBook) nestedBookRow = it;
+        }
+        require(parentRow && nestedBookRow, "nested trash folder shows parent row and child file");
+        w.onItem(nestedBookRow);
+        require(w.isVisible() && w.m_path == trashNestedDir
+                && w.m_footerNotice->text().contains(QString::fromUtf8("недоступны")),
+                "opening book inside nested trash folder is blocked");
+        w.pasteWork();
+        require(!QFileInfo(trashNestedDir + "/outside-clip-source.txt").exists(),
+                "pasting into nested trash folder is blocked");
+        w.onItem(parentRow);
+        require(w.m_path == w.m_trash, "parent row inside nested trash folder navigates back to trash root");
+        w.m_clip.clear();
+        require(QFile::remove(outsideClipFile) && QFile::remove(trashBook) && QFile::remove(trashZip)
+                && removeTreeNoFollow(w.m_root, trashNestedDir),
+                "remove trash isolation fixtures");
+        {
+            // Открытое окно поиска при сигнале USB синхронно сбрасывает нативную
+            // клавиатуру до DeferredDelete и не пишет в kobrowse.log во время umount.
+            QWidget usbHost; usbHost.resize(768, 1024); usbHost.show();
+            SearchWindow *usbSearch = new SearchWindow(&usbHost);
+            g_search = usbSearch;
+            usbSearch->show(); QApplication::processEvents();
+            QPointer<SearchWindow> searchGuard(usbSearch);
+            g_generalLogEnabled.store(true);
+            g_logFlagsInitialized.store(true);
+            QFile::remove(QString::fromUtf8(KOBROWSE_LOG));
+            closeForLifecycle(true);
+            require(!g_search && (!searchGuard || !usbSearch->m_nativeActive),
+                    "USB signal closes SearchWindow and tears down keyboard synchronously before DeferredDelete");
+            require(!QFileInfo(QString::fromUtf8(KOBROWSE_LOG)).exists(),
+                    "USB signal teardown suppresses disk log writes while /mnt/onboard unmounts");
+            QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+            require(searchGuard.isNull(), "SearchWindow destroyed cleanly after USB closure");
+            refreshCachedLogFlagsFromDisk();
+        }
         w.openTrash(); QApplication::processEvents();
         const QString trashFixture = w.m_trash + "/only-fixture";
         QFile trashFile(trashFixture); require(trashFile.open(QIODevice::WriteOnly), "trash fixture"); trashFile.close();

@@ -140,6 +140,13 @@ inline bool rootComponentMatches(const QString &base, const QString &first, cons
         && ::lstat(QFile::encodeName(base + QLatin1Char('/') + QLatin1String(name)).constData(), &guarded) == 0
         && candidate.st_dev == guarded.st_dev && candidate.st_ino == guarded.st_ino;
 }
+inline bool trashSubtreePath(const QString &root, const QString &path) {
+    const QString base = QDir::cleanPath(QFileInfo(root).absoluteFilePath());
+    const QString target = QDir::cleanPath(QFileInfo(path).absoluteFilePath());
+    if (target == base || !pathWithin(target, base)) return false;
+    const QString first = target.mid(base.size() + 1).section(QLatin1Char('/'), 0, 0);
+    return rootComponentMatches(base, first, ".kobrowse_trash");
+}
 inline bool protectedLocalPath(const QString &root, const QString &path, bool allowAdds = false, bool allowKobo = false) {
     const QString base = QDir::cleanPath(QFileInfo(root).absoluteFilePath());
     const QString target = QDir::cleanPath(QFileInfo(path).absoluteFilePath());
