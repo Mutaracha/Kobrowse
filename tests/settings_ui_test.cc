@@ -956,6 +956,8 @@ class SettingsUiTest {
         closeForLifecycle();
         QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
         require(!g_win && firstGuard.isNull(), "USB closure completes once the paste stopped");
+        require(g_lifecycleClose && g_lifecycleClose->isSingleShot() && g_lifecycleClose->interval() == 0,
+                "USB closure resets timer interval to 0 for immediate next plugged() signal");
         KobrowseWindow *second = new KobrowseWindow(&host); g_win = second; second->show();
         QPointer<KobrowseWindow> secondGuard(second);
         second->m_path = folder; second->load();

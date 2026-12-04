@@ -4907,6 +4907,7 @@ static void attachSleepWindow(QWidget *window) {
         sleeplog(connected ? u8("sleep: lifecycle connected")
                            : u8("sleep: lifecycle signals or native queries unavailable"));
 }
+static bool g_lifecycleStopLogged = false;
 static void closeForLifecycle() {
     // При USB просим фоновые потоки остановиться в безопасной точке и закрываем
     // окна только после их выхода и очистки временных файлов. Сон обрабатывается
@@ -4916,19 +4917,32 @@ static void closeForLifecycle() {
                         || ZipExtractRunner::activeJobs() > 0;
     if (pasteActive || zipActive) {
         // Накопитель вот-вот будет передан: текущий неполный элемент или архив
-        // не будет опубликован, уже завершённые элементы останутся.
+        // не будет опубликован, уже завершённые элементы останутся. Записываем
+        // в журнал только один раз за остановку, чтобы при включённом Авто USB
+        // не переоткрывать файл на /mnt/onboard каждые 200 мс перед umount.
         PasteRunner::cancelAll();
         ZipCreateRunner::cancelAll();
         ZipExtractRunner::cancelAll();
-        klog(pasteActive ? u8("USB lifecycle: stopping paste before closing")
-                         : u8("USB lifecycle: stopping zip before closing"));
-        if (!g_lifecycleClose) g_lifecycleClose = new QTimer();
+        if (!g_lifecycleStopLogged) {
+            g_lifecycleStopLogged = true;
+            klog(pasteActive ? u8("USB lifecycle: stopping paste before closing")
+                             : u8("USB lifecycle: stopping zip before closing"));
+        }
+        if (!g_lifecycleClose) {
+            g_lifecycleClose = new QTimer();
+            g_lifecycleClose->setSingleShot(true);
+        }
         if (!g_lifecycleClose->isActive()) g_lifecycleClose->start(200);
         return;
     }
-    // Ждать больше нечего: снимаем взведённое ожидание, иначе оно сработает
-    // позже и отменит пакет, запущенный уже после закрытия.
-    if (g_lifecycleClose && g_lifecycleClose->isActive()) g_lifecycleClose->stop();
+    g_lifecycleStopLogged = false;
+    // Ждать больше нечего: снимаем взведённое ожидание и возвращаем нулевой
+    // интервал для следующего сигнала PlugManager::plugged() -> SLOT(start()),
+    // чтобы следующий приход USB сразу запрашивал отмену без задержки 200 мс.
+    if (g_lifecycleClose) {
+        if (g_lifecycleClose->isActive()) g_lifecycleClose->stop();
+        g_lifecycleClose->setInterval(0);
+    }
     if (g_search || g_win) klog(u8("USB lifecycle: closing windows"));
     if (g_search) g_search->close();
     if (g_win) g_win->close();
