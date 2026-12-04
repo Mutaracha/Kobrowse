@@ -1950,6 +1950,25 @@ public:
             require(saveConfig(QStringList() << "logging_enabled", QStringList() << "0"),
                     "restore general logging flag after USB search teardown test");
         }
+        {
+            // Интерактивное создание папки через submitInput() закрывает форму без
+            // синхронного reset() нативной клавиатуры (объект уничтожается на DeferredDelete).
+            const QString createdDir = w.m_root + "/mkdir-submit-fixture";
+            removeTreeNoFollow(w.m_root, createdDir);
+            w.startCreateFolder();
+            require(g_search != nullptr, "startCreateFolder opens NameInputWindow");
+            QPointer<SearchWindow> mkdirForm(g_search);
+            QPointer<NativeKeyboard> mkdirKeyboard(g_search->m_nativeKeyboard);
+            g_search->m_field->setText("mkdir-submit-fixture");
+            g_search->m_nativeKeyboard->submitted();
+            require(QFileInfo(createdDir).isDir() && g_search == nullptr
+                    && !mkdirForm.isNull() && !mkdirForm->isVisible() && !mkdirKeyboard.isNull(),
+                    "folder creation hides NameInputWindow without destroying keyboard before DeferredDelete");
+            QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+            require(mkdirForm.isNull() && mkdirKeyboard.isNull(),
+                    "NameInputWindow and NativeKeyboard destroyed cleanly on DeferredDelete");
+            require(removeTreeNoFollow(w.m_root, createdDir), "remove mkdir-submit-fixture");
+        }
         w.openTrash(); QApplication::processEvents();
         const QString trashFixture = w.m_trash + "/only-fixture";
         QFile trashFile(trashFixture); require(trashFile.open(QIODevice::WriteOnly), "trash fixture"); trashFile.close();

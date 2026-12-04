@@ -1794,14 +1794,22 @@ protected:
         qApp->removeEventFilter(this);
         if ((m_inputPending || m_systemInput) && QGuiApplication::inputMethod())
             QGuiApplication::inputMethod()->hide();
-        if (m_nativeField && m_nativeField->hasFocus()) m_nativeField->clearFocus();
-        if (m_nativeKeyboard) {
-            if (g_usbClosingWindows.load())
+        if (g_usbClosingWindows.load()) {
+            if (m_nativeField && m_nativeField->hasFocus()) m_nativeField->clearFocus();
+            if (m_nativeKeyboard) {
                 m_nativeKeyboard->setLogger(std::function<void(const QString &)>());
-            // Освобождаем KeyboardFrame и контроллер Nickel синхронно при закрытии,
-            // не дожидаясь отложенного DeferredDelete, чтобы при авто-подключении USB
-            // размонтирование /mnt/onboard не задерживалось живыми ресурсами клавиатуры.
-            m_nativeKeyboard->reset();
+                // Освобождаем KeyboardFrame и контроллер Nickel синхронно только при
+                // внешнем закрытии по сигналу USB, чтобы не удерживать ресурсы клавиатуры
+                // перед umount /mnt/onboard. При обычном интерактивном close() (например,
+                // из submitInput() по клавише «Готово» при создании папки/переименовании,
+                // пока VirtualKeyboard::virtualKeyPress и KeyboardController::keyPress ещё
+                // находятся на стеке вызовов) синхронное удаление контроллера приводит к
+                // обращению к освобождённому объекту после возврата из сигнала; в штатном
+                // пути KeyboardFrame скрывается, а уничтожается в ~SearchWindow() на DeferredDelete.
+                m_nativeKeyboard->reset();
+            }
+        } else if (m_nativeKeyboard) {
+            m_nativeKeyboard->hideKeyboard();
         }
         m_nativeActive = false; m_inputPending = false; m_systemInput = false;
         if (g_search == this) g_search = nullptr;

@@ -51,11 +51,14 @@ private slots:
     void commit();
     void changeScript(KeyboardScript script);
     void refreshAfterScriptChange();
+    void performDeferredReset();
 
 private:
+    struct CallbackScope;
     bool prerequisitesMet() const;
     bool constructHostFrame();
     bool attachController();
+    void resetNow();
     void trace(const QString &message) const;
 
     QPointer<QWidget> host_;
@@ -69,9 +72,12 @@ private:
     bool injected_;
     bool ready_;
     int script_;
+    int callbackDepth_;
+    bool deferredResetPending_;
     QString actionText_;
     std::function<void(const QString &)> logger_;
     QTimer scriptRefresh_;
+    QTimer deferredReset_;
 };
 
 #endif

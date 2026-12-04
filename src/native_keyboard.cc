@@ -60,13 +60,27 @@ void NativeKeyboard::trace(const QString &message) const {
     if (logger_) logger_(QLatin1String("nickel-keyboard: ") + message);
 }
 
+struct NativeKeyboard::CallbackScope {
+    QPointer<NativeKeyboard> self;
+    explicit CallbackScope(NativeKeyboard *kb) : self(kb) {
+        if (self) ++self->callbackDepth_;
+    }
+    ~CallbackScope() {
+        if (self) --self->callbackDepth_;
+    }
+};
+
 NativeKeyboard::NativeKeyboard(QWidget *host, QLineEdit *editor)
     : QObject(host), host_(host), editor_(editor), frame_(), controller_(), receiver_(),
       api_(loadKeyboardApi()), frameStorageBytes_(28), receiverStorageBytes_(36),
-      injected_(false), ready_(false), script_(0), actionText_(QString::fromUtf8("Поиск")) {
+      injected_(false), ready_(false), script_(0), callbackDepth_(0),
+      deferredResetPending_(false), actionText_(QString::fromUtf8("Поиск")) {
     connect(&scriptRefresh_, &QTimer::timeout,
             this, &NativeKeyboard::refreshAfterScriptChange);
     scriptRefresh_.setSingleShot(true);
+    connect(&deferredReset_, &QTimer::timeout,
+            this, &NativeKeyboard::performDeferredReset);
+    deferredReset_.setSingleShot(true);
 }
 
 NativeKeyboard::NativeKeyboard(QWidget *host, QLineEdit *editor, const Api &api,
@@ -74,13 +88,17 @@ NativeKeyboard::NativeKeyboard(QWidget *host, QLineEdit *editor, const Api &api,
     : QObject(host), host_(host), editor_(editor), frame_(), controller_(), receiver_(),
       api_(api), frameStorageBytes_(frameStorageBytes),
       receiverStorageBytes_(receiverStorageBytes), injected_(true), ready_(false),
-      script_(0), actionText_(QString::fromUtf8("Поиск")) {
+      script_(0), callbackDepth_(0), deferredResetPending_(false),
+      actionText_(QString::fromUtf8("Поиск")) {
     connect(&scriptRefresh_, &QTimer::timeout,
             this, &NativeKeyboard::refreshAfterScriptChange);
     scriptRefresh_.setSingleShot(true);
+    connect(&deferredReset_, &QTimer::timeout,
+            this, &NativeKeyboard::performDeferredReset);
+    deferredReset_.setSingleShot(true);
 }
 
-NativeKeyboard::~NativeKeyboard() { reset(); }
+NativeKeyboard::~NativeKeyboard() { resetNow(); }
 
 bool NativeKeyboard::prerequisitesMet() const {
     if (!host_ || !editor_) {
@@ -234,6 +252,29 @@ bool NativeKeyboard::attachController() {
 }
 
 void NativeKeyboard::reset() {
+    if (callbackDepth_ > 0) {
+        // Нельзя синхронно уничтожать KeyboardFrame/SearchKeyboardController,
+        // пока сигнал контроллера (commitRequested / returnPressed) ещё выполняется
+        // на стеке VirtualKeyboard::virtualKeyPress / KeyboardController::keyPress.
+        ready_ = false;
+        scriptRefresh_.stop();
+        hideKeyboard();
+        deferredResetPending_ = true;
+        deferredReset_.start(0);
+        trace(QLatin1String("KeyboardFrame reset deferred until callback unwinds"));
+        return;
+    }
+    resetNow();
+}
+
+void NativeKeyboard::performDeferredReset() {
+    if (!deferredResetPending_ || callbackDepth_ > 0) return;
+    resetNow();
+}
+
+void NativeKeyboard::resetNow() {
+    deferredResetPending_ = false;
+    deferredReset_.stop();
     ready_ = false;
     scriptRefresh_.stop();
     controller_.clear();
@@ -258,6 +299,8 @@ bool NativeKeyboard::showKeyboard() {
         trace(QLatin1String("show -> refused; caller should keep fallback input"));
         return false;
     }
+    if (deferredResetPending_ && callbackDepth_ == 0)
+        resetNow();
     if (!ready_ || !frame_ || !controller_) {
         if (!constructHostFrame() || !attachController()) {
             trace(QLatin1String("show -> setup failed; resetting private objects"));
@@ -280,12 +323,18 @@ bool NativeKeyboard::showKeyboard() {
 
 void NativeKeyboard::place() {
     if (!frame_ || !host_) {
-        if (heightChanged) heightChanged(0);
+        if (heightChanged) {
+            CallbackScope scope(this);
+            heightChanged(0);
+        }
         return;
     }
     const int height = qMax(1, frame_->sizeHint().height());
     frame_->setGeometry(0, host_->height() - height, host_->width(), height);
-    if (heightChanged) heightChanged(height);
+    if (heightChanged) {
+        CallbackScope scope(this);
+        heightChanged(height);
+    }
 }
 
 void NativeKeyboard::hideKeyboard() {
@@ -304,7 +353,10 @@ void NativeKeyboard::commit() {
     const bool forwarded = frame_ && frame_->isVisible() && host_ && host_->isVisible() && bool(submitted);
     trace(QString::fromLatin1(forwarded ? "commit signal -> forwarded"
                                         : "commit signal -> suppressed (hidden or no receiver)"));
-    if (forwarded) submitted();
+    if (forwarded) {
+        CallbackScope scope(this);
+        submitted();
+    }
 }
 
 void NativeKeyboard::changeScript(KeyboardScript script) {

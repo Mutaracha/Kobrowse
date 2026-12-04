@@ -22,15 +22,35 @@ public:
 class FakeController : public QObject {
     Q_OBJECT
 public:
-    explicit FakeController(QWidget *parent) : QObject(parent) { ++controllerCreates; }
-    ~FakeController() override { ++controllerDestroys; }
-    void sendCommit() { emit commitRequested(); }
-    void sendReturn() { emit returnPressed(); }
+    explicit FakeController(QWidget *parent) : QObject(parent), alive_(true), postSignalTouches_(0) { ++controllerCreates; }
+    ~FakeController() override { alive_ = false; ++controllerDestroys; }
+    void sendCommit() {
+        QPointer<FakeController> self(this);
+        emit commitRequested();
+        if (self.isNull() || !alive_) {
+            QTextStream(stderr) << "FAIL: controller destroyed while commitRequested() still on stack\n";
+            std::exit(1);
+        }
+        ++postSignalTouches_;
+    }
+    void sendReturn() {
+        QPointer<FakeController> self(this);
+        emit returnPressed();
+        if (self.isNull() || !alive_) {
+            QTextStream(stderr) << "FAIL: controller destroyed while returnPressed() still on stack\n";
+            std::exit(1);
+        }
+        ++postSignalTouches_;
+    }
     void sendLanguage() { emit languageChanged(Cyrillic); }
+    int postSignalTouches() const { return postSignalTouches_; }
 signals:
     void commitRequested();
     void returnPressed();
     void languageChanged(KeyboardScript);
+private:
+    bool alive_;
+    int postSignalTouches_;
 };
 
 static FakeController *controller = nullptr;
@@ -168,6 +188,33 @@ int main(int argc, char **argv) {
             && controllerDestroys == 4 && receiverDestroys == 4,
             "invalid receiver path destroys its frame and objects");
 
+    {
+        // Calling reset() re-entrantly inside submitted (while KeyboardController::keyPress
+        // is still on the stack) must hide immediately and defer frame/controller deletion
+        // until the signal unwinds, preventing use-after-free in Nickel's VirtualKeyboard.
+        diagnostics.clear();
+        NativeKeyboard reentrant(&host, &editor, api, sizeof(FakeFrame), sizeof(FakeReceiver));
+        reentrant.setLogger([&diagnostics](const QString &message) { diagnostics += message + QLatin1Char('\n'); });
+        int reentrantSubmits = 0;
+        reentrant.submitted = [&]() {
+            ++reentrantSubmits;
+            reentrant.reset();
+        };
+        require(reentrant.showKeyboard(), "show native keyboard before re-entrant reset test");
+        QPointer<FakeController> liveController(controller);
+        controller->sendCommit();
+        require(reentrantSubmits == 1 && !liveController.isNull()
+                && liveController->postSignalTouches() == 1
+                && frames == 5 && destroys == 4 && controllerDestroys == 4
+                && diagnostics.contains("KeyboardFrame reset deferred until callback unwinds"),
+                "re-entrant reset inside commit defers controller destruction until signal unwinds");
+        app.processEvents();
+        require(liveController.isNull() && frames == 5 && destroys == 5
+                && controllerDestroys == 5 && receiverDestroys == 5
+                && !host.findChild<QWidget *>("kobrowseNativeKeyboard"),
+                "deferred reset destroys frame, controller, and receiver on next event-loop turn");
+    }
+
     api.createController = nullptr;
     {
         NativeKeyboard native(&host, &editor, api, sizeof(FakeFrame), sizeof(FakeReceiver));
@@ -176,7 +223,7 @@ int main(int argc, char **argv) {
         require(diagnostics.contains("KeyboardFrame::createKeyboard"),
                 "missing private keyboard symbol is identified in diagnostics");
     }
-    require(frames == 4 && destroys == 4, "missing API constructs nothing");
+    require(frames == 5 && destroys == 5, "missing API constructs nothing");
 
     QTextStream(stdout) << "Native keyboard lifecycle tests passed\n";
 }
