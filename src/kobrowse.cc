@@ -62,8 +62,8 @@
 #include <unistd.h> // sync()
 #include <atomic>   // счётчики защиты от standby читаются из хука
 #include <dlfcn.h>  // dlsym — функции Nickel
-#include <link.h>   // dl_iterate_phdr — проверка загруженного Kobalt
 #include <cstring>
+#include "can_suspend_elf.h"
 #include "hook_chain.h"
 #include <functional>
 
@@ -235,6 +235,61 @@ static QVariant configValue(const QJsonObject &config, const QString &key, const
     const QJsonObject values = config.value(u8("kobrowse")).toObject();
     return values.contains(key) ? values.value(key).toVariant() : fallback;
 }
+
+static std::atomic<bool> g_loggingEnabled(false);
+static std::atomic<bool> g_sleepLoggingEnabled(false);
+static std::atomic<bool> g_logFlagsInitialized(false);
+static const char *g_logFlagsJsonPtr = nullptr;
+#ifdef KOBROWSE_SETTINGS_TEST
+static int g_testLogConfigReads = 0;
+static int g_testSlotScans = 0;
+#endif
+
+static bool configOptionEnabled(const QJsonObject &config, const QString &key) {
+    const QVariant val = configValue(config, key, 0);
+    if (val.type() == QVariant::Bool) return val.toBool();
+    bool ok = false;
+    const double num = val.toString().trimmed().toDouble(&ok);
+    return ok ? (num != 0.0) : val.toBool();
+}
+static void syncCachedLogFlags(const QJsonObject &config, bool valid) {
+    g_loggingEnabled.store(valid && configOptionEnabled(config, u8("logging_enabled")));
+    g_sleepLoggingEnabled.store(valid && configOptionEnabled(config, u8("sleep_logging_enabled")));
+    g_logFlagsJsonPtr = KOBROWSE_JSON;
+    g_logFlagsInitialized.store(true);
+}
+static void refreshCachedLogFlagsFromDisk() {
+    const QString root = u8(KOBROWSE_ROOT);
+    const QString app = root + u8("/.adds/kobrowse");
+    if (!safeLocalPath(root, app) || !QFileInfo(app).isDir()) {
+        g_loggingEnabled.store(false);
+        g_sleepLoggingEnabled.store(false);
+        return; // onboard storage may not be mounted yet; retry once available
+    }
+    const QString json = u8(KOBROWSE_JSON), ini = u8(KOBROWSE_INI);
+    if (!QFileInfo(json).exists() && !QFileInfo(json).isSymLink()
+        && !QFileInfo(ini).exists() && !QFileInfo(ini).isSymLink()) {
+        syncCachedLogFlags(QJsonObject(), false);
+        return;
+    }
+#ifdef KOBROWSE_SETTINGS_TEST
+    ++g_testLogConfigReads;
+#endif
+    QJsonObject st;
+    const bool ok = configRead(st, false);
+    syncCachedLogFlags(st, ok);
+}
+static bool isGeneralLoggingEnabled(bool allowLazyRefresh = true) {
+    if (allowLazyRefresh && (!g_logFlagsInitialized.load() || g_logFlagsJsonPtr != KOBROWSE_JSON))
+        refreshCachedLogFlagsFromDisk();
+    return g_loggingEnabled.load();
+}
+static bool isSleepLoggingEnabled(bool allowLazyRefresh = true) {
+    if (allowLazyRefresh && (!g_logFlagsInitialized.load() || g_logFlagsJsonPtr != KOBROWSE_JSON))
+        refreshCachedLogFlagsFromDisk();
+    return g_sleepLoggingEnabled.load();
+}
+
 static bool saveConfig(const QStringList &keys, const QStringList &vals) {
     if (keys.size() != vals.size()) return false;
     QJsonObject config;
@@ -247,7 +302,9 @@ static bool saveConfig(const QStringList &keys, const QStringList &vals) {
     QSaveFile output(path);
     if (!output.open(QIODevice::WriteOnly)) return false;
     const QByteArray bytes = QJsonDocument(config).toJson(QJsonDocument::Indented);
-    return output.write(bytes) == bytes.size() && output.commit();
+    if (output.write(bytes) != bytes.size() || !output.commit()) return false;
+    syncCachedLogFlags(config, true);
+    return true;
 }
 static void loadConfig() {
     detectDpi();
@@ -255,6 +312,7 @@ static void loadConfig() {
     if (safeLocalPath(u8(KOBROWSE_ROOT), appDir, true)) QDir().mkpath(appDir);
     QJsonObject st;
     const bool canUpdate = configRead(st, true);
+    syncCachedLogFlags(st, canUpdate);
     auto num = [&st, canUpdate](const char *key, double def, double lo, double hi) {
         if (!canUpdate) return def;
         bool ok = false;
@@ -284,14 +342,25 @@ static void loadConfig() {
     ALLOW_ADDS = num("allow_adds_edit", 0, 0, 1) != 0;
 }
 
+static bool usbPluggedInViewVisible() {
+    typedef const void *(*GetManager)();
+    typedef bool (*Query)(const void *);
+    const GetManager usbWorkflow = reinterpret_cast<GetManager>(
+        dlsym(RTLD_DEFAULT, "_ZN19PlugWorkflowManager14sharedInstanceEv"));
+    const Query usbVisible = reinterpret_cast<Query>(
+        dlsym(RTLD_DEFAULT, "_ZN19PlugWorkflowManager20pluggedInViewVisibleEv"));
+    const void *usb = usbWorkflow ? usbWorkflow() : nullptr;
+    return usb && usbVisible && usbVisible(usb);
+}
+
 // Every diagnostic log opens and closes its file immediately; Nickel may later
 // hand /mnt/onboard to USB, so no file descriptor is kept across events.
-static void appendConfiguredLog(const QString &setting, const QString &path, const QString &msg) {
+// Disabled logs return from the in-memory atomic cache without touching storage.
+static void appendLogLineToPath(const QString &path, const QString &msg) {
+    if (usbPluggedInViewVisible()) return;
     const QString root = u8(KOBROWSE_ROOT);
     const QString app = root + u8("/.adds/kobrowse");
     if (!safeLocalPath(root, app) || !QFileInfo(app).isDir()) return;
-    QJsonObject st;
-    if (!configRead(st, false) || !configValue(st, setting, 0).toBool()) return;
     const QString dir = QFileInfo(path).absolutePath();
     if (!safeLocalPath(root, dir, true) || !QDir().mkpath(dir)
         || !safeLocalPath(root, dir) || !safeLocalPath(root, path, true)) return;
@@ -302,10 +371,12 @@ static void appendConfiguredLog(const QString &setting, const QString &path, con
     }
 }
 static void klog(const QString &msg) {
-    appendConfiguredLog(u8("logging_enabled"), u8(KOBROWSE_LOG), msg);
+    if (!isGeneralLoggingEnabled()) return;
+    appendLogLineToPath(u8(KOBROWSE_LOG), msg);
 }
 static void sleeplog(const QString &msg) {
-    appendConfiguredLog(u8("sleep_logging_enabled"), u8(KOBROWSE_SLEEP_LOG), msg);
+    if (!isSleepLoggingEnabled()) return;
+    appendLogLineToPath(u8(KOBROWSE_SLEEP_LOG), msg);
 }
 
 // Размер файла в читаемом виде
@@ -1562,7 +1633,9 @@ public:
         m_nativeSpace = new QWidget(this); m_nativeSpace->setFixedHeight(0); m_nativeSpace->hide();
         lay->addWidget(m_nativeSpace);
         m_nativeKeyboard = new NativeKeyboard(this, m_nativeField);
-        m_nativeKeyboard->setLogger([](const QString &message) { klog(message); });
+        m_nativeKeyboard->setLogger(isGeneralLoggingEnabled()
+            ? std::function<void(const QString &)>([](const QString &message) { klog(message); })
+            : std::function<void(const QString &)>());
         m_nativeKeyboard->submitted = [this]() { submitInput(); };
         m_nativeKeyboard->heightChanged = [this](int h) {
             if (!m_nativeActive) return;
@@ -2229,7 +2302,9 @@ public:
           m_root(u8(KOBROWSE_ROOT)), m_trash(u8(KOBROWSE_TRASH)), m_path(m_root), m_showHidden(SHOW_HIDDEN),
           m_nativeBrightness(this)
     {
-        m_nativeBrightness.setLogger([](const QString &message) { klog(message); });
+        m_nativeBrightness.setLogger(isGeneralLoggingEnabled()
+            ? std::function<void(const QString &)>([](const QString &message) { klog(message); })
+            : std::function<void(const QString &)>());
         m_brightnessBackend = &m_nativeBrightness;
         m_path = readHomeFolder(m_root, u8(KOBROWSE_HOME));
         setAttribute(Qt::WA_DeleteOnClose);     // при закрытии окно удаляется из памяти
@@ -3662,12 +3737,15 @@ private:
             m_marked.remove(path);
             m_selectionOrder.removeAll(path);
         }
+        bool metadataClean = true;
+        if (action == 2) metadataClean = purgeOrphanedTrashMetadata(m_root, m_trash);
         ::sync();
-        klog(u8("delete action=%1 total=%2 failed=%3").arg(action).arg(paths.size()).arg(failed.size()));
+        klog(u8("delete action=%1 total=%2 failed=%3 meta_ok=%4").arg(action).arg(paths.size()).arg(failed.size()).arg(metadataClean ? 1 : 0));
         if (action == 1) clearSelection();
         load();
-        showMessage(failed.isEmpty() ? u8("Удалено: %1").arg(paths.size())
-                                   : u8("Не удалено: %1").arg(failed.size()));
+        showMessage(!failed.isEmpty() ? u8("Не удалено: %1").arg(failed.size())
+                    : !metadataClean  ? u8("Корзина очищена, но не удалось удалить старые метаданные")
+                                      : u8("Удалено: %1").arg(paths.size()));
     }
 
     // Удаление в корзину — отдельная операция, не обычное перемещение.
@@ -4383,6 +4461,9 @@ private:
         m_initialSetVals = m_setVals;
         const bool homeResetFailed = m_resetHomeDraft && !resetHomeFolder(m_root, u8(KOBROWSE_HOME));
         loadConfig();
+        m_nativeBrightness.setLogger(isGeneralLoggingEnabled()
+            ? std::function<void(const QString &)>([](const QString &message) { klog(message); })
+            : std::function<void(const QString &)>());
         m_showHidden = SHOW_HIDDEN;
         m_holdTimer.setInterval(LONG_TAP_MS);
         QFont listFont = LIST_FONT.isEmpty() ? font() : QFont(LIST_FONT);
@@ -4522,7 +4603,9 @@ static void attachSleepWindow(QWidget *window) {
         QPointer<KobrowseWindow> guarded = g_win;
         g_sleepLifecycle->attach(window, 0, [guarded]() { if (guarded) guarded->resumeDeferredWork(); });
     } else g_sleepLifecycle->attach(window, 1);
-    sleeplog(connected ? u8("sleep: lifecycle connected") : u8("sleep: lifecycle signals or native queries unavailable"));
+    if (isSleepLoggingEnabled())
+        sleeplog(connected ? u8("sleep: lifecycle connected")
+                           : u8("sleep: lifecycle signals or native queries unavailable"));
 }
 static void closeForLifecycle() {
     // При USB просим worker остановиться в безопасной точке и закрываем окна
@@ -4552,18 +4635,40 @@ static void initSleepLifecycle() {
     // Пробуждение отмечается даже без окон: иначе сон виден только началом, и
     // по журналу не сказать, сколько устройство проспало посреди работы Kobalt.
     g_sleepLifecycle->woke = []() {
-        sleeplog(u8("sleep: resumed; slots=%1; %2").arg(describeCanSuspendSlots()).arg(standbyState()));
+        if (isSleepLoggingEnabled())
+            sleeplog(u8("sleep: resumed; slots=%1; %2").arg(describeCanSuspendSlots()).arg(standbyState()));
     };
     g_sleepLifecycle->didRestore = []() {
-        sleeplog(u8("sleep: restored after native views closed; slots=%1").arg(describeCanSuspendSlots()));
+        if (isSleepLoggingEnabled())
+            sleeplog(u8("sleep: restored after native views closed; slots=%1").arg(describeCanSuspendSlots()));
     };
     g_sleepLifecycle->willSleep = []() {
         // Реальный уход в сон отмечается рядом с последним решением canSuspend:
         // так видно, спрашивал ли Nickel вообще и что ему ответили.
-        sleeplog(u8("sleep: aboutToSleep; slots=%1; %2")
-             .arg(describeCanSuspendSlots()).arg(standbyState()));
+        if (isSleepLoggingEnabled()) {
+            sleeplog(u8("sleep: aboutToSleep; slots=%1; %2")
+                 .arg(describeCanSuspendSlots()).arg(standbyState()));
+        }
         if (g_win) g_win->stopWorkForSleep();
     };
+}
+static bool g_sleepBindLogged = false;
+static bool tryBindSleepLifecycle(bool logIfDeferred) {
+    if (!g_logFlagsInitialized.load() && !usbPluggedInViewVisible())
+        refreshCachedLogFlagsFromDisk();
+    if (!g_sleepLifecycle) return false;
+    if (g_sleepLifecycle->connected()) return true;
+    const bool bound = g_sleepLifecycle->bind(nativePowerManager());
+    if (bound || (logIfDeferred && !g_sleepBindLogged)) {
+        if (bound) g_sleepBindLogged = true;
+        if (isSleepLoggingEnabled()) {
+            sleeplog(u8("standby: sleep signals=%1; build=%2; slots=%3")
+                 .arg(bound ? u8("on") : u8("deferred"))
+                 .arg(QString::fromLatin1(KOBROWSE_BUILD_NUMBER))
+                 .arg(describeCanSuspendSlots()));
+        }
+    }
+    return bound;
 }
 static void setupLifecycleSignals() {
     typedef QObject *(*Manager)();
@@ -4760,11 +4865,18 @@ static void kobrowse_font_diag() {
 
 // Проверка файлов-сигналов. Вызывается и из inotify, и по таймеру-страховке:
 // на Clara inotify на /tmp иногда не приходит после долгого сна — пункт молчал.
+static int g_sleepBindTicks = 0;
 static void checkKobrowseTriggers() {
     if (g_win || g_search) setupLifecycleSignals();
-    if (g_sleepLifecycle && (g_win || g_search)) {
-        if (!g_sleepLifecycle->connected()) g_sleepLifecycle->bind(nativePowerManager());
-        g_sleepLifecycle->poll();
+    if (g_sleepLifecycle) {
+        if (g_win || g_search) {
+            if (!g_sleepLifecycle->connected()) tryBindSleepLifecycle(false);
+            g_sleepLifecycle->poll();
+        } else if (!g_sleepLifecycle->connected() && ++g_sleepBindTicks >= 7) {
+            g_sleepBindTicks = 0;
+            if (!usbPluggedInViewVisible() && koboHostWindow())
+                tryBindSleepLifecycle(false);
+        }
     }
     if (QFile::exists(u8(KOBROWSE_TRIGGER))) { QFile::remove(u8(KOBROWSE_TRIGGER)); kobrowse_open(); }
     if (QFile::exists(u8(KSEARCH_TRIGGER))) { QFile::remove(u8(KSEARCH_TRIGGER)); ksearch_open(); }
@@ -4798,6 +4910,7 @@ static void checkUninstallRequest() {
 
 // Вызывается один раз при загрузке плагина в Nickel
 static int kobrowse_init() {
+    if (!usbPluggedInViewVisible()) refreshCachedLogFlagsFromDisk();
     ensureStandbyHook();
     QFile::remove(u8(KOBROWSE_TRIGGER)); // убрать старый сигнал, если остался
     QFile::remove(u8(KSEARCH_TRIGGER));
@@ -4815,20 +4928,26 @@ static int kobrowse_init() {
         return 0;
     }
     initSleepLifecycle();
-    // Сон виден в журнале и без окна Kobrowse: Kobalt запускают и из Nickel, а
-    // тогда окно не открывается — раньше в этом сценарии о сне не оставалось
-    // ни строки, и по журналу нельзя было сказать, был ли хук вообще жив.
-    // Привязка только слушает сигналы Nickel: прятать и восстанавливать нечего.
-    const bool sleepBound = g_sleepLifecycle->bind(nativePowerManager());
-    sleeplog(u8("standby: plugin loaded; build=%1; sleep signals=%2; slots=%3")
-         .arg(QString::fromLatin1(KOBROWSE_BUILD_NUMBER))
-         .arg(sleepBound ? u8("on") : u8("off"))
-         .arg(describeCanSuspendSlots()));
+    if (isSleepLoggingEnabled()) {
+        sleeplog(u8("standby: plugin loaded; build=%1; slots=%2")
+             .arg(QString::fromLatin1(KOBROWSE_BUILD_NUMBER))
+             .arg(describeCanSuspendSlots()));
+    }
     g_lifecycleClose = new QTimer();
     g_lifecycleClose->setSingleShot(true); g_lifecycleClose->setInterval(0);
     QObject::connect(g_lifecycleClose, &QTimer::timeout, []() { closeForLifecycle(); });
     QObject::connect(QCoreApplication::instance(), &QCoreApplication::aboutToQuit, []() { closeForLifecycle(); });
-    setupLifecycleSignals();
+    // Не дёргаем ленивые синглтоны Nickel синхронно внутри dlopen imageformats:
+    // привязываем сигналы сна и USB в цикле событий после завершения старта.
+    QTimer *startupBind = new QTimer(QCoreApplication::instance());
+    startupBind->setSingleShot(true);
+    startupBind->setInterval(1500);
+    QObject::connect(startupBind, &QTimer::timeout, [startupBind]() {
+        startupBind->deleteLater();
+        setupLifecycleSignals();
+        tryBindSleepLifecycle(true);
+    });
+    startupBind->start();
     // inotify на /tmp — основной путь; таймер раз в 700 мс — страховка от пропущенного сигнала
     g_watch = new QFileSystemWatcher(QStringList() << u8("/tmp"));
     QObject::connect(g_watch, &QFileSystemWatcher::directoryChanged,
@@ -4859,32 +4978,11 @@ typedef bool (*CanSuspendFn)(void *);
 // Кто именно позвал наш хук: Nickel напрямую (мы — голова цепочки) или Kobalt
 // сверху (тогда его решение окончательное). Без этого по журналу не отличить
 // «Kobalt в цепочке» от «Kobalt вообще не перехватил символ».
-struct ModuleRange {
-    uintptr_t begin;
-    uintptr_t end;
-};
 static ModuleRange g_nickelRange = { 0, 0 };
 static ModuleRange g_kobaltRange = { 0, 0 };
 
-static ModuleRange objectRange(const struct dl_phdr_info *info) {
-    ModuleRange range = { 0, 0 };
-    uintptr_t low = ~static_cast<uintptr_t>(0), high = 0;
-    for (int i = 0; i < info->dlpi_phnum; ++i) {
-        if (info->dlpi_phdr[i].p_type != PT_LOAD) continue;
-        const uintptr_t begin = info->dlpi_addr + info->dlpi_phdr[i].p_vaddr;
-        const uintptr_t end = begin + info->dlpi_phdr[i].p_memsz;
-        if (begin < low) low = begin;
-        if (end > high) high = end;
-    }
-    if (high > low) { range.begin = low; range.end = high; }
-    return range;
-}
-
 static const char *callerModule(const void *address) {
-    const uintptr_t at = reinterpret_cast<uintptr_t>(address);
-    if (at && at >= g_nickelRange.begin && at < g_nickelRange.end) return "nickel";
-    if (at && at >= g_kobaltRange.begin && at < g_kobaltRange.end) return "kobalt";
-    return "other";
+    return callerModuleFromRanges(address, g_nickelRange, g_kobaltRange);
 }
 
 // Хук может быть вызван не из того потока, где ставился, поэтому указатель
@@ -4930,152 +5028,47 @@ extern "C" __attribute__((visibility("default"))) bool kobrowse_can_suspend(void
     canSuspendAnswer.store(previous ? 1 : 0);
     canSuspendFrom.store(!std::strcmp(from, "nickel") ? 0 : (!std::strcmp(from, "kobalt") ? 1 : 2));
     const int call = canSuspendCalls.fetch_add(1) + 1;
-    // Hook observations use their own opt-in journal; matching timestamps let
-    // us correlate them with operation summaries when the general log is enabled.
-    sleeplog(u8("standby: canSuspend #%1 -> %2; from=%3 chain=%4 ours=%5 answered %6; holders=%7 held=%8 ms")
-         .arg(call).arg(allow ? u8("allow") : u8("deny")).arg(from)
-         .arg(canSuspendChainForeign.load() ? u8("foreign hook") : u8("native"))
-         .arg(ours ? u8("allow") : u8("deny"))
-         .arg(previous ? u8("allow") : u8("deny"))
-         .arg(StandbyGuard::holders()).arg(StandbyGuard::heldMs()));
+    // Не читаем /mnt/onboard из хука canSuspend: проверяем только кэш в памяти.
+    if (isSleepLoggingEnabled(false)) {
+        sleeplog(u8("standby: canSuspend #%1 -> %2; from=%3 chain=%4 ours=%5 answered %6; holders=%7 held=%8 ms")
+             .arg(call).arg(allow ? u8("allow") : u8("deny")).arg(from)
+             .arg(canSuspendChainForeign.load() ? u8("foreign hook") : u8("native"))
+             .arg(ours ? u8("allow") : u8("deny"))
+             .arg(previous ? u8("allow") : u8("deny"))
+             .arg(StandbyGuard::holders()).arg(StandbyGuard::heldMs()));
+    }
     return allow;
 }
 
 extern "C" void *nh_dlhook(void *, const char *, void *);
 
-// glibc объявляет dl_iterate_phdr только при _GNU_SOURCE, а структуру
-// dl_phdr_info — всегда; объявляем функцию сами, чтобы не менять флаги сборки.
-extern "C" int dl_iterate_phdr(int (*callback)(struct dl_phdr_info *, size_t, void *), void *data);
-
-#if defined(__LP64__)
-#define KOBROWSE_R_SYM(info) ((info) >> 32)
-#else
-#define KOBROWSE_R_SYM(info) ((info) >> 8)
-#endif
-
 static const char *const kCanSuspendSymbol = "_ZN12PowerManager10canSuspendEv";
 // Исходная функция Nickel: по ней отличаем «в слоте сам Nickel» от чужого хука.
 static void *g_nativeCanSuspend = nullptr;
 
-struct JmpRelTable {
-    const ElfW(Sym) *symtab;
-    const char *strtab;
-    const ElfW(Rel) *jmp;  // Rela — надмножество Rel: общие поля совпадают
-    size_t size;
-    size_t entry;
-};
-
-static bool readJmpRelTable(const struct dl_phdr_info *info, JmpRelTable &table) {
-    table = JmpRelTable();
-    const ElfW(Dyn) *dyn = nullptr;
-    for (int i = 0; i < info->dlpi_phnum; ++i) {
-        if (info->dlpi_phdr[i].p_type != PT_DYNAMIC) continue;
-        dyn = reinterpret_cast<const ElfW(Dyn) *>(info->dlpi_addr + info->dlpi_phdr[i].p_vaddr);
-        break;
-    }
-    if (!dyn) return false;
-    for (; dyn->d_tag != DT_NULL; ++dyn) {
-        switch (dyn->d_tag) {
-        case DT_SYMTAB: table.symtab = reinterpret_cast<const ElfW(Sym) *>(dyn->d_un.d_ptr); break;
-        case DT_STRTAB: table.strtab = reinterpret_cast<const char *>(dyn->d_un.d_ptr); break;
-        case DT_JMPREL: table.jmp = reinterpret_cast<const ElfW(Rel) *>(dyn->d_un.d_ptr); break;
-        case DT_PLTRELSZ: table.size = dyn->d_un.d_val; break;
-        case DT_RELENT: if (!table.entry) table.entry = dyn->d_un.d_val; break;
-        case DT_RELAENT: if (!table.entry) table.entry = dyn->d_un.d_val; break;
-        default: break;
-        }
-    }
-    return table.symtab && table.strtab && table.jmp && table.entry;
-}
-
-// GOT-слот этого объекта для символа, если объект сам его вызывает (PLT).
-static void **slotOfSymbol(const struct dl_phdr_info *info, const char *symbol) {
-    JmpRelTable table;
-    if (!readJmpRelTable(info, table)) return nullptr;
-    for (size_t offset = 0; offset + table.entry <= table.size; offset += table.entry) {
-        const ElfW(Rel) *rel = reinterpret_cast<const ElfW(Rel) *>(
-                reinterpret_cast<const char *>(table.jmp) + offset);
-        const char *name = table.strtab + table.symtab[KOBROWSE_R_SYM(rel->r_info)].st_name;
-        if (std::strcmp(name, symbol)) continue;
-        return reinterpret_cast<void **>(info->dlpi_addr + rel->r_offset);
-    }
-    return nullptr;
-}
-
-// Модуль, в котором лежит сама функция canSuspend, ищем по её адресу, а не по
-// имени файла: на прошивке libnickel загружен как libnickel.so.1, и проверка на
-// литерал libnickel.so.1.0.0 не находила ни слот, ни прежнего владельца — наш
-// хук молча снимал с цепочки чужой (Kobalt), а `from` всегда выходил other.
-struct CanSuspendObject {
-    uintptr_t address;
-    bool found;
-    ModuleRange range;
-    void **slot;
-};
-
-static int findCanSuspendObject(struct dl_phdr_info *info, size_t, void *data) {
-    CanSuspendObject *query = static_cast<CanSuspendObject *>(data);
-    const ModuleRange range = objectRange(info);
-    const char *name = info->dlpi_name ? info->dlpi_name : "";
-    const char *slash = std::strrchr(name, '/');
-    if (!std::strncmp(slash ? slash + 1 : name, "libkobalt", 9) && range.end > range.begin)
-        g_kobaltRange = range;
-    if (query->found || !query->address || query->address < range.begin || query->address >= range.end)
-        return 0;
-    query->found = true;
-    query->range = range;
-    query->slot = slotOfSymbol(info, kCanSuspendSymbol);
-    return 0;  // доходим до конца списка: нужен ещё диапазон Kobalt
-}
-
 // Кто стоял в слоте до нас: без этого «chain=foreign hook» не отличить от
 // собственной копии плагина, загруженной дважды, и от чужого плагина.
 static QString describeOwner(void *owner) {
-    if (!owner) return u8("none");
-    if (owner == g_nativeCanSuspend) return u8("native");
-    Dl_info info;
-    if (!dladdr(owner, &info) || !info.dli_fname) return u8("unknown");
-    const char *slash = std::strrchr(info.dli_fname, '/');
-    QString text = QString::fromLatin1(slash ? slash + 1 : info.dli_fname);
-    if (info.dli_sname) text += u8(":") + QString::fromLatin1(info.dli_sname);
-    return text;
+    const std::string text = describeSlotOwnerStd(owner, g_nativeCanSuspend);
+    return QString::fromLatin1(text.c_str());
 }
 
 // Слот GOT модуля libnickel и его диапазон адресов — по адресу функции.
 static void **canSuspendObjectSlot(void *nativeFunction) {
-    CanSuspendObject query = { reinterpret_cast<uintptr_t>(nativeFunction), false, { 0, 0 }, nullptr };
-    dl_iterate_phdr(findCanSuspendObject, &query);
-    if (query.found) g_nickelRange = query.range;
+    const CanSuspendObjectQuery query = lookupCanSuspendSlot(nativeFunction, kCanSuspendSymbol);
+    if (query.found) g_nickelRange = query.nickelRange;
+    if (query.kobaltFound) g_kobaltRange = query.kobaltRange;
     return query.slot;
 }
 
-// Карта всех GOT-слотов canSuspend в процессе. Нужна, чтобы по журналу видеть,
-// куда именно попал хук Kobalt: Nickel вызывает символ только из libnickel, а
-// слот в собственной библиотеке Kobalt обслуживает лишь его собственные вызовы.
-static int describeSlotsInObject(struct dl_phdr_info *info, size_t, void *data) {
-    QString *text = static_cast<QString *>(data);
-    const char *name = info->dlpi_name ? info->dlpi_name : "";
-    if (!name[0]) return 0;
-    // Заодно освежаем диапазон Kobalt: библиотека могла загрузиться позже нас.
-    const char *base = std::strrchr(name, '/') ? std::strrchr(name, '/') + 1 : name;
-    if (!std::strncmp(base, "libkobalt", 9)) g_kobaltRange = objectRange(info);
-    void **slot = slotOfSymbol(info, kCanSuspendSymbol);
-    if (!slot) return 0;
-    const void *owner = *slot;
-    const char *kind = !owner ? "empty"
-                     : owner == reinterpret_cast<void *>(kobrowse_can_suspend) ? "self"
-                     : owner == g_nativeCanSuspend ? "native" : "foreign";
-    const char *slash = std::strrchr(name, '/');
-    if (!text->isEmpty()) *text += QLatin1String(", ");
-    *text += QString::fromLatin1(slash ? slash + 1 : name) + QLatin1Char('=')
-             + QString::fromLatin1(kind);
-    return 0;
-}
-
 static QString describeCanSuspendSlots() {
-    QString text;
-    dl_iterate_phdr(describeSlotsInObject, &text);
-    return text.isEmpty() ? QString::fromLatin1("none") : text;
+#ifdef KOBROWSE_SETTINGS_TEST
+    ++g_testSlotScans;
+#endif
+    const std::string text = describeCanSuspendSlotsStd(
+        kCanSuspendSymbol, reinterpret_cast<void *>(kobrowse_can_suspend),
+        g_nativeCanSuspend, &g_kobaltRange);
+    return QString::fromLatin1(text.c_str());
 }
 
 // Резерв, если слот прочитать не удалось: экспортированные точки входа Kobalt
@@ -5104,14 +5097,15 @@ static void ensureStandbyHook() {
         if (lib) break;
     }
     if (!lib) {
-        if (!standbyHookInstalled) sleeplog(u8("standby: libnickel not loaded; no hook"));
+        if (!standbyHookInstalled && isSleepLoggingEnabled(false))
+            sleeplog(u8("standby: libnickel not loaded; no hook"));
         return;
     }
     // Модуль и его GOT-слот ищем по адресу самой функции: имя файла ненадёжно.
     void *nativeFunction = dlsym(lib, kCanSuspendSymbol);
     if (nativeFunction) g_nativeCanSuspend = nativeFunction;
     void **slot = nativeFunction ? canSuspendObjectSlot(nativeFunction) : nullptr;
-    if (!slot && !standbyHookInstalled)
+    if (!slot && !standbyHookInstalled && isSleepLoggingEnabled(false))
         sleeplog(u8("standby: canSuspend slot not found; only dlsym chaining"));
     void *owner = slot ? *slot : nullptr;  // кто владел слотом до нас
     if (owner == reinterpret_cast<void *>(kobrowse_can_suspend)) {
@@ -5125,7 +5119,8 @@ static void ensureStandbyHook() {
                                reinterpret_cast<void *>(kobrowse_can_suspend));
     dlclose(lib);
     if (!previous) {
-        if (!standbyHookInstalled) sleeplog(u8("standby: canSuspend not found; no hook"));
+        if (!standbyHookInstalled && isSleepLoggingEnabled(false))
+            sleeplog(u8("standby: canSuspend not found; no hook"));
         return;
     }
     CanSuspendFn native = reinterpret_cast<CanSuspendFn>(previous);
@@ -5142,10 +5137,12 @@ static void ensureStandbyHook() {
     canSuspendChainForeign.store(chain != native);
     if (!standbyHookInstalled) {
         standbyHookInstalled = true;
-        sleeplog(u8("standby: hook installed; chain=%1; owner=%2; slots=%3")
-             .arg(chain == native ? u8("native") : u8("foreign hook"))
-             .arg(describeOwner(owner)).arg(describeCanSuspendSlots()));
-    } else if (chain != current) {
+        if (isSleepLoggingEnabled(false)) {
+            sleeplog(u8("standby: hook installed; chain=%1; owner=%2; slots=%3")
+                 .arg(chain == native ? u8("native") : u8("foreign hook"))
+                 .arg(describeOwner(owner)).arg(describeCanSuspendSlots()));
+        }
+    } else if (chain != current && isSleepLoggingEnabled(false)) {
         sleeplog(u8("standby: chain changed -> %1; owner=%2; slots=%3")
              .arg(chain == native ? u8("native") : u8("foreign hook"))
              .arg(describeOwner(owner)).arg(describeCanSuspendSlots()));

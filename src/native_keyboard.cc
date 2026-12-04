@@ -164,6 +164,10 @@ bool NativeKeyboard::attachController() {
         trace(QLatin1String("createKeyboard refused: frame or QLineEdit unavailable"));
         return false;
     }
+    if (controller_) {
+        disconnect(controller_.data(), nullptr, this, nullptr);
+        controller_.clear();
+    }
     trace(QString::fromLatin1("KeyboardFrame::createKeyboard(script=%1) call").arg(script_));
     QObject *created = api_.createController(frame_.data(), script_, QLocale());
     trace(QString::fromLatin1("KeyboardFrame::createKeyboard -> %1")
@@ -311,12 +315,14 @@ void NativeKeyboard::changeScript(KeyboardScript script) {
 }
 
 void NativeKeyboard::refreshAfterScriptChange() {
-    // Rebuild the frame after the languageChanged signal returns. The old frame
-    // owns the previous controller, which may still hold the old receiver.
-    trace(QLatin1String("rebuilding keyboard after language change"));
-    reset();
+    // Rebuild the controller inside the existing KeyboardFrame after the
+    // languageChanged signal returns: in Nickel, KeyboardFrame::createKeyboard
+    // cleans up its previous controller via AbstractController::forceCleanup,
+    // avoiding unnecessary KeyboardFrame destruction on every layout switch.
+    trace(QLatin1String("refreshing keyboard controller after language change"));
     if (!host_ || !host_->isVisible()) {
-        trace(QLatin1String("language rebuild deferred: host is hidden"));
+        trace(QLatin1String("language refresh deferred: host is hidden"));
+        hideKeyboard();
         if (heightChanged) heightChanged(0);
         return;
     }

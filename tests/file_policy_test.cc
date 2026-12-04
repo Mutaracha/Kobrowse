@@ -606,8 +606,38 @@ int main(int argc, char **argv) {
     require(restoredLong.open(QIODevice::ReadOnly) && restoredLong.readAll() == "long filename content",
             "long-name restore preserves contents");
     restoredLong.close(); require(QFile::remove(restoredPath), "clean long restore fixture");
-    require(QFile::remove(freshTrash + "/book_12345.epub")
-            && QDir().rmdir(metaDir) && QDir().rmdir(freshTrash), "remove trash and metadata fixtures");
+
+    const QString orphanSource = freshRoot + "/orphan.txt";
+    const QString survivorSource = freshRoot + "/survivor.txt";
+    writeFile(orphanSource, "removed externally");
+    writeFile(survivorSource, "still in trash");
+    QByteArray orphanEntropyBytes = QByteArray::fromHex("cafeba");
+    QByteArray survivorEntropyBytes = QByteArray::fromHex("beef01");
+    QBuffer orphanEntropy(&orphanEntropyBytes), survivorEntropy(&survivorEntropyBytes);
+    require(orphanEntropy.open(QIODevice::ReadOnly) && survivorEntropy.open(QIODevice::ReadOnly),
+            "open orphan metadata test entropy");
+    require(moveEntryToTrash(freshRoot, freshTrash, orphanSource, trashError, false, false, &orphanEntropy)
+            && moveEntryToTrash(freshRoot, freshTrash, survivorSource, trashError, false, false, &survivorEntropy),
+            "move orphan and survivor fixtures to trash");
+    const QString orphanTrashPath = freshTrash + "/orphan_cafeb.txt";
+    const QString survivorTrashPath = freshTrash + "/survivor_beef0.txt";
+    const QString orphanMetaPath = QDir(metaDir).filePath(trashMetadataFileName("orphan_cafeb.txt"));
+    const QString survivorMetaPath = QDir(metaDir).filePath(trashMetadataFileName("survivor_beef0.txt"));
+    require(QFileInfo(orphanMetaPath).isFile() && QFileInfo(survivorMetaPath).isFile(),
+            "both trash metadata records exist before external deletion");
+    require(QFile::remove(orphanTrashPath), "simulate external USB removal of trash item");
+    require(purgeOrphanedTrashMetadata(freshRoot, freshTrash),
+            "purgeOrphanedTrashMetadata cleans orphaned metadata while keeping surviving entries");
+    require(!QFileInfo(orphanMetaPath).exists() && QFileInfo(survivorMetaPath).isFile(),
+            "orphaned record is removed while surviving entry metadata is preserved");
+    require(loadTrashEntryMetadata(freshRoot, freshTrash, survivorTrashPath, saved, metadataFound, trashError)
+            && metadataFound && saved.originalPath == survivorSource,
+            "surviving trash item keeps restorable source metadata");
+    require(QFile::remove(survivorTrashPath) && QFile::remove(freshTrash + "/book_12345.epub"),
+            "remove remaining trash entries leaving stale metadata directory");
+    require(purgeOrphanedTrashMetadata(freshRoot, freshTrash) && !QFileInfo(metaDir).exists(),
+            "purgeOrphanedTrashMetadata removes .kobrowse-meta-v1 when trash is empty");
+    require(QDir().rmdir(freshTrash), "remove empty trash directory after metadata purge");
     require(QFile::link(root + "/Books", freshTrash), "trash symlink fixture");
     require(!ensureTrashDirectory(freshRoot, freshTrash), "symlink trash rejected");
     require(QFile::remove(freshTrash), "remove trash symlink");

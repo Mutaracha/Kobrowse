@@ -116,6 +116,10 @@ else:
         self.assertNotEqual(self.run_build().returncode, 0)
         self.assertFalse((self.root / 'build/build-info.json').exists())
 
+    def test_single_kobo_build_entrypoint(self):
+        self.assertTrue((ROOT / 'scripts/build-kobo.sh').is_file())
+        self.assertFalse((ROOT / 'scripts/build-kobuild.sh').exists())
+
 
 if __name__ == '__main__':
     unittest.main()

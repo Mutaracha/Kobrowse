@@ -29,7 +29,9 @@ the same change.
 
 - For quick checks without Docker (Python 3 and `make` required), run
   `python3 -m unittest discover -s tests -v`. These test packaging with a fake
-  library and **do not compile** the application. With Qt 5 available, run
+  library and **do not compile** the application. With a C++11 compiler (no Qt
+  required), run `bash tests/run-standby-guard-tests.sh` for standby guard,
+  hook-chaining, and ELF GOT slot lookup checks. With Qt 5 available, run
   `bash tests/run-file-policy-tests.sh` for real listing and path-policy code,
   `bash tests/run-pagination-ui-tests.sh` for offscreen whole-row pagination,
   `bash tests/run-settings-ui-tests.sh` for the actual settings window in an

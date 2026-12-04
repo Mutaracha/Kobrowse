@@ -82,6 +82,8 @@ int main(int argc, char **argv) {
     require(!NativeBrightness::firmwareSupported("serial,kernel,4.38.999999999999999999999999"), "overflow refused");
     require(!NativeBrightness::firmwareSupported("bad"), "malformed firmware refused");
     require(NativeBrightness::knownSensorlessProduct("io")
+            && NativeBrightness::knownSensorlessProduct("io\n")
+            && NativeBrightness::knownSensorlessProduct(" alyssum \r\n")
             && NativeBrightness::knownSensorlessProduct("alyssum"), "known sensorless products accepted");
     require(!NativeBrightness::knownSensorlessProduct("io-prototype")
             && !NativeBrightness::knownSensorlessProduct("unknown"), "unknown product strings fail closed");
@@ -136,9 +138,14 @@ int main(int argc, char **argv) {
 
         require(sensorDevice.begin() && sensorDevice.startLevel() == 40, "backend reads the initial level");
         require(sensorDevice.setLevel(120) == 100 && level == 100, "write is clamped to maximum");
+        require(sensorDevice.setLevel(80) == 80 && sensorDevice.setLevel(55) == 55,
+                "intermediate swipe steps update brightness without per-frame log spam");
         require(sensorDevice.setLevel(-2) == 0 && level == 0, "write is clamped to minimum");
+        require(diagnostics.count(QLatin1String("setLevel: cancelBrightnessChanging returned")) == 1,
+                "successful swipe logs only the initial setLevel step per gesture");
         require(sensorDevice.finish(false) && level == 40 && saves == 0,
                 "cancel restores initial level without persisting");
+        require(diagnostics.contains("steps=4"), "finish summarizes total steps in the gesture");
         require(sensorDevice.begin() && sensorDevice.setLevel(75) == 75 && sensorDevice.finish(true),
                 "changed value can request persistence");
         require(saves == 1 && committerDestroyed == 1 && level == 75,
@@ -147,8 +154,11 @@ int main(int argc, char **argv) {
                 && sensorDevice.finish(true) && saves == 1, "unchanged gesture does not request persistence");
 
         require(sensorDevice.begin(), "start failed-write scenario");
+        require(sensorDevice.setLevel(70) == 70, "first step succeeds before simulated failure");
         failSet = true;
         require(sensorDevice.setLevel(50) == -1, "write failure is reported");
+        require(diagnostics.contains("status=mismatch"),
+                "later write failure in the same gesture is still logged immediately");
         failSet = false;
         require(sensorDevice.finish(false) && level == 75, "cancel restores after a failed write");
         require(sensorDevice.begin() && sensorDevice.setLevel(30) == 30,

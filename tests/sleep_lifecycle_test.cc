@@ -95,8 +95,27 @@ int main(int argc, char **argv) {
     manager.earlyWake(); restoreNow(bare);
     require(bareSleep == 1 && bareWake == 1 && !bare.pending(),
             "wake is noted without open windows, nothing to restore");
+    manager.lateWake(); restoreNow(bare);
+    require(bareWake == 1,
+            "pair of resumingFromSleep and resumedFromSleep logs woke only once per sleep cycle");
     manager.sleep();
     require(bareSleep == 2, "repeated sleep is noted again");
+    manager.lateWake();
+    require(bareWake == 2, "next sleep cycle logs woke again even if only resumedFromSleep arrives");
+
+    bool delayedAvailable = false;
+    int delayedSleep = 0, delayedWake = 0;
+    SleepLifecycle delayed([&delayedAvailable]() { return SleepViewState(delayedAvailable); });
+    delayed.willSleep = [&delayedSleep]() { ++delayedSleep; };
+    delayed.woke = [&delayedWake]() { ++delayedWake; };
+    require(!delayed.bind(&manager) && !delayed.connected(),
+            "early bind fails cleanly while native sleep queries are not yet ready");
+    delayedAvailable = true;
+    require(delayed.bind(&manager) && delayed.connected(),
+            "deferred bind succeeds once native sleep queries become ready");
+    manager.sleep(); manager.earlyWake(); manager.lateWake();
+    require(delayedSleep == 1 && delayedWake == 1,
+            "deferred bind observes subsequent sleep/wake cycle once each");
     QTextStream(stdout) << "Sleep lifecycle tests passed\n";
 }
 #include "sleep_lifecycle_test.moc"

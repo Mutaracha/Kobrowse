@@ -54,7 +54,7 @@ private:
     QPointer<QObject> manager_;
     QVector<Entry> windows_;
     QTimer retry_;
-    bool pending_, observedSuspended_;
+    bool pending_, observedSuspended_, wokePending_;
 };
 
 // Resolves only queries; missing information fails closed. No Qt-private objects

@@ -86,6 +86,8 @@ private:
     QString error_;
     std::function<void(const QString &)> logger_;
     int startLevel_;
+    bool loggedStep_;
+    int stepCount_;
 };
 
 #endif

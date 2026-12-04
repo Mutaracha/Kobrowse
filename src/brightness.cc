@@ -83,13 +83,14 @@ bool NativeBrightness::Api::valid() const {
 NativeBrightness::NativeBrightness(QObject *owner)
     : owner_(owner), light_(), api_(resolve()), injected_(false),
       lightStorageBytes_(kNativeObjectStorageBytes),
-      commitStorageBytes_(kNativeObjectStorageBytes), error_(), logger_(), startLevel_(-1) {}
+      commitStorageBytes_(kNativeObjectStorageBytes), error_(), logger_(),
+      startLevel_(-1), loggedStep_(false), stepCount_(0) {}
 
 NativeBrightness::NativeBrightness(QObject *owner, const Api &api, size_t lightStorageBytes,
                                    size_t commitStorageBytes)
     : owner_(owner), light_(), api_(api), injected_(true),
       lightStorageBytes_(lightStorageBytes), commitStorageBytes_(commitStorageBytes),
-      error_(), logger_(), startLevel_(-1) {}
+      error_(), logger_(), startLevel_(-1), loggedStep_(false), stepCount_(0) {}
 
 NativeBrightness::~NativeBrightness() {
     finish(false);
@@ -116,9 +117,10 @@ bool NativeBrightness::firmwareSupported(const QByteArray &version) {
 }
 
 bool NativeBrightness::knownSensorlessProduct(const QByteArray &product) {
-    // Fail closed for unknown and lookalike PRODUCT strings. These are the
-    // exact Nickel identifiers for the sensorless models currently allowed.
-    return product == "io" || product == "alyssum";
+    // Fail closed for unknown and lookalike PRODUCT strings. Trim incidental
+    // shell whitespace while requiring the exact Nickel model identifier.
+    const QByteArray normalized = product.trimmed();
+    return normalized == "io" || normalized == "alyssum";
 }
 
 QString NativeBrightness::errorDetail() const { return error_; }
@@ -218,6 +220,8 @@ bool NativeBrightness::begin() {
     trace(QString::fromLatin1("FrontLight::brightness -> %1").arg(current));
     if (current < 0 || current > 100) return failBegin(QLatin1String("invalid current brightness"));
     startLevel_ = current;
+    loggedStep_ = false;
+    stepCount_ = 0;
     trace(QString::fromLatin1("begin -> ready; initial level=%1").arg(startLevel_));
     return true;
 }
@@ -235,11 +239,18 @@ int NativeBrightness::setLevel(int percent) {
     const bool wrote = before != desired;
     if (wrote) api_.writeLevel(light_.data(), desired, 0);
     const int actual = api_.currentLevel(light_.data());
-    trace(QString::fromLatin1("setLevel: cancelBrightnessChanging returned; brightness before=%1; "
-                              "setBrightness(%2,0)=%3; brightness after=%4; status=%5")
-          .arg(before).arg(desired).arg(QString::fromLatin1(wrote ? "called (void)" : "skipped"))
-          .arg(actual).arg(QString::fromLatin1(actual == desired ? "ok" : "mismatch")));
-    return actual == desired ? actual : -1;
+    ++stepCount_;
+    const bool ok = actual == desired;
+    // Avoid synchronous onboard flash writes on every intermediate touch frame:
+    // record the first step of a gesture and any mismatch, summarizing in finish().
+    if (logger_ && (!ok || !loggedStep_)) {
+        loggedStep_ = true;
+        trace(QString::fromLatin1("setLevel: cancelBrightnessChanging returned; brightness before=%1; "
+                                  "setBrightness(%2,0)=%3; brightness after=%4; status=%5")
+              .arg(before).arg(desired).arg(QString::fromLatin1(wrote ? "called (void)" : "skipped"))
+              .arg(actual).arg(QString::fromLatin1(ok ? "ok" : "mismatch")));
+    }
+    return ok ? actual : -1;
 }
 
 bool NativeBrightness::finish(bool save) {
@@ -248,7 +259,10 @@ bool NativeBrightness::finish(bool save) {
         return true;
     }
     const int original = startLevel_;
+    const int steps = stepCount_;
     startLevel_ = -1;
+    loggedStep_ = false;
+    stepCount_ = 0;
     if (!light_ || !api_.valid()) {
         trace(QLatin1String("finish -> failed: native object or API unavailable"));
         return false;
@@ -261,15 +275,17 @@ bool NativeBrightness::finish(bool save) {
         if (wrote) api_.writeLevel(light_.data(), original, 0);
         const int actual = api_.currentLevel(light_.data());
         trace(QString::fromLatin1("finish(cancel): cancelBrightnessChanging returned; brightness before=%1; "
-                                  "setBrightness(%2,0)=%3; brightness after=%4; status=%5")
+                                  "setBrightness(%2,0)=%3; brightness after=%4; status=%5; steps=%6")
               .arg(before).arg(original).arg(QString::fromLatin1(wrote ? "called (void)" : "skipped"))
-              .arg(actual).arg(QString::fromLatin1(actual == original ? "restored" : "mismatch")));
+              .arg(actual).arg(QString::fromLatin1(actual == original ? "restored" : "mismatch"))
+              .arg(steps));
         return actual == original;
     }
 
     trace(QLatin1String("finish(save): FrontLight::brightness() call"));
     const int current = api_.currentLevel(light_.data());
-    trace(QString::fromLatin1("finish(save) current level -> %1; original=%2").arg(current).arg(original));
+    trace(QString::fromLatin1("finish(save) current level -> %1; original=%2; steps=%3")
+          .arg(current).arg(original).arg(steps));
     if (current == original) {
         trace(QLatin1String("finish(save) -> unchanged; Nickel commit skipped"));
         return true;

@@ -741,8 +741,20 @@ class SettingsUiTest {
                 "new metadata entry restores to the user-selected destination");
         restoredNewRecord.close();
         require(QFile::remove(restoredNewRecord.fileName()), "remove unavailable-source restore result");
-        require(QFile::remove(cancelEntry) && QDir().rmdir(destination)
-                && QDir().rmdir(trashMetadataDirectoryPath(w.m_trash)) && QDir().rmdir(w.m_trash),
+        QString orphanMetaError;
+        require(writeTrashEntryMetadataRecord(w.m_root, w.m_trash,
+                                              QString::fromLatin1("usb-deleted_99999.txt"),
+                                              QString::fromLatin1("usb-deleted.txt"),
+                                              QString::fromLatin1("usb-deleted.txt"),
+                                              false, orphanMetaError),
+                "seed orphaned trash metadata record before emptying trash");
+        w.requestDeletion(2);
+        w.confirmDeletion();
+        finishWork(w);
+        require(!QFileInfo(cancelEntry).exists()
+                && !QFileInfo(trashMetadataDirectoryPath(w.m_trash)).exists(),
+                "emptying trash purges both entries and orphaned .kobrowse-meta-v1 records");
+        require(QDir().rmdir(destination) && QDir().rmdir(w.m_trash),
                 "remove legacy restore picker fixtures");
         w.clearSelection(); w.m_trashReturn.clear(); w.m_path = w.m_root; w.load();
     }
@@ -1791,8 +1803,17 @@ int main(int argc, char **argv) {
     QFile jsonFile(QString::fromUtf8(json)); require(jsonFile.open(QIODevice::ReadOnly), "read generated JSON");
     const QByteArray encoded = jsonFile.readAll(); jsonFile.close();
     require(!encoded.contains("; retain comment") && QJsonDocument::fromJson(encoded).isObject(), "JSON contains no INI comments");
+    g_testLogConfigReads = 0;
+    g_testSlotScans = 0;
+    initSleepLifecycle();
     klog(QString::fromUtf8("default-disabled-marker"));
     sleeplog(QString::fromUtf8("default-sleep-disabled-marker"));
+    for (int i = 0; i < 5; ++i) require(kobrowse_can_suspend(nullptr), "idle canSuspend hook allows standby");
+    if (g_sleepLifecycle->willSleep) g_sleepLifecycle->willSleep();
+    if (g_sleepLifecycle->woke) g_sleepLifecycle->woke();
+    if (g_sleepLifecycle->didRestore) g_sleepLifecycle->didRestore();
+    require(g_testLogConfigReads == 0 && g_testSlotScans == 0,
+            "disabled logs neither re-read kobrowse.json nor scan ELF GOT slots");
     require(!QFileInfo(QString::fromUtf8(log)).exists()
             && !QFileInfo(QString::fromUtf8(sleepLog)).exists(),
             "both diagnostic logs are disabled by default");
@@ -1807,14 +1828,22 @@ int main(int argc, char **argv) {
     const QByteArray generalOnly = generalLogFile.readAll(); generalLogFile.close();
     require(saveConfig(QStringList() << "logging_enabled" << "sleep_logging_enabled",
                        QStringList() << "0" << "1"), "enable sleep logging without general logging");
+    g_testLogConfigReads = 0;
+    g_testSlotScans = 0;
     klog(QString::fromUtf8("general-disabled-marker"));
     sleeplog(QString::fromUtf8("sleep-only-marker"));
+    require(kobrowse_can_suspend(nullptr), "canSuspend hook writes to sleep.log when enabled");
+    if (g_sleepLifecycle->woke) g_sleepLifecycle->woke();
+    require(g_testLogConfigReads == 0 && g_testSlotScans == 1,
+            "enabled sleep log uses in-memory cached flag and scans GOT slots on wake");
     QFile sleepLogFile(QString::fromUtf8(sleepLog));
     require(sleepLogFile.open(QIODevice::ReadOnly), "sleep logging creates its own file");
     const QByteArray sleepOnly = sleepLogFile.readAll(); sleepLogFile.close();
     require(generalLogFile.open(QIODevice::ReadOnly), "read general log while only sleep logging is enabled");
     const QByteArray generalStillDisabled = generalLogFile.readAll(); generalLogFile.close();
     require(sleepOnly.contains("sleep-only-marker")
+            && sleepOnly.contains("standby: canSuspend")
+            && sleepOnly.contains("sleep: resumed")
             && !sleepOnly.contains("general-only-marker")
             && generalStillDisabled == generalOnly,
             "sleep logging is independent and writes to a distinct file");

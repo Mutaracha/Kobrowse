@@ -46,6 +46,8 @@ static void constructFrame(void *storage, QWidget *parent) {
 static void destroyFrame(QWidget *frame) { ++destroys; delete frame; }
 static QObject *createController(QWidget *parent, int selectedScript, const QLocale &) {
     script = selectedScript;
+    if (FakeController *existing = parent ? parent->findChild<FakeController *>() : nullptr)
+        delete existing;
     if (failCreate) return nullptr;
     controller = new FakeController(parent);
     return controller;
@@ -111,20 +113,38 @@ int main(int argc, char **argv) {
         controller->sendLanguage();
         app.processEvents();
         app.processEvents();
-        require(script == 1 && receivers == 2 && frames == 2 && destroys == 1
+        require(script == 1 && receivers == 2 && frames == 1 && destroys == 0
                 && attachments == 2 && controllerCreates == 2 && controllerDestroys == 1
                 && receiverDestroys == 1 && previousController.isNull()
+                && host.findChild<QWidget *>("kobrowseNativeKeyboard") == widget
                 && actionText == QString::fromUtf8("Создать"),
-                "language change rebuilds frame and releases the prior controller and receiver");
+                "language change reuses KeyboardFrame and replaces prior controller and receiver");
+        controller->sendCommit();
+        require(calls == 3, "new controller after language switch forwards commit");
         native.hideKeyboard();
         controller->sendCommit();
-        require(calls == 2 && diagnostics.contains("commit signal -> suppressed"),
+        require(calls == 3 && diagnostics.contains("commit signal -> suppressed"),
                 "hidden keyboard does not submit and suppression is logged");
         require(native.showKeyboard(), "show again");
     }
-    require(destroys == 2 && controllerDestroys == 2 && receiverDestroys == 2
+    require(frames == 1 && destroys == 1 && controllerDestroys == 2 && receiverDestroys == 2
             && !host.findChild<QWidget *>("kobrowseNativeKeyboard"),
             "frame, controller and receiver destroyed once");
+
+    {
+        NativeKeyboard langFail(&host, &editor, api, sizeof(FakeFrame), sizeof(FakeReceiver));
+        langFail.heightChanged = [&](int value) { height = value; };
+        require(langFail.showKeyboard() && height == 170, "prepare language-switch failure test");
+        failCreate = true;
+        controller->sendLanguage();
+        app.processEvents();
+        app.processEvents();
+        require(height == 0 && frames == 2 && destroys == 2
+                && !host.findChild<QWidget *>("kobrowseNativeKeyboard"),
+                "failed controller rebuild on language switch resets frame and notifies fallback");
+    }
+    require(controllerCreates == 3 && controllerDestroys == 3 && receiverDestroys == 3,
+            "failed language switch leaves no leaked controller or receiver");
 
     failCreate = true;
     {
@@ -134,7 +154,7 @@ int main(int argc, char **argv) {
         require(diagnostics.contains("KeyboardFrame::createKeyboard -> null"),
                 "null Nickel controller result is logged");
     }
-    require(frames == 3 && destroys == 3 && controllerDestroys == 2,
+    require(frames == 3 && destroys == 3 && controllerDestroys == 3,
             "failed creation cleans frame without leaking a controller");
 
     failCreate = false;
@@ -144,8 +164,8 @@ int main(int argc, char **argv) {
         require(!native.showKeyboard(), "receiver with unexpected QObject owner is rejected");
     }
     receiverParentsEditor = true;
-    require(frames == 4 && destroys == 4 && controllerCreates == 3
-            && controllerDestroys == 3 && receiverDestroys == 3,
+    require(frames == 4 && destroys == 4 && controllerCreates == 4
+            && controllerDestroys == 4 && receiverDestroys == 4,
             "invalid receiver path destroys its frame and objects");
 
     api.createController = nullptr;

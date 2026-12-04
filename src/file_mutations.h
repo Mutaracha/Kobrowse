@@ -54,6 +54,75 @@ inline bool removeTreeNoFollow(const QString &root, const QString &path) {
     ::close(fd); return ok;
 }
 
+// Remove orphaned .kobrowse-meta-v1 records left behind when trash entries were
+// deleted externally (e.g. over USB), and remove .kobrowse-meta-v1 itself once
+// no top-level trash entries remain.
+inline bool purgeOrphanedTrashMetadata(const QString &root, const QString &trash) {
+    const QString base = QDir::cleanPath(QFileInfo(root).absoluteFilePath());
+    const QString bin = QDir::cleanPath(QFileInfo(trash).absoluteFilePath());
+    if (bin != base + QLatin1String("/.kobrowse_trash")) { errno = EPERM; return false; }
+    const int trashFd = openLocalDirectoryFd(base, bin);
+    if (trashFd < 0) return errno == ENOENT;
+    const QByteArray metaDirRaw = QFile::encodeName(trashMetadataDirectoryName());
+    struct stat metaStat;
+    if (::fstatat(trashFd, metaDirRaw.constData(), &metaStat, AT_SYMLINK_NOFOLLOW) != 0) {
+        const int saved = errno;
+        ::close(trashFd);
+        return saved == ENOENT;
+    }
+    const int scanFd = ::dup(trashFd);
+    if (scanFd < 0) { ::close(trashFd); return false; }
+    DIR *trashDir = ::fdopendir(scanFd);
+    if (!trashDir) { ::close(scanFd); ::close(trashFd); return false; }
+    QSet<QString> validMetadataFiles;
+    bool scanOk = true;
+    for (;;) {
+        errno = 0;
+        struct dirent *entry = ::readdir(trashDir);
+        if (!entry) { if (errno) scanOk = false; break; }
+        const QByteArray raw(entry->d_name);
+        if (raw == "." || raw == ".." || raw == metaDirRaw) continue;
+        const QString decoded = QFile::decodeName(raw);
+        if (QFile::encodeName(decoded) != raw) { scanOk = false; break; }
+        const QString metaFile = trashMetadataFileName(decoded);
+        if (!metaFile.isEmpty()) validMetadataFiles.insert(metaFile);
+    }
+    if (::closedir(trashDir) != 0) scanOk = false;
+    if (!scanOk) { ::close(trashFd); return false; }
+    if (validMetadataFiles.isEmpty()) {
+        const bool removed = removeTreeAt(trashFd, metaDirRaw);
+        ::close(trashFd);
+        return removed;
+    }
+    ::close(trashFd);
+    if (!S_ISDIR(metaStat.st_mode)) return false;
+    const int metaFd = openTrashMetadataDirectory(base, bin, false);
+    if (metaFd < 0) return errno == ENOENT;
+    const int metaScanFd = ::dup(metaFd);
+    if (metaScanFd < 0) { ::close(metaFd); return false; }
+    DIR *metaDir = ::fdopendir(metaScanFd);
+    if (!metaDir) { ::close(metaScanFd); ::close(metaFd); return false; }
+    QList<QByteArray> staleNames;
+    bool metaOk = true;
+    for (;;) {
+        errno = 0;
+        struct dirent *entry = ::readdir(metaDir);
+        if (!entry) { if (errno) metaOk = false; break; }
+        const QByteArray raw(entry->d_name);
+        if (raw == "." || raw == "..") continue;
+        const QString decoded = QFile::decodeName(raw);
+        if (QFile::encodeName(decoded) != raw) { metaOk = false; break; }
+        if (!validMetadataFiles.contains(decoded)) staleNames << raw;
+    }
+    if (::closedir(metaDir) != 0) metaOk = false;
+    if (metaOk) {
+        for (const QByteArray &stale : staleNames)
+            if (!removeTreeAt(metaFd, stale)) metaOk = false;
+    }
+    ::close(metaFd);
+    return metaOk;
+}
+
 // Deleting items from the trash is allowed, but never the trash root itself.
 inline bool mayDeleteLocalEntry(const QString &root, const QString &trash, const QString &path, bool allowAdds = false, bool allowKobo = false) {
     const QString cleanTrash = QDir::cleanPath(QFileInfo(trash).absoluteFilePath());

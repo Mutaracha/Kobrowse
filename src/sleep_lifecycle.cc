@@ -42,7 +42,8 @@ SleepViewState queryNativeSleepView() {
     return SleepViewState(true, sleeping(p), visible(p), pin(p), usbVisible(u));
 }
 SleepLifecycle::SleepLifecycle(const Query &query, QObject *parent)
-    : QObject(parent), query_(query), pending_(false), observedSuspended_(false) {
+    : QObject(parent), query_(query), pending_(false), observedSuspended_(false),
+      wokePending_(false) {
     retry_.setSingleShot(true);
     connect(&retry_, &QTimer::timeout, this, &SleepLifecycle::tryRestore);
 }
@@ -50,6 +51,7 @@ bool SleepLifecycle::bind(QObject *manager) {
     if (manager_ == manager && manager) return true;
     if (manager_) disconnect(manager_, nullptr, this, nullptr);
     manager_.clear();
+    wokePending_ = false;
     if (!manager || !query_ || !query_().available) return false;
     const bool sleep = connect(manager, SIGNAL(aboutToSleep()), this, SLOT(aboutToSleep()), Qt::DirectConnection);
     const bool early = connect(manager, SIGNAL(resumingFromSleep()), this, SLOT(resumed()), Qt::DirectConnection);
@@ -93,6 +95,7 @@ void SleepLifecycle::hideWindows() {
     }
 }
 void SleepLifecycle::aboutToSleep() {
+    wokePending_ = true;
     if (willSleep) willSleep();
     retry_.stop();
     if (!pending_) observedSuspended_ = false;
@@ -102,7 +105,10 @@ void SleepLifecycle::aboutToSleep() {
 }
 void SleepLifecycle::schedule() { if (pending_ && !retry_.isActive()) retry_.start(0); }
 void SleepLifecycle::resumed() {
-    if (woke) woke();
+    if (wokePending_) {
+        wokePending_ = false;
+        if (woke) woke();
+    }
     schedule();
 }
 void SleepLifecycle::poll() {
@@ -112,7 +118,13 @@ void SleepLifecycle::poll() {
     const bool suspended = state.sleeping || state.sleepView;
     if (suspended && !pending_) { aboutToSleep(); observedSuspended_ = pending_; }
     else if (pending_ && suspended) observedSuspended_ = true;
-    else if (pending_ && observedSuspended_) schedule();
+    else if (pending_ && observedSuspended_) {
+        if (wokePending_) {
+            wokePending_ = false;
+            if (woke) woke();
+        }
+        schedule();
+    }
 }
 void SleepLifecycle::tryRestore() {
     if (!pending_ || !hasHiddenWindows()) { pending_ = false; return; }
@@ -127,7 +139,7 @@ void SleepLifecycle::tryRestore() {
             retry_.start(250); return;
         }
     }
-    pending_ = false; observedSuspended_ = false;
+    pending_ = false; observedSuspended_ = false; wokePending_ = false;
     // Entries are ordered: main window below search. A callback may close a
     // window, so hold a QPointer and re-check it before using it.
     for (Entry &entry : windows_) {
