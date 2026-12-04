@@ -38,6 +38,7 @@ public:
 
     bool showKeyboard();
     void hideKeyboard();
+    void reset();
     void place();
     void setActionText(const QString &text) { actionText_ = text; }
     void setLogger(const std::function<void(const QString &)> &logger) { logger_ = logger; }
@@ -55,7 +56,6 @@ private:
     bool prerequisitesMet() const;
     bool constructHostFrame();
     bool attachController();
-    void reset();
     void trace(const QString &message) const;
 
     QPointer<QWidget> host_;

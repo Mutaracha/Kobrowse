@@ -1937,8 +1937,8 @@ public:
             g_search = usbSearch;
             usbSearch->show(); QApplication::processEvents();
             QPointer<SearchWindow> searchGuard(usbSearch);
-            g_generalLogEnabled.store(true);
-            g_logFlagsInitialized.store(true);
+            require(saveConfig(QStringList() << "logging_enabled", QStringList() << "1"),
+                    "enable general logging before USB search teardown test");
             QFile::remove(QString::fromUtf8(KOBROWSE_LOG));
             closeForLifecycle(true);
             require(!g_search && (!searchGuard || !usbSearch->m_nativeActive),
@@ -1947,7 +1947,8 @@ public:
                     "USB signal teardown suppresses disk log writes while /mnt/onboard unmounts");
             QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
             require(searchGuard.isNull(), "SearchWindow destroyed cleanly after USB closure");
-            refreshCachedLogFlagsFromDisk();
+            require(saveConfig(QStringList() << "logging_enabled", QStringList() << "0"),
+                    "restore general logging flag after USB search teardown test");
         }
         w.openTrash(); QApplication::processEvents();
         const QString trashFixture = w.m_trash + "/only-fixture";
