@@ -4363,24 +4363,6 @@ private:
     QTimer m_noticeTimer;
 };
 
-static bool ktext_open(QWidget *fallbackHost, const QString &root, const QString &trash, const QString &path,
-                       const TextDocumentData &doc, bool allowAdds, bool allowKobo, bool startInEditMode,
-                       const std::function<void()> &onSaved = std::function<void()>()) {
-    if (g_editor) g_editor->close();
-    if (g_imageViewer) g_imageViewer->close();
-    setupLifecycleSignals();
-    QWidget *host = koboHostWindow();
-    if (!host && fallbackHost) host = fallbackHost->window();
-    if (!host) return false;
-    g_editor = new TextEditorWindow(host, root, trash, path, doc, allowAdds, allowKobo, startInEditMode, onSaved);
-    attachSleepWindow(g_editor.data());
-    g_editor->setGeometry(host->rect());
-    g_editor->show();
-    g_editor->raise();
-    klog(u8("text editor shown"));
-    return true;
-}
-
 static bool loadViewerImage(const QString &root, const QString &trash, const QString &path,
                             const QSize &screenHint, QImage &outImage, QString &errorOut) {
     const QString cleanRoot = QDir::cleanPath(QFileInfo(root).absoluteFilePath());
@@ -4730,6 +4712,24 @@ private:
     bool m_moved = false;
     QPushButton *m_touchBtn = nullptr;
 };
+
+static bool ktext_open(QWidget *fallbackHost, const QString &root, const QString &trash, const QString &path,
+                       const TextDocumentData &doc, bool allowAdds, bool allowKobo, bool startInEditMode,
+                       const std::function<void()> &onSaved = std::function<void()>()) {
+    if (g_editor) g_editor->close();
+    if (g_imageViewer) g_imageViewer->close();
+    setupLifecycleSignals();
+    QWidget *host = koboHostWindow();
+    if (!host && fallbackHost) host = fallbackHost->window();
+    if (!host) return false;
+    g_editor = new TextEditorWindow(host, root, trash, path, doc, allowAdds, allowKobo, startInEditMode, onSaved);
+    attachSleepWindow(g_editor.data());
+    g_editor->setGeometry(host->rect());
+    g_editor->show();
+    g_editor->raise();
+    klog(u8("text editor shown"));
+    return true;
+}
 
 static bool kimage_open(QWidget *fallbackHost, const QString &root, const QString &trash,
                         const QString &path, QString *errorOut = nullptr) {
