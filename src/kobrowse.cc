@@ -2218,8 +2218,7 @@ private:
         if (m_rename) return;
         m_keyboardDismissed = true;
         m_inputTimer.stop();
-        if (m_nativeField && m_nativeField->isVisible()) {
-            m_field->setText(m_nativeField->text());
+        if (m_nativeField && m_nativeField->isVisible() && m_nativeField->text() == m_field->text()) {
             setCursorPos(m_nativeField->cursorPosition());
         }
         if ((m_inputPending || m_systemInput) && QGuiApplication::inputMethod())
@@ -2536,7 +2535,7 @@ private:
     }
     void doSearch() {
         hideRescanMenu();
-        const QString q = (m_nativeField && m_nativeField->isVisible() ? m_nativeField->text() : m_field->text()).trimmed();
+        const QString q = m_field->text().trimmed();
         if (q.isEmpty()) { showMsg(u8("Введите часть названия")); return; }
         const QStringList tokens = q.split(QRegExp(u8("\\s+")), QString::SkipEmptyParts);
         m_list->clear(); m_paths.clear();
