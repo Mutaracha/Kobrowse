@@ -2966,27 +2966,23 @@ public:
         document()->setDocumentMargin(0);
         m_gutter = new GutterWidget(this);
         m_gutter->setObjectName(u8("textEditorGutter"));
-        m_deferLayoutTimer.setSingleShot(true);
-        m_deferLayoutTimer.setInterval(0);
-        connect(&m_deferLayoutTimer, &QTimer::timeout, this, [this]() {
-            if (m_updatingLayout) return;
-            updateGutterMetrics();
-            if (m_editMode) ensureWholeCursorLineVisible();
-            else rebuildPagination(false);
-            if (m_gutter && m_gutter->isVisible()) m_gutter->update();
-            viewport()->update();
-        });
         connect(document(), &QTextDocument::blockCountChanged, this, [this](int) {
-            if (!m_updatingLayout) m_deferLayoutTimer.start();
+            if (!m_updatingLayout) {
+                QTimer::singleShot(0, this, [this]() {
+                    if (!m_updatingLayout) updateGutterMetrics();
+                });
+            }
         });
         connect(document(), &QTextDocument::contentsChanged, this, [this]() {
             if (m_updatingLayout) return;
-            m_deferLayoutTimer.start();
             if (m_gutter && m_gutter->isVisible()) m_gutter->update();
-            viewport()->update();
         });
         connect(this, &QTextEdit::cursorPositionChanged, this, [this]() {
-            if (!m_updatingLayout && m_editMode) m_deferLayoutTimer.start();
+            if (!m_updatingLayout && m_editMode) {
+                QTimer::singleShot(0, this, [this]() {
+                    if (!m_updatingLayout && m_editMode) ensureWholeCursorLineVisible();
+                });
+            }
         });
         connect(verticalScrollBar(), &QScrollBar::valueChanged, this, [this](int val) {
             if (!m_snappingScroll && !m_updatingLayout && val > 0) snapScrollToWholeLine(val);
@@ -3092,15 +3088,10 @@ public:
         const int vpH = qMax(40, viewport()->height());
         {
             QSignalBlocker docBlocker(document());
-            document()->setDocumentMargin(0);
-            QTextFrame *root = document()->rootFrame();
-            QTextFrameFormat fmt = root->frameFormat();
-            fmt.setTopMargin(0);
-            fmt.setLeftMargin(0);
-            fmt.setRightMargin(0);
-            fmt.setBottomMargin(0);
-            root->setFrameFormat(fmt);
-            document()->setTextWidth(vpW);
+            if (qRound(document()->documentMargin()) != 0)
+                document()->setDocumentMargin(0);
+            if (qRound(document()->textWidth()) != vpW)
+                document()->setTextWidth(vpW);
         }
 
         const QVector<VisualLineSpan> lines = collectVisualLines();
@@ -3119,13 +3110,20 @@ public:
             }
         }
 
-        if (m_pageOffsets.size() > 1) {
+        const int desiredBottom = (m_pageOffsets.size() > 1) ? vpH : 0;
+        {
             QSignalBlocker docBlocker(document());
             QTextFrame *root = document()->rootFrame();
             QTextFrameFormat fmt = root->frameFormat();
-            fmt.setBottomMargin(vpH);
-            root->setFrameFormat(fmt);
-            document()->setTextWidth(vpW);
+            if (qRound(fmt.topMargin()) != 0 || qRound(fmt.leftMargin()) != 0
+                || qRound(fmt.rightMargin()) != 0 || qRound(fmt.bottomMargin()) != desiredBottom) {
+                fmt.setTopMargin(0);
+                fmt.setLeftMargin(0);
+                fmt.setRightMargin(0);
+                fmt.setBottomMargin(desiredBottom);
+                root->setFrameFormat(fmt);
+                document()->setTextWidth(vpW);
+            }
         }
         m_updatingLayout = false;
         if (m_gutter && m_gutter->isVisible()) m_gutter->update();
@@ -3226,7 +3224,6 @@ protected:
     void resizeEvent(QResizeEvent *e) override {
         QTextEdit::resizeEvent(e);
         placeGutter();
-        if (!m_updatingLayout && !m_editMode) m_deferLayoutTimer.start();
     }
 
     void paintEvent(QPaintEvent *e) override {
@@ -3322,7 +3319,6 @@ private:
     }
 
     GutterWidget *m_gutter = nullptr;
-    QTimer m_deferLayoutTimer;
     QVector<int> m_pageOffsets;
     bool m_showLineNumbers = true;
     bool m_editMode = false;

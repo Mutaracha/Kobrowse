@@ -39,6 +39,8 @@ static void installCrashHandler() {
     ::sigaction(SIGABRT, &sa, nullptr);
     ::sigaction(SIGFPE, &sa, nullptr);
     ::sigaction(SIGBUS, &sa, nullptr);
+    ::sigaction(SIGALRM, &sa, nullptr);
+    ::alarm(60);
 }
 
 class FakeBrightness : public BrightnessBackend {
