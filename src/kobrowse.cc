@@ -4511,6 +4511,7 @@ public:
 
         m_topBar = new QWidget(this);
         m_topBar->setObjectName(u8("imageViewerTopBar"));
+        m_topBar->setAttribute(Qt::WA_AcceptTouchEvents);
         m_topBar->setAttribute(Qt::WA_StyledBackground, true);
         m_topBar->setStyleSheet(u8(
             "QWidget#imageViewerTopBar{background-color:#FFFFFF;color:#000000;border-bottom:1px solid #000000;}"));
@@ -4533,6 +4534,7 @@ public:
 
         m_closeBtn = new ChromeButton(I_CLOSE, QString(), m_topBar);
         m_closeBtn->setObjectName(u8("closeImageViewer"));
+        m_closeBtn->setAttribute(Qt::WA_AcceptTouchEvents);
         m_closeBtn->setAccessibleName(u8("Закрыть просмотр изображения"));
         m_closeBtn->setIconScale(1.45);
         m_closeBtn->setFixedSize(closeSize, closeSize);

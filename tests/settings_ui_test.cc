@@ -1031,9 +1031,10 @@ class SettingsUiTest {
             // Tapping inside top bar outside the close X keeps the bar open (prevents accidental hide when aiming for X).
             const QPoint barTitleGlobal = g_imageViewer->m_topBar->mapToGlobal(QPoint(24, g_imageViewer->m_topBar->height() / 2));
             dispatchTouch(g_imageViewer->m_topBar, QEvent::TouchBegin, barTitleGlobal);
+            require(g_imageViewer->m_touchActive, "TouchBegin on top bar reaches ImageViewerWindow::handleTouch");
             dispatchTouch(g_imageViewer->m_topBar, QEvent::TouchEnd, barTitleGlobal);
             QApplication::processEvents();
-            require(g_imageViewer->isTopBarVisible(),
+            require(!g_imageViewer->m_touchActive && g_imageViewer->isTopBarVisible(),
                     "tapping top bar title area keeps top bar visible");
 
             // Tapping image below top bar hides top bar back to pure fullscreen.
