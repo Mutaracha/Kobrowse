@@ -271,9 +271,22 @@ static bool validKobrowseConfigObject(const QJsonObject &root) {
     return true;
 }
 
-// Organize known keys into logical group sub-objects while preserving unknown keys.
+// Organize known keys into logical group sub-objects, drop obsolete appearance keys,
+// and preserve unknown keys.
 static bool normalizeGroupedKobrowseSettings(QJsonObject &kb) {
     bool changed = false;
+    static const char *const obsoleteKeys[] = {
+        "scale_pct", "icon_pt", "btn_radius_pt", "btn_font", "btn_pt", "msg_pt",
+        "gap_pt", "btn_margin_pt", "btn_height_pt", "btn_pen_pt",
+        "key_font_pt", "func_pt", "key_pt", "search_list_pt", "search_list_font"
+    };
+    for (const char *obsolete : obsoleteKeys) {
+        const QString key = QString::fromLatin1(obsolete);
+        if (kb.contains(key)) {
+            kb.remove(key);
+            changed = true;
+        }
+    }
     for (const CfgKey &entry : CFG_KEYS) {
         const QString k = u8(entry.key);
         const char *gName = settingGroupJsonName(settingGroup(k));
