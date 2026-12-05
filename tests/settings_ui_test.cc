@@ -107,6 +107,11 @@ class SettingsUiTest {
         }
         model.setData(index, QString::fromUtf8("book.unknown"), Qt::DisplayRole);
         require(w.m_fileDelegate->displayedName(index) == QString::fromUtf8("book.unknown"), "unknown extension remains visible");
+        for (const char *txtName : {"notes.txt", "README.md", "kobrowse.log"}) {
+            model.setData(index, QString::fromUtf8(txtName), Qt::DisplayRole);
+            require(w.m_fileDelegate->displayedName(index) == QString::fromUtf8(txtName),
+                    "text document extensions (.txt, .md, .log) remain visible in list");
+        }
         model.setData(index, QString::fromUtf8("book.epub"), Qt::DisplayRole);
         model.setData(index, true, ROLE_DIR);
         require(w.m_fileDelegate->displayedName(index) == QString::fromUtf8("book.epub"), "directory extension-like suffix remains visible");
@@ -2542,8 +2547,12 @@ public:
         require(LONG_TAP_MS == oldHold + 50 && w.m_settings->isVisible(), "hold setting saved immediately");
         w.stepSetting(adds, 1); QApplication::processEvents();
         require(w.m_confirm->isVisible() && !ALLOW_ADDS, "adds asks confirmation");
-        require(w.m_pickerShade->isVisible() && yes->mapTo(&w, QPoint()).x() < no->mapTo(&w, QPoint()).x(),
-                "confirmation is shaded and cancel is on right");
+        require(w.m_pickerShade->isVisible()
+                && no->text() == QString::fromUtf8("Отмена")
+                && no->mapTo(&w, QPoint()).x() < yes->mapTo(&w, QPoint()).x()
+                && w.m_confirm->styleSheet().contains("border:2px solid black")
+                && yes->styleSheet().contains("border-radius:6px"),
+                "confirmation card matches copy overlay style with Отмена on left and confirm on right");
         require(qAbs(w.m_confirm->geometry().center().x() - w.rect().center().x()) < 3
                 && qAbs(w.m_confirm->geometry().center().y() - w.rect().center().y()) < 3, "confirmation centered");
         no->click(); require(!ALLOW_ADDS, "declining leaves adds protected");
@@ -2633,6 +2642,7 @@ public:
         KobrowseWindow fresh(nullptr);
         require(!fresh.m_allowKobo, "new browser starts without kobo permission");
         testSuccessfulBookHandoff(); testLibraryRescanAndOpenBook(); testMinimumFirmwareEnforcement();
+        testTextEditorAndCreateTextFile(); testCloseBrowserLibraryRescanPrompt();
         testExitCleanup(); testPendingWorkLifecycle(); testRunningWorkLifecycleOrdering();
     }
 };

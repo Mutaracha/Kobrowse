@@ -1279,22 +1279,12 @@ static bool openBook(const QString &path, bool viaKobalt, QString &err, bool *mi
 static int g_rescanSettleMs = 50;
 static int g_rescanTimeoutMs = 120000;
 
-static void rescanLibraryAndOpenBook(const QString &path,
-                                     const std::function<void()> &onSuccess,
-                                     const std::function<void(const QString &)> &onFailure) {
-    auto finishAfterRescan = [path, onSuccess, onFailure]() {
-        if (g_usbClosingWindows.load()) return;
-        QString err;
-        if (openBook(path, true, err)) {
-            if (onSuccess) onSuccess();
-        } else {
-            if (onFailure) onFailure(err);
-        }
-    };
+static void runLibraryRescan(const std::function<void()> &onComplete = std::function<void()>(),
+                             const std::function<void(const QString &)> &onFailure = std::function<void(const QString &)>()) {
 #ifdef KOBROWSE_SETTINGS_TEST
     if (testLibraryRescanner) {
         QString rescanErr;
-        if (!testLibraryRescanner(finishAfterRescan, rescanErr)) {
+        if (!testLibraryRescanner(onComplete ? onComplete : std::function<void()>([]() {}), rescanErr)) {
             if (onFailure) onFailure(rescanErr.isEmpty() ? u8("Не удалось обновить библиотеку устройства.") : rescanErr);
         }
         return;
@@ -1313,22 +1303,27 @@ static void rescanLibraryAndOpenBook(const QString &path,
         if (onFailure) onFailure(u8("Не удалось запустить обновление библиотеки устройства."));
         return;
     }
+    if (!onComplete && !onFailure) {
+        klog(u8("nickel-rescan: calling PlugWorkflowManager::sync() on close"));
+        syncFn(wf);
+        return;
+    }
     QObject *guard = new QObject(QCoreApplication::instance());
     QAction *doneAction = new QAction(guard);
     QTimer *timeout = new QTimer(guard);
     timeout->setSingleShot(true);
     timeout->setInterval(g_rescanTimeoutMs);
     std::shared_ptr<bool> complete = std::make_shared<bool>(false);
-    QObject::connect(doneAction, &QAction::triggered, guard, [guard, complete, finishAfterRescan]() {
+    QObject::connect(doneAction, &QAction::triggered, guard, [guard, complete, onComplete]() {
         if (*complete) return;
         *complete = true;
         klog(u8("nickel-rescan: doneProcessing received"));
         QTimer *settle = new QTimer(guard);
         settle->setSingleShot(true);
         settle->setInterval(g_rescanSettleMs);
-        QObject::connect(settle, &QTimer::timeout, guard, [guard, finishAfterRescan]() {
+        QObject::connect(settle, &QTimer::timeout, guard, [guard, onComplete]() {
             guard->deleteLater();
-            finishAfterRescan();
+            if (onComplete) onComplete();
         });
         settle->start();
     });
@@ -1349,6 +1344,21 @@ static void rescanLibraryAndOpenBook(const QString &path,
     timeout->start();
     klog(u8("nickel-rescan: calling PlugWorkflowManager::sync()"));
     syncFn(wf);
+}
+
+static void rescanLibraryAndOpenBook(const QString &path,
+                                     const std::function<void()> &onSuccess,
+                                     const std::function<void(const QString &)> &onFailure) {
+    auto finishAfterRescan = [path, onSuccess, onFailure]() {
+        if (g_usbClosingWindows.load()) return;
+        QString err;
+        if (openBook(path, true, err)) {
+            if (onSuccess) onSuccess();
+        } else {
+            if (onFailure) onFailure(err);
+        }
+    };
+    runLibraryRescan(finishAfterRescan, onFailure);
 }
 
 static QWidget *koboHostWindow();
