@@ -7,8 +7,20 @@
 #include <QTouchDevice>
 #include <QSemaphore>
 #include <QStandardItemModel>
+#include <csignal>
 #include <cstdlib>
+#include <execinfo.h>
+#include <unistd.h>
 #include <utime.h>
+
+static void crashHandler(int sig) {
+    const char *hdr = "\nFAIL: CRASH SIGNAL\n";
+    if (::write(STDERR_FILENO, hdr, std::strlen(hdr))) {}
+    void *frames[32];
+    const int n = ::backtrace(frames, 32);
+    ::backtrace_symbols_fd(frames, n, STDERR_FILENO);
+    ::_exit(128 + sig);
+}
 
 class FakeBrightness : public BrightnessBackend {
 public:

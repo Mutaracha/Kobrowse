@@ -45,8 +45,11 @@ jobs:
         run: |
           if ! bash tests/run-settings-ui-tests.sh > build/settings-test.log 2>&1; then
             cat build/settings-test.log
-            grep -E '(^FAIL:|FAIL:|error:|Segmentation|Aborted|undefined reference|collect2:)' build/settings-test.log | head -n 5 | while IFS= read -r line; do echo "::error::$line"; done || true
-            tail -n 5 build/settings-test.log | while IFS= read -r line; do echo "::error::$line"; done
+            if grep -q '^FAIL:' build/settings-test.log; then
+              grep -A 8 '^FAIL:' build/settings-test.log | head -n 9 | while IFS= read -r line; do echo "::error::$line"; done
+            else
+              tail -n 9 build/settings-test.log | while IFS= read -r line; do echo "::error::$line"; done
+            fi
             exit 1
           fi
           cat build/settings-test.log
