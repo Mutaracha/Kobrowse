@@ -2177,6 +2177,9 @@ protected:
     }
     void hideEvent(QHideEvent *e) override {
         m_inputTimer.stop();
+        m_longTimer.stop();
+        m_touchActive = false;
+        m_dismissGuardActive = false;
         hideRescanMenu();
         if ((m_inputPending || m_systemInput) && QGuiApplication::inputMethod()) QGuiApplication::inputMethod()->hide();
         if (m_nativeKeyboard) m_nativeKeyboard->hideKeyboard();
@@ -2215,6 +2218,26 @@ private:
     }
     void dismissSearchKeyboard() {
         if (m_rename) return;
+        QRect dismissedRect;
+        if ((m_nativeActive || m_systemInput || m_inputPending) && height() > 0 && width() > 0) {
+            const int spaceH = (m_nativeSpace && m_nativeSpace->height() > 0)
+                             ? m_nativeSpace->height()
+                             : height() / 2;
+            dismissedRect = QRect(0, qMax(0, height() - spaceH), width(), spaceH);
+        } else if (m_kbBox && m_kbBox->isVisible() && m_kbLay && m_kbLay->count() > 0) {
+            dismissedRect = m_kbBox->geometry();
+        }
+        m_touchActive = false;
+        m_longTimer.stop();
+        m_longBtn = nullptr;
+        m_longFired = false;
+        m_moved = false;
+        m_twoFinger = false;
+        if (!dismissedRect.isEmpty()) {
+            m_dismissedKbRect = dismissedRect;
+            m_dismissGuardTimer.restart();
+            m_dismissGuardActive = true;
+        }
         m_keyboardDismissed = true;
         m_inputTimer.stop();
         if (m_nativeField && m_nativeField->isVisible() && m_nativeField->text() == m_field->text()) {
@@ -2236,6 +2259,8 @@ private:
     }
     void beginInputProbe() {
         m_keyboardDismissed = false;
+        m_dismissGuardActive = false;
+        m_touchActive = false;
         if (m_inputPending || m_systemInput || m_nativeActive) return;
         const int initialCursor = m_cur;
         m_nativeField->setText(m_field->text()); m_nativeField->setCursorPosition(initialCursor);
@@ -2693,6 +2718,16 @@ private:
         const QPoint p = pts.isEmpty() ? QPoint() : mapFromGlobal(pts.first().screenPos().toPoint());
         switch (t) {
         case QEvent::TouchBegin: {
+            if (m_dismissGuardActive) {
+                if (m_dismissGuardTimer.isValid() && m_dismissGuardTimer.elapsed() < 250
+                    && m_dismissedKbRect.contains(p)) {
+                    m_touchActive = false;
+                    e->accept();
+                    return true;
+                }
+                m_dismissGuardActive = false;
+            }
+            m_touchActive = true;
             m_press.restart(); m_pressPos = p; m_moved = false; m_twoFinger = false;
             m_longBtn = buttonAt(p); m_longFired = false; m_longTimer.stop();
             if (m_longBtn && m_longBtn != m_backspaceBtn && m_longBtn != m_bookModeBtn
@@ -2702,6 +2737,10 @@ private:
             break;
         }
         case QEvent::TouchUpdate:
+            if (!m_touchActive) {
+                e->accept();
+                return true;
+            }
             if (pts.size() >= 2) {
                 // Два пальца — перетаскивание списка по среднему положению (как в kobrowse)
                 m_longTimer.stop(); m_longBtn = nullptr;
@@ -2720,6 +2759,12 @@ private:
             break;
         case QEvent::TouchEnd:
             m_longTimer.stop();
+            if (!m_touchActive) {
+                m_longBtn = nullptr; m_longFired = false; m_twoFinger = false;
+                e->accept();
+                return true;
+            }
+            m_touchActive = false;
             if (!pts.isEmpty() && !m_twoFinger && !m_longFired) {
                 if (!m_moved) {
                     tapAt(p);
@@ -2735,6 +2780,7 @@ private:
             m_longBtn = nullptr; m_longFired = false; m_twoFinger = false;
             break;
         default:
+            m_touchActive = false;
             m_longTimer.stop(); m_longBtn = nullptr; m_longFired = false; m_twoFinger = false;
             break;
         }
@@ -2832,6 +2878,10 @@ private:
     QPoint m_pressPos;
     bool m_moved = false;
     bool m_twoFinger = false;
+    bool m_touchActive = false;
+    bool m_dismissGuardActive = false;
+    QRect m_dismissedKbRect;
+    QElapsedTimer m_dismissGuardTimer;
     qreal m_twoStartY = 0;
     int m_scrollStart = 0;
     QTimer m_msgTimer;

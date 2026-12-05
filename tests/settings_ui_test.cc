@@ -250,7 +250,8 @@ class SettingsUiTest {
     }
     static void touchSearch(SearchWindow &w, QEvent::Type type, const QPoint &point) {
         QTouchDevice device; device.setType(QTouchDevice::TouchScreen);
-        const Qt::TouchPointState state = type == QEvent::TouchBegin ? Qt::TouchPointPressed : Qt::TouchPointReleased;
+        const Qt::TouchPointState state = type == QEvent::TouchBegin ? Qt::TouchPointPressed
+            : (type == QEvent::TouchEnd ? Qt::TouchPointReleased : Qt::TouchPointMoved);
         QTouchEvent::TouchPoint pt(0); pt.setState(state); pt.setScreenPos(w.mapToGlobal(point));
         QTouchEvent event(type, &device, Qt::NoModifier, state, QList<QTouchEvent::TouchPoint>() << pt);
         w.handleTouch(&event);
@@ -1075,6 +1076,63 @@ class SettingsUiTest {
         require(g_search == nullptr && browser->isVisible() && browser->m_path == subDir
                 && g_editor.isNull() && bookOpenerCalls == 0,
                 "opening non-text non-book file from search reveals its parent folder in KobrowseWindow");
+
+        // Regression test: pressing "Поиск" on NativeKeyboard in all-files mode hides the
+        // keyboard on key-down while the user's finger is still on the bottom-right key;
+        // the trailing TouchUpdate/TouchEnd (and any immediate bounce touch in the former
+        // keyboard rect) must NOT open the newly exposed result row underneath the key.
+        {
+            const QString manyDir = subDir + "/many-hits";
+            require(QDir().mkpath(manyDir), "many-hits directory created");
+            for (int i = 0; i < 24; ++i) {
+                QFile hitFile(manyDir + QString::fromLatin1("/allfiles-hit-%1.bin").arg(i, 2, 10, QLatin1Char('0')));
+                require(hitFile.open(QIODevice::WriteOnly), "allfiles-hit created");
+                hitFile.write("x");
+                hitFile.close();
+            }
+            browser->m_path = root;
+            browser->load();
+            search = new SearchWindow(&host);
+            g_search = search;
+            search->resize(768, 1024);
+            search->show();
+            QApplication::processEvents();
+            // Simulate NativeKeyboard active at bottom half of screen before "Поиск" press.
+            search->m_nativeActive = true;
+            search->m_nativeSpace->setFixedHeight(420);
+            search->m_nativeSpace->show();
+            search->m_field->setText(QString::fromUtf8("allfiles-hit-"));
+            QApplication::processEvents();
+            // Key-down on NativeKeyboard emits submitted -> submitInput -> doSearch -> dismissSearchKeyboard.
+            search->submitInput();
+            QApplication::processEvents();
+            require(search->m_paths.size() == 24 && !search->isSearchKeyboardVisible(),
+                    "all-files search submit hides keyboard and populates full screen of results");
+            const QPoint searchKeySpot(700, 940);
+            const QPoint vpKeySpot = search->m_list->viewport()->mapFrom(search, searchKeySpot);
+            require(search->m_list->viewport()->rect().contains(vpKeySpot)
+                    && search->m_list->itemAt(vpKeySpot) != nullptr,
+                    "all-files results expand under former bottom-right Search key position");
+            // Trailing finger lift (TouchUpdate + TouchEnd without TouchBegin on SearchWindow):
+            touchSearch(*search, QEvent::TouchUpdate, searchKeySpot);
+            touchSearch(*search, QEvent::TouchEnd, searchKeySpot);
+            // Immediate post-dismissal bounce TouchBegin + TouchEnd inside dismissed keyboard area:
+            touchSearch(*search, QEvent::TouchBegin, searchKeySpot);
+            touchSearch(*search, QEvent::TouchEnd, searchKeySpot);
+            QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+            QApplication::processEvents();
+            require(g_search == search && search->isVisible() && browser->m_path == root && g_editor.isNull(),
+                    "lifting finger from Search key in all-files mode stays in SearchWindow showing results");
+            // Subsequent intentional tap on top result row (outside dismissed keyboard area) opens it normally:
+            const QRect firstItemRect = search->m_list->visualItemRect(search->m_list->topLevelItem(0));
+            const QPoint firstRowTap = search->m_list->viewport()->mapTo(search, firstItemRect.center());
+            touchSearch(*search, QEvent::TouchBegin, firstRowTap);
+            touchSearch(*search, QEvent::TouchEnd, firstRowTap);
+            QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+            QApplication::processEvents();
+            require(g_search == nullptr && browser->isVisible() && browser->m_path == manyDir,
+                    "subsequent intentional tap on an all-files search result opens its location");
+        }
 
         SHOW_HIDDEN = savedShowHidden;
         browser->close();
