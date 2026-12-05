@@ -2232,28 +2232,31 @@ public:
         }
         const QString folder = w.m_root + "/.adds";
         w.m_marked.insert(folder); w.m_menuRequested = true; w.updateActions();
-        require(w.m_actions->topLevelItemCount() >= 9, "folder actions shown");
+        require(w.m_actions->topLevelItemCount() >= 10, "folder actions shown");
         require(w.m_actions->topLevelItem(0)->data(0, Qt::UserRole).toInt() == KobrowseWindow::ActMkdir
-            && !(w.m_actions->topLevelItem(1)->flags() & Qt::ItemIsEnabled)
-            && w.m_actions->topLevelItem(2)->data(0, Qt::UserRole).toInt() == KobrowseWindow::ActHome
-            && !(w.m_actions->topLevelItem(3)->flags() & Qt::ItemIsEnabled)
-            && w.m_actions->topLevelItem(4)->data(0, Qt::UserRole).toInt() == KobrowseWindow::ActCut
-            && w.m_actions->topLevelItem(5)->data(0, Qt::UserRole).toInt() == KobrowseWindow::ActCopy
-            && !(w.m_actions->topLevelItem(6)->flags() & Qt::ItemIsEnabled)
-            && w.m_actions->topLevelItem(7)->data(0, Qt::UserRole).toInt() == KobrowseWindow::ActZip,
-            "create folder first, then home and selected actions");
+            && w.m_actions->topLevelItem(1)->data(0, Qt::UserRole).toInt() == KobrowseWindow::ActCreateText
+            && !(w.m_actions->topLevelItem(2)->flags() & Qt::ItemIsEnabled)
+            && w.m_actions->topLevelItem(3)->data(0, Qt::UserRole).toInt() == KobrowseWindow::ActHome
+            && !(w.m_actions->topLevelItem(4)->flags() & Qt::ItemIsEnabled)
+            && w.m_actions->topLevelItem(5)->data(0, Qt::UserRole).toInt() == KobrowseWindow::ActCut
+            && w.m_actions->topLevelItem(6)->data(0, Qt::UserRole).toInt() == KobrowseWindow::ActCopy
+            && !(w.m_actions->topLevelItem(7)->flags() & Qt::ItemIsEnabled)
+            && w.m_actions->topLevelItem(8)->data(0, Qt::UserRole).toInt() == KobrowseWindow::ActZip,
+            "create folder and create text file first, then home and selected actions");
         w.m_clip = QStringList() << (w.m_root + "/.adds/archive-source"); w.updateActions();
         require(w.m_actions->topLevelItem(0)->data(0, Qt::UserRole).toInt() == KobrowseWindow::ActMkdir
-            && w.m_actions->topLevelItem(6)->data(0, Qt::UserRole).toInt() == KobrowseWindow::ActPaste
-            && !(w.m_actions->topLevelItem(7)->flags() & Qt::ItemIsEnabled),
-            "create folder remains first with clipboard");
+            && w.m_actions->topLevelItem(1)->data(0, Qt::UserRole).toInt() == KobrowseWindow::ActCreateText
+            && w.m_actions->topLevelItem(7)->data(0, Qt::UserRole).toInt() == KobrowseWindow::ActPaste
+            && !(w.m_actions->topLevelItem(8)->flags() & Qt::ItemIsEnabled),
+            "create folder and create text file remain first with clipboard");
         w.m_marked.insert(w.m_root + "/.adds/archive-source"); w.updateActions();
         require(w.m_actions->topLevelItem(0)->data(0, Qt::UserRole).toInt() == KobrowseWindow::ActMkdir
-            && w.m_actions->topLevelItem(2)->data(0, Qt::UserRole).toInt() == KobrowseWindow::ActCut,
-            "create folder remains first for multiple selections");
+            && w.m_actions->topLevelItem(1)->data(0, Qt::UserRole).toInt() == KobrowseWindow::ActCreateText
+            && w.m_actions->topLevelItem(3)->data(0, Qt::UserRole).toInt() == KobrowseWindow::ActCut,
+            "create folder and create text file remain first for multiple selections");
         w.m_path = w.m_root + "/.adds"; w.updateActions();
         require(w.m_actions->topLevelItem(0)->data(0, Qt::UserRole).toInt() == KobrowseWindow::ActCut,
-            "protected current directory does not offer create folder");
+            "protected current directory does not offer create folder or create text file");
         w.m_path = w.m_root;
         w.m_clip.clear(); w.clearSelection();
         testSelection(w);
