@@ -34,7 +34,6 @@
 #include <QtMath>
 #include <QTextLayout>
 #include <QAbstractTextDocumentLayout>
-#include <QSignalBlocker>
 #include <QTextBlock>
 #include <QTextFrame>
 #include <QTextEdit>
@@ -3089,11 +3088,12 @@ public:
         const int vpW = viewport()->width();
         const int vpH = viewport()->height();
         {
-            QSignalBlocker docBlocker(document());
+            const bool wasBlocked = document()->blockSignals(true);
             if (qRound(document()->documentMargin()) != 0)
                 document()->setDocumentMargin(0);
             if (qRound(document()->textWidth()) != vpW)
                 document()->setTextWidth(vpW);
+            document()->blockSignals(wasBlocked);
         }
 
         const QVector<VisualLineSpan> lines = collectVisualLines();
@@ -3114,7 +3114,7 @@ public:
 
         const int desiredBottom = (m_pageOffsets.size() > 1) ? vpH : 0;
         {
-            QSignalBlocker docBlocker(document());
+            const bool wasBlocked = document()->blockSignals(true);
             QTextFrame *root = document()->rootFrame();
             QTextFrameFormat fmt = root->frameFormat();
             if (qRound(fmt.topMargin()) != 0 || qRound(fmt.leftMargin()) != 0
@@ -3126,6 +3126,7 @@ public:
                 root->setFrameFormat(fmt);
                 document()->setTextWidth(vpW);
             }
+            document()->blockSignals(wasBlocked);
         }
         m_updatingLayout = false;
         if (m_gutter && m_gutter->isVisible()) m_gutter->update();
