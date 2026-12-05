@@ -3307,7 +3307,7 @@ private:
         computeVisibleLineWindow(lines, scrollY, vpH, firstIdx, lastIdx);
         if (firstIdx < 0 || lastIdx < firstIdx) return;
 
-        const int vpOffsetY = viewport()->mapTo(g, QPoint(0, 0)).y();
+        const int vpOffsetY = viewport()->y() - g->y();
         const int numW = qMax(1, g->width() - 1 - m_leftPad - m_sepGap);
         p.setFont(gutterFont());
         p.setPen(QColor(110, 110, 110));
