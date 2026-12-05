@@ -145,8 +145,8 @@ int main(int argc, char **argv) {
             && !isTextFileName("book.epub") && !isTextFileName(".txt") && !isTextFileName(".json"),
             "text file name classification");
     require(hasNoFileExtension("kobrowse") && hasNoFileExtension("/mnt/onboard/.adds/nm/kobrowse")
-            && hasNoFileExtension("uninstall")
-            && !hasNoFileExtension("note.txt") && !hasNoFileExtension(".hidden")
+            && hasNoFileExtension("uninstall") && hasNoFileExtension(".hidden")
+            && !hasNoFileExtension("note.txt") && !hasNoFileExtension(".hidden.txt")
             && !hasNoFileExtension("archive.tar.gz") && !hasNoFileExtension(""),
             "extensionless file detection");
     require(isBookFileName("book.epub") && isBookFileName("book.KEPUB.EPUB") && isBookFileName("novel.fb2")
