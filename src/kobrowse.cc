@@ -4539,8 +4539,7 @@ public:
 
         m_titleLabel = new PlainLabel(m_fileName, m_topBar);
         m_titleLabel->setObjectName(u8("imageViewerTitle"));
-        QFont titleFont(u8("Georgia"));
-        titleFont.setStyleHint(QFont::Serif);
+        QFont titleFont = georgiaFont();
         titleFont.setPixelSize(qMax(20, qRound(FONT_MSG * 1.45)));
         titleFont.setLetterSpacing(QFont::AbsoluteSpacing, 0);
         titleFont.setWordSpacing(0);
@@ -7860,6 +7859,7 @@ static void kobrowse_open() {
     if (g_win) {
         g_win->raise();
         if (g_editor) g_editor->raise();
+        if (g_imageViewer) g_imageViewer->raise();
         if (g_search) g_search->raise();
         return;
     }
@@ -7893,11 +7893,16 @@ static void openNonBookSearchResult(QWidget *fallbackHost, const QString &path) 
         return;
     }
     const QFileInfo fi(path);
-    if (fallbackHost && fi.isFile() && !fi.isSymLink() && isTextFileName(path)) {
-        TextDocumentData doc;
-        QString err;
-        if (loadTextDocument(u8(KOBROWSE_ROOT), u8(KOBROWSE_TRASH), path, ALLOW_ADDS, false, doc, err))
-            ktext_open(fallbackHost, u8(KOBROWSE_ROOT), u8(KOBROWSE_TRASH), path, doc, ALLOW_ADDS, false, false);
+    if (fallbackHost && fi.isFile() && !fi.isSymLink()) {
+        if (isTextFileName(path)) {
+            TextDocumentData doc;
+            QString err;
+            if (loadTextDocument(u8(KOBROWSE_ROOT), u8(KOBROWSE_TRASH), path, ALLOW_ADDS, false, doc, err))
+                ktext_open(fallbackHost, u8(KOBROWSE_ROOT), u8(KOBROWSE_TRASH), path, doc, ALLOW_ADDS, false, false);
+        } else if (isImageFileName(path)) {
+            QString err;
+            kimage_open(fallbackHost, u8(KOBROWSE_ROOT), u8(KOBROWSE_TRASH), path, &err);
+        }
     }
 }
 
@@ -8047,9 +8052,9 @@ static void kobrowse_font_diag() {
 // так как inotify на /tmp после долгого сна может не доставить событие.
 static int g_sleepBindTicks = 0;
 static void checkKobrowseTriggers() {
-    if (g_win || g_search || g_editor) setupLifecycleSignals();
+    if (g_win || g_search || g_editor || g_imageViewer) setupLifecycleSignals();
     if (g_sleepLifecycle) {
-        if (g_win || g_search || g_editor) {
+        if (g_win || g_search || g_editor || g_imageViewer) {
             if (!g_sleepLifecycle->connected()) tryBindSleepLifecycle(false);
             g_sleepLifecycle->poll();
         } else if (!g_sleepLifecycle->connected() && ++g_sleepBindTicks >= 7) {
@@ -8389,12 +8394,6 @@ static struct nh_dlsym kobrowse_dlsym[] = {
 
 NickelHook(
     .init  = &kobrowse_init,
-    .info  = &kobrowse_info,
-    .hook  = kobrowse_hook,
-    .dlsym = kobrowse_dlsym,
-    .uninstall = nullptr,
-)
- = &kobrowse_init,
     .info  = &kobrowse_info,
     .hook  = kobrowse_hook,
     .dlsym = kobrowse_dlsym,

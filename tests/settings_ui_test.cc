@@ -62,7 +62,7 @@ extern "C" void nh_dump_log() {}
 extern "C" void *nh_dlhook(void *, const char *, void *) { return nullptr; }
 
 static void require(bool ok, const char *message) {
-    if (!ok) { QTextStream(stderr) << "FAIL: " << message << '\n'; std::exit(1); }
+    if (!ok) { QTextStream(stderr) << "::error::FAIL: " << message << '\n'; std::exit(1); }
 }
 static SleepViewState testWorkState;
 static SleepViewState queryTestWorkState() { return testWorkState; }
@@ -679,6 +679,38 @@ class SettingsUiTest {
         require(g_editor->m_dirty && g_editor->m_saveBtn->isEnabled()
                 && g_editor->m_encodingLabel->text().contains(QString::fromUtf8("симв.: 27 · строк: 2 · UTF-8")),
                 "editing marks document dirty, enables Save, and updates char/line count live");
+
+        // Tap-to-place cursor in edit mode (including when m_nativeActive is true on Kobo hardware).
+        {
+            QApplication::processEvents();
+            const int targetPos = 21; // right before "строка" on line 2 ("Первая строка\nВторая " = 21 chars)
+            QTextCursor targetCur = g_editor->m_editor->textCursor();
+            targetCur.setPosition(targetPos);
+            const QRect curRect = g_editor->m_editor->cursorRect(targetCur);
+            const QPoint tapGlobal = g_editor->m_editor->viewport()->mapToGlobal(curRect.center());
+            const bool savedNativeActive = g_editor->m_nativeActive;
+            g_editor->m_nativeActive = true;
+            // Orphaned TouchEnd without TouchBegin must NOT move cursor.
+            dispatchTouch(g_editor->m_editor->viewport(), QEvent::TouchEnd,
+                          g_editor->m_editor->viewport()->mapToGlobal(QPoint(2, 2)));
+            require(g_editor->m_editor->textCursor().position() == 27,
+                    "orphaned TouchEnd on editor viewport does not jump cursor");
+            // Genuine tap on line 2 with m_nativeActive=true places cursor at tapped character.
+            dispatchTouch(g_editor->m_editor->viewport(), QEvent::TouchBegin, tapGlobal);
+            dispatchTouch(g_editor->m_editor->viewport(), QEvent::TouchEnd, tapGlobal);
+            g_editor->m_nativeActive = savedNativeActive;
+            require(g_editor->m_editor->textCursor().position() == targetPos,
+                    "tapping text in edit mode with NativeKeyboard active places cursor at tapped character");
+            g_editor->insertEditorText(QString::fromUtf8("новая "));
+            require(g_editor->m_editor->toPlainText()
+                        == QString::fromUtf8("Первая строка\nВторая новая строка"),
+                    "typing after tap-to-cursor inserts text at the tapped cursor position");
+            // Restore original text before saving so downstream assertions stay intact.
+            g_editor->m_editor->setPlainText(QString::fromUtf8("Первая строка\nВторая строка"));
+            require(g_editor->m_editor->toPlainText() == QString::fromUtf8("Первая строка\nВторая строка"),
+                    "restored original two-line text after tap-to-cursor check");
+        }
+
         require(g_editor->saveDocument() && !g_editor->m_dirty && !g_editor->m_saveBtn->isEnabled(),
                 "saving text document clears dirty flag");
         QFile savedTxt(createdTxt);
@@ -1118,10 +1150,11 @@ class SettingsUiTest {
                 && search->m_paths.size() == 1 && search->m_paths.at(0) == epubInDir,
                 "toggling book mode keeps hint static, updates header count, and filters results to books only");
 
-        // Switch back to all-files and tap non-book results: .json opens TextEditorWindow and reveals parent folder;
-        // .png reveals parent folder in KobrowseWindow without invoking book reader.
+        // Switch back to all-files and tap non-book results: .json opens TextEditorWindow,
+        // .png opens ImageViewerWindow, and .bin reveals parent folder in KobrowseWindow.
         search->m_bookModeBtn->click();
-        require(!search->m_booksOnly && search->m_paths.contains(jsonPath) && search->m_paths.contains(imgInSub),
+        require(!search->m_booksOnly && search->m_paths.contains(jsonPath)
+                && search->m_paths.contains(imgInSub) && search->m_paths.contains(binInSub),
                 "toggling book mode off restores all-files search results");
         const int jsonIdx = search->m_paths.indexOf(jsonPath);
         require(jsonIdx >= 0, "json result present in all-files search");
@@ -1147,8 +1180,28 @@ class SettingsUiTest {
         QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
         QApplication::processEvents();
         require(g_search == nullptr && browser->isVisible() && browser->m_path == subDir
+                && !g_imageViewer.isNull() && g_imageViewer->isVisible()
+                && !g_imageViewer->isTopBarVisible()
                 && g_editor.isNull() && bookOpenerCalls == 0,
-                "opening non-text non-book file from search reveals its parent folder in KobrowseWindow");
+                "opening .png from search closes SearchWindow, navigates browser to parent folder, and opens fullscreen ImageViewerWindow");
+        g_imageViewer->close();
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+
+        browser->m_path = root;
+        browser->load();
+        search = new SearchWindow(&host);
+        g_search = search;
+        search->resize(768, 1024);
+        search->show();
+        search->m_field->setText(QString::fromUtf8("searchable-archive"));
+        search->doSearch();
+        require(search->m_paths.size() == 1 && search->m_paths.at(0) == binInSub, "bin result found in search");
+        search->openResult(search->m_list->topLevelItem(0));
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        QApplication::processEvents();
+        require(g_search == nullptr && browser->isVisible() && browser->m_path == subDir
+                && g_editor.isNull() && g_imageViewer.isNull() && bookOpenerCalls == 0,
+                "opening non-image non-text non-book file from search reveals its parent folder in KobrowseWindow");
 
         // Regression test: pressing "Поиск" on NativeKeyboard in all-files mode hides the
         // keyboard on key-down while the user's finger is still on the bottom-right key;
