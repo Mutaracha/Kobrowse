@@ -489,8 +489,8 @@ class SettingsUiTest {
         // Failed reopen after rescan restores both browser and search in z-order.
         const QRect searchRescanItem = search->m_actions->visualItemRect(search->m_actions->topLevelItem(0));
         const QPoint searchRescanTap = search->m_actions->viewport()->mapTo(search, searchRescanItem.center());
-        touch(*search, QEvent::TouchBegin, searchRescanTap);
-        touch(*search, QEvent::TouchEnd, searchRescanTap);
+        touchSearch(*search, QEvent::TouchBegin, searchRescanTap);
+        touchSearch(*search, QEvent::TouchEnd, searchRescanTap);
         require(rescanCount == 3 && !search->isVisible() && !browser->isVisible() && static_cast<bool>(pendingDone),
                 "search rescan hides both SearchWindow and underlying KobrowseWindow");
         pendingDone(); pendingDone = std::function<void()>();
