@@ -18,6 +18,7 @@
 #include <QFrame>
 #include <QGlyphRun>
 #include <QImage>
+#include <QImageReader>
 #include <QPixmap>
 #include <QRawFont>
 #include <QGuiApplication>
@@ -1845,8 +1846,10 @@ static double maxLayoutWidth(const KbLayout &L) {
 
 class SearchWindow;
 class TextEditorWindow;
+class ImageViewerWindow;
 static SearchWindow *g_search = nullptr;
 static QPointer<TextEditorWindow> g_editor;
+static QPointer<ImageViewerWindow> g_imageViewer;
 static void attachSleepWindow(QWidget *window);
 static void closeBrowserAfterBookOpen();
 static bool hideBrowserForBookRescan();
@@ -3801,7 +3804,12 @@ protected:
     }
 
     void hideEvent(QHideEvent *e) override {
+        m_touchActive = false;
+        m_editorDrag = false;
+        m_moved = false;
         m_longTimer.stop();
+        m_longBtn = nullptr;
+        if (m_touchBtn) { m_touchBtn->setDown(false); m_touchBtn = nullptr; }
         m_layoutMenu->hide();
         deactivateEditorKeyboard();
         QWidget::hideEvent(e);
@@ -3858,14 +3866,19 @@ protected:
             return false;
         QWidget *w = static_cast<QWidget *>(obj);
         if (!m_confirm->isVisible()) {
-            if (m_editMode && m_nativeActive && (w == m_editor || m_editor->isAncestorOf(w))) return false;
             if (m_nativeActive && m_nativeKeyboard && m_nativeKeyboard->owns(w)) return false;
         }
         if (isAncestorOf(w)) return handleTouch(e);
         if (w == window() || w->isAncestorOf(this)) {
             const QList<QTouchEvent::TouchPoint> pts = static_cast<QTouchEvent *>(e)->touchPoints();
-            if (!pts.isEmpty() && rect().contains(mapFromGlobal(pts.first().screenPos().toPoint())))
-                return handleTouch(e);
+            if (!pts.isEmpty()) {
+                const QPoint localPos = mapFromGlobal(pts.first().screenPos().toPoint());
+                if (!m_confirm->isVisible() && m_nativeActive && m_nativeSpace
+                    && m_nativeSpace->isVisible() && m_nativeSpace->geometry().contains(localPos))
+                    return false;
+                if (rect().contains(localPos))
+                    return handleTouch(e);
+            }
         }
         return false;
     }
@@ -3879,6 +3892,7 @@ private:
         docFont.setStretch(QFont::Unstretched);
         m_editor->setFont(docFont);
         m_editor->document()->setDefaultFont(docFont);
+        m_editor->setCursorWidth(qMax(2, qRound(2.5 * SCREEN_DPI / 300.0)));
         m_editor->updateGutterMetrics();
     }
 
@@ -4208,6 +4222,7 @@ private:
 
         switch (t) {
         case QEvent::TouchBegin: {
+            m_touchActive = true;
             m_pressPos = p;
             m_moved = false;
             m_editorDrag = inEditorArea(p);
@@ -4228,6 +4243,7 @@ private:
             break;
         }
         case QEvent::TouchUpdate:
+            if (!m_touchActive) break;
             if (!pts.isEmpty() && (p - m_pressPos).manhattanLength() > SWIPE_PX) {
                 m_moved = true;
                 m_longTimer.stop();
@@ -4239,6 +4255,8 @@ private:
             }
             break;
         case QEvent::TouchEnd:
+            if (!m_touchActive) break;
+            m_touchActive = false;
             m_longTimer.stop();
             m_longBtn = nullptr;
             if (m_touchBtn) {
@@ -4254,17 +4272,24 @@ private:
                 break;
             }
             if (m_editorDrag) {
+                m_editorDrag = false;
                 if (m_moved && !m_editMode) {
                     const int dy = p.y() - m_pressPos.y();
                     if (qAbs(dy) > SWIPE_PX) turnPage(dy < 0 ? 1 : -1);
-                } else if (!m_moved && m_editMode && !m_nativeActive) {
-                    const QPoint vp = m_editor->viewport()->mapFrom(this, p);
+                } else if (!m_moved && m_editMode) {
+                    QPoint vp = m_editor->viewport()->mapFrom(this, p);
+                    vp.setX(qBound(0, vp.x(), qMax(0, m_editor->viewport()->width() - 1)));
+                    vp.setY(qBound(0, vp.y(), qMax(0, m_editor->viewport()->height() - 1)));
                     m_editor->setTextCursor(m_editor->cursorForPosition(vp));
                     m_editor->setFocus(Qt::OtherFocusReason);
+                    m_editor->ensureWholeCursorLineVisible();
+                    m_editor->viewport()->update();
                 }
             }
             break;
         case QEvent::TouchCancel:
+            m_touchActive = false;
+            m_editorDrag = false;
             m_longTimer.stop();
             m_longBtn = nullptr;
             if (m_touchBtn) { m_touchBtn->setDown(false); m_touchBtn = nullptr; }
@@ -4327,6 +4352,7 @@ private:
     QPushButton *m_confirmYes = nullptr;
 
     QPoint m_pressPos;
+    bool m_touchActive = false;
     bool m_moved = false;
     bool m_editorDrag = false;
     int m_scrollStart = 0;
@@ -4341,6 +4367,7 @@ static bool ktext_open(QWidget *fallbackHost, const QString &root, const QString
                        const TextDocumentData &doc, bool allowAdds, bool allowKobo, bool startInEditMode,
                        const std::function<void()> &onSaved = std::function<void()>()) {
     if (g_editor) g_editor->close();
+    if (g_imageViewer) g_imageViewer->close();
     setupLifecycleSignals();
     QWidget *host = koboHostWindow();
     if (!host && fallbackHost) host = fallbackHost->window();
@@ -4351,6 +4378,383 @@ static bool ktext_open(QWidget *fallbackHost, const QString &root, const QString
     g_editor->show();
     g_editor->raise();
     klog(u8("text editor shown"));
+    return true;
+}
+
+static bool loadViewerImage(const QString &root, const QString &trash, const QString &path,
+                            const QSize &screenHint, QImage &outImage, QString &errorOut) {
+    const QString cleanRoot = QDir::cleanPath(QFileInfo(root).absoluteFilePath());
+    const QString cleanTrash = trash.isEmpty() ? QString() : QDir::cleanPath(QFileInfo(trash).absoluteFilePath());
+    const QString cleanPath = QDir::cleanPath(QFileInfo(path).absoluteFilePath());
+    if ((!cleanTrash.isEmpty() && pathWithin(cleanPath, cleanTrash)) || trashSubtreePath(cleanRoot, cleanPath)) {
+        errorOut = u8("Открытие и распаковка файлов в корзине недоступны");
+        return false;
+    }
+    if (!safeLocalPath(cleanRoot, cleanPath)) {
+        errorOut = u8("Файл недоступен для просмотра");
+        return false;
+    }
+    const QFileInfo fi(cleanPath);
+    const QByteArray encodedName = QFile::encodeName(fi.fileName());
+    if (encodedName.isEmpty() || QFile::decodeName(encodedName) != fi.fileName()) {
+        errorOut = u8("Недопустимое имя файла");
+        return false;
+    }
+    const int dirFd = openLocalDirectoryFd(cleanRoot, fi.absolutePath());
+    if (dirFd < 0) {
+        errorOut = u8("Нет доступа к папке файла");
+        return false;
+    }
+    const int fd = ::openat(dirFd, encodedName.constData(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    ::close(dirFd);
+    if (fd < 0) {
+        errorOut = u8("Не удалось открыть файл изображения");
+        return false;
+    }
+    struct stat st;
+    if (::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+        ::close(fd);
+        errorOut = u8("Выбранный объект не является обычным файлом");
+        return false;
+    }
+    if (st.st_size <= 0) {
+        ::close(fd);
+        errorOut = u8("Файл изображения пуст");
+        return false;
+    }
+    if (st.st_size > 64LL * 1024 * 1024) {
+        ::close(fd);
+        errorOut = u8("Файл изображения слишком большой (макс. 64 МБ)");
+        return false;
+    }
+
+    QFile file;
+    if (!file.open(fd, QIODevice::ReadOnly, QFileDevice::AutoCloseHandle)) {
+        ::close(fd);
+        errorOut = u8("Не удалось открыть файл изображения");
+        return false;
+    }
+
+    const QString suffix = fi.suffix().toLower();
+    QImageReader reader(&file);
+    QByteArray fmt = reader.format().toLower();
+    if (fmt.isEmpty() && !suffix.isEmpty()) {
+        file.seek(0);
+        reader.setDevice(&file);
+        reader.setFormat(suffix.toLatin1());
+        fmt = suffix.toLatin1();
+    }
+
+    const QSize origSize = reader.size();
+    if (origSize.isValid()) {
+        if (origSize.width() <= 0 || origSize.height() <= 0
+            || qint64(origSize.width()) * qint64(origSize.height()) > 64LL * 1000 * 1000) {
+            file.close();
+            errorOut = u8("Слишком большое разрешение изображения");
+            return false;
+        }
+        const QSize targetScreen = (screenHint.width() > 0 && screenHint.height() > 0)
+                                 ? screenHint
+                                 : QSize(1072, 1448);
+        if (fmt == "svg" || fmt == "svgz") {
+            QSize scaled = origSize;
+            scaled.scale(targetScreen, Qt::KeepAspectRatio);
+            if (scaled.width() > 0 && scaled.height() > 0) reader.setScaledSize(scaled);
+        } else {
+            const int maxSide = qMax(1600, qMax(targetScreen.width(), targetScreen.height()) * 2);
+            if (origSize.width() > maxSide || origSize.height() > maxSide) {
+                QSize scaled = origSize;
+                scaled.scale(maxSide, maxSide, Qt::KeepAspectRatio);
+                if (scaled.width() > 0 && scaled.height() > 0) reader.setScaledSize(scaled);
+            }
+        }
+    }
+
+    QImage decoded = reader.read();
+    file.close();
+    if (decoded.isNull()) {
+        if (!suffix.isEmpty()) {
+            const QList<QByteArray> supported = QImageReader::supportedImageFormats();
+            bool formatSupported = false;
+            const QByteArray suffixBytes = suffix.toLatin1();
+            for (int i = 0; i < supported.size(); ++i) {
+                if (supported.at(i).toLower() == suffixBytes
+                    || (suffixBytes == "jpg" && supported.at(i).toLower() == "jpeg")
+                    || (suffixBytes == "tif" && supported.at(i).toLower() == "tiff")) {
+                    formatSupported = true;
+                    break;
+                }
+            }
+            if (!formatSupported) {
+                errorOut = u8("Формат изображения «.%1» не поддерживается").arg(suffix);
+                return false;
+            }
+        }
+        errorOut = u8("Не удалось загрузить изображение");
+        return false;
+    }
+
+    if (decoded.hasAlphaChannel()) {
+        QImage composited(decoded.size(), QImage::Format_RGB32);
+        composited.fill(Qt::white);
+        QPainter painter(&composited);
+        painter.drawImage(0, 0, decoded);
+        painter.end();
+        outImage = composited;
+    } else {
+        outImage = decoded;
+    }
+    return true;
+}
+
+class ImageViewerWindow : public QWidget {
+#ifdef KOBROWSE_SETTINGS_TEST
+    friend class SettingsUiTest;
+#endif
+public:
+    ImageViewerWindow(QWidget *parent, const QString &filePath, const QImage &image)
+        : QWidget(parent),
+          m_path(QDir::cleanPath(QFileInfo(filePath).absoluteFilePath())),
+          m_fileName(QFileInfo(filePath).fileName()),
+          m_image(image) {
+        setAttribute(Qt::WA_DeleteOnClose);
+        setAttribute(Qt::WA_AcceptTouchEvents);
+        setAutoFillBackground(true);
+        setStyleSheet(u8("QWidget{background-color:#FFFFFF;color:#000000;}"));
+
+        const double uiScale = SCREEN_DPI / 300.0;
+        const int textInset = qMax(14, GAP + qRound(20 * uiScale));
+        const int vPad = qMax(6, qRound(10 * uiScale));
+        const int closeSize = qMax(56, qRound(72 * uiScale));
+
+        m_topBar = new QWidget(this);
+        m_topBar->setObjectName(u8("imageViewerTopBar"));
+        m_topBar->setAttribute(Qt::WA_StyledBackground, true);
+        m_topBar->setStyleSheet(u8(
+            "QWidget#imageViewerTopBar{background-color:#FFFFFF;color:#000000;border-bottom:1px solid #000000;}"));
+
+        QHBoxLayout *topRow = new QHBoxLayout(m_topBar);
+        topRow->setContentsMargins(textInset, vPad, qMax(8, GAP), vPad);
+        topRow->setSpacing(8);
+
+        m_titleLabel = new PlainLabel(m_fileName, m_topBar);
+        m_titleLabel->setObjectName(u8("imageViewerTitle"));
+        QFont titleFont(u8("Georgia"));
+        titleFont.setStyleHint(QFont::Serif);
+        titleFont.setPixelSize(qMax(20, qRound(FONT_MSG * 1.45)));
+        titleFont.setLetterSpacing(QFont::AbsoluteSpacing, 0);
+        titleFont.setWordSpacing(0);
+        titleFont.setStretch(QFont::Unstretched);
+        titleFont.setBold(false);
+        m_titleLabel->setFont(titleFont);
+        m_titleLabel->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+        topRow->addWidget(m_titleLabel, 1, Qt::AlignVCenter);
+
+        m_closeBtn = new ChromeButton(I_CLOSE, QString(), m_topBar);
+        m_closeBtn->setObjectName(u8("closeImageViewer"));
+        m_closeBtn->setAccessibleName(u8("Закрыть просмотр изображения"));
+        m_closeBtn->setIconScale(1.45);
+        m_closeBtn->setFixedSize(closeSize, closeSize);
+        connect(m_closeBtn, &QPushButton::clicked, this, [this]() { close(); });
+        topRow->addWidget(m_closeBtn, 0, Qt::AlignVCenter);
+
+        m_barHeight = closeSize + 2 * vPad + 1;
+        m_topBar->hide();
+        qApp->installEventFilter(this);
+    }
+
+    ~ImageViewerWindow() override {
+        qApp->removeEventFilter(this);
+        if (g_imageViewer.data() == this) g_imageViewer.clear();
+    }
+
+    bool isTopBarVisible() const { return m_topBar && m_topBar->isVisible(); }
+
+    void setTopBarVisible(bool visible) {
+        if (!m_topBar) return;
+        if (visible) {
+            placeTopBar();
+            m_topBar->show();
+            m_topBar->raise();
+        } else {
+            m_topBar->hide();
+        }
+        update();
+    }
+
+protected:
+    void showEvent(QShowEvent *e) override {
+        QWidget::showEvent(e);
+        placeTopBar();
+    }
+
+    void hideEvent(QHideEvent *e) override {
+        m_touchActive = false;
+        m_moved = false;
+        if (m_touchBtn) { m_touchBtn->setDown(false); m_touchBtn = nullptr; }
+        QWidget::hideEvent(e);
+    }
+
+    void closeEvent(QCloseEvent *e) override {
+        qApp->removeEventFilter(this);
+        if (g_imageViewer.data() == this) g_imageViewer.clear();
+        QWidget::closeEvent(e);
+    }
+
+    void resizeEvent(QResizeEvent *e) override {
+        QWidget::resizeEvent(e);
+        m_cachedSize = QSize();
+        placeTopBar();
+    }
+
+    void paintEvent(QPaintEvent *) override {
+        QPainter painter(this);
+        painter.fillRect(rect(), Qt::white);
+        if (m_image.isNull() || width() <= 0 || height() <= 0) return;
+        if (m_cachedSize != size() || m_scaledPixmap.isNull()) {
+            const QImage scaled = m_image.scaled(size(), Qt::KeepAspectRatio, Qt::SmoothTransformation);
+            m_scaledPixmap = QPixmap::fromImage(scaled);
+            m_cachedSize = size();
+        }
+        const int x = (width() - m_scaledPixmap.width()) / 2;
+        const int y = (height() - m_scaledPixmap.height()) / 2;
+        painter.drawPixmap(x, y, m_scaledPixmap);
+    }
+
+    bool event(QEvent *e) override {
+        if (handleTouch(e)) return true;
+        return QWidget::event(e);
+    }
+
+    bool eventFilter(QObject *obj, QEvent *e) override {
+        if (!isVisible()) return false;
+        const QEvent::Type t = e->type();
+        if (!(t == QEvent::TouchBegin || t == QEvent::TouchUpdate
+              || t == QEvent::TouchEnd || t == QEvent::TouchCancel)
+            || obj == this || !obj->isWidgetType())
+            return false;
+        QWidget *w = static_cast<QWidget *>(obj);
+        if (isAncestorOf(w)) return handleTouch(e);
+        if (w == window() || w->isAncestorOf(this)) {
+            const QList<QTouchEvent::TouchPoint> pts = static_cast<QTouchEvent *>(e)->touchPoints();
+            if (!pts.isEmpty() && rect().contains(mapFromGlobal(pts.first().screenPos().toPoint())))
+                return handleTouch(e);
+        }
+        return false;
+    }
+
+private:
+    void placeTopBar() {
+        if (!m_topBar) return;
+        m_topBar->setGeometry(0, 0, width(), m_barHeight);
+        if (m_titleLabel && m_closeBtn) {
+            const int avail = qMax(80, width() - m_closeBtn->width() - GAP * 3 - 32);
+            const QFontMetrics fm(m_titleLabel->font());
+            m_titleLabel->setText(fm.elidedText(m_fileName, Qt::ElideMiddle, avail));
+        }
+    }
+
+    QPushButton *buttonAt(const QPoint &p) const {
+        if (!m_topBar || !m_topBar->isVisible() || !m_closeBtn) return nullptr;
+        const QPoint bp = m_closeBtn->mapFrom(this, p);
+        return m_closeBtn->rect().contains(bp) ? m_closeBtn : nullptr;
+    }
+
+    bool handleTouch(QEvent *e) {
+        const QEvent::Type t = e->type();
+        if (t != QEvent::TouchBegin && t != QEvent::TouchUpdate
+            && t != QEvent::TouchEnd && t != QEvent::TouchCancel)
+            return false;
+        const QList<QTouchEvent::TouchPoint> pts = static_cast<QTouchEvent *>(e)->touchPoints();
+        const QPoint p = pts.isEmpty() ? QPoint() : mapFromGlobal(pts.first().screenPos().toPoint());
+
+        switch (t) {
+        case QEvent::TouchBegin:
+            m_touchActive = true;
+            m_pressPos = p;
+            m_moved = false;
+            m_touchBtn = buttonAt(p);
+            if (m_touchBtn) m_touchBtn->setDown(true);
+            break;
+        case QEvent::TouchUpdate:
+            if (!m_touchActive) break;
+            if (!pts.isEmpty() && (p - m_pressPos).manhattanLength() > SWIPE_PX) {
+                m_moved = true;
+                if (m_touchBtn) { m_touchBtn->setDown(false); m_touchBtn = nullptr; }
+            } else if (m_touchBtn && !m_touchBtn->rect().contains(m_touchBtn->mapFrom(this, p))) {
+                m_touchBtn->setDown(false);
+                m_touchBtn = nullptr;
+            }
+            break;
+        case QEvent::TouchEnd:
+            if (!m_touchActive) break;
+            m_touchActive = false;
+            if (m_touchBtn) {
+                QPushButton *b = m_touchBtn;
+                m_touchBtn = nullptr;
+                b->setDown(false);
+                if (!m_moved && b->isEnabled() && b->rect().contains(b->mapFrom(this, p)))
+                    b->click();
+                break;
+            }
+            if (!m_moved) {
+                if (!isTopBarVisible()) {
+                    setTopBarVisible(true);
+                } else if (!m_topBar->geometry().contains(p)) {
+                    setTopBarVisible(false);
+                }
+            }
+            break;
+        case QEvent::TouchCancel:
+            m_touchActive = false;
+            m_moved = false;
+            if (m_touchBtn) { m_touchBtn->setDown(false); m_touchBtn = nullptr; }
+            break;
+        default:
+            break;
+        }
+        e->accept();
+        return true;
+    }
+
+    QString m_path;
+    QString m_fileName;
+    QImage m_image;
+    QPixmap m_scaledPixmap;
+    QSize m_cachedSize;
+    int m_barHeight = 72;
+    QWidget *m_topBar = nullptr;
+    PlainLabel *m_titleLabel = nullptr;
+    ChromeButton *m_closeBtn = nullptr;
+    QPoint m_pressPos;
+    bool m_touchActive = false;
+    bool m_moved = false;
+    QPushButton *m_touchBtn = nullptr;
+};
+
+static bool kimage_open(QWidget *fallbackHost, const QString &root, const QString &trash,
+                        const QString &path, QString *errorOut = nullptr) {
+    QWidget *host = koboHostWindow();
+    if (!host && fallbackHost) host = fallbackHost->window();
+    if (!host) {
+        if (errorOut) *errorOut = u8("Не удалось открыть просмотр изображения");
+        return false;
+    }
+    QImage image;
+    QString err;
+    if (!loadViewerImage(root, trash, path, host->size(), image, err)) {
+        if (errorOut) *errorOut = err;
+        return false;
+    }
+    if (g_editor) g_editor->close();
+    if (g_imageViewer) g_imageViewer->close();
+    setupLifecycleSignals();
+    g_imageViewer = new ImageViewerWindow(host, path, image);
+    attachSleepWindow(g_imageViewer.data());
+    g_imageViewer->setGeometry(host->rect());
+    g_imageViewer->show();
+    g_imageViewer->raise();
+    klog(u8("image viewer shown"));
     return true;
 }
 
@@ -4857,8 +5261,10 @@ public:
         }
         show();
         raise();
-        if (fi.isFile() && !fi.isSymLink() && isTextFileName(path))
-            openTextFile(path, false);
+        if (fi.isFile() && !fi.isSymLink()) {
+            if (isTextFileName(path)) openTextFile(path, false);
+            else if (isImageFileName(path)) openImageFile(path);
+        }
     }
 
 protected:
@@ -4923,7 +5329,8 @@ protected:
         if (!(t == QEvent::TouchBegin || t == QEvent::TouchUpdate || t == QEvent::TouchEnd
               || t == QEvent::TouchCancel) || obj == this || !obj->isWidgetType())
             return false;
-        if (!isVisible() || (g_search && g_search->isVisible()) || (g_editor && g_editor->isVisible()))
+        if (!isVisible() || (g_search && g_search->isVisible())
+            || (g_editor && g_editor->isVisible()) || (g_imageViewer && g_imageViewer->isVisible()))
             return false;
         QWidget *w = static_cast<QWidget *>(obj);
         if (isAncestorOf(w)) return handleTouch(e);          // дочерний виджет менеджера
@@ -6433,6 +6840,10 @@ private:
             openTextFile(path);
             return;
         }
+        if (isImageFileName(path)) {
+            openImageFile(path);
+            return;
+        }
         // Файл — открыть читалкой, выбранной в Kobalt («Автоматически открывать книги в Kobalt»)
         openFile(path);
     }
@@ -6566,6 +6977,18 @@ private:
         }
     }
 
+    // Просмотр изображений стандартных форматов во встроенном полноэкранном окне.
+    void openImageFile(const QString &path) {
+        if (inTrashView() || pathWithin(path, m_trash) || trashSubtreePath(m_root, path)) {
+            showMessage(u8("Открытие и распаковка файлов в корзине недоступны"));
+            return;
+        }
+        QString err;
+        if (!kimage_open(this, m_root, m_trash, path, &err)) {
+            showMessage(err.isEmpty() ? u8("Не удалось открыть изображение") : err);
+        }
+    }
+
     // Открыть книгу. Окно менеджера сначала прячется (иначе останется поверх читалки);
     // при ошибке показывается снова с сообщением, при успехе — закрывается.
     void openFile(const QString &path) {
@@ -6575,6 +6998,10 @@ private:
         }
         if (isTextFileName(path)) {
             openTextFile(path);
+            return;
+        }
+        if (isImageFileName(path)) {
+            openImageFile(path);
             return;
         }
         const QString denial = bookOpenDenial();
@@ -7232,6 +7659,7 @@ static void browserClosed(QWidget *window) {
     if (g_win.data() != window) return;
     g_win.clear();
     if (g_editor) g_editor->close();
+    if (g_imageViewer) g_imageViewer->close();
     if (g_search) g_search->close();
 }
 static void closeBrowserAfterBookOpen() {
@@ -7284,7 +7712,7 @@ static void attachSleepWindow(QWidget *window) {
     if (window == g_win.data()) {
         QPointer<KobrowseWindow> guarded = g_win;
         g_sleepLifecycle->attach(window, 0, [guarded]() { if (guarded) guarded->resumeDeferredWork(); });
-    } else if (window == g_editor.data()) {
+    } else if (window == g_editor.data() || window == g_imageViewer.data()) {
         g_sleepLifecycle->attach(window, 2);
     } else {
         g_sleepLifecycle->attach(window, 1);
@@ -7334,8 +7762,9 @@ static void closeForLifecycle(bool usbSignal) {
             if (active) g_usbClosingWindows.store(false);
         }
     } silenceLogs(usbSignal);
-    if (!usbSignal && (g_editor || g_search || g_win)) klog(u8("USB lifecycle: closing windows"));
+    if (!usbSignal && (g_editor || g_imageViewer || g_search || g_win)) klog(u8("USB lifecycle: closing windows"));
     if (g_editor) g_editor->close();
+    if (g_imageViewer) g_imageViewer->close();
     if (g_search) g_search->close();
     if (g_win) g_win->close();
 }
@@ -7960,6 +8389,12 @@ static struct nh_dlsym kobrowse_dlsym[] = {
 
 NickelHook(
     .init  = &kobrowse_init,
+    .info  = &kobrowse_info,
+    .hook  = kobrowse_hook,
+    .dlsym = kobrowse_dlsym,
+    .uninstall = nullptr,
+)
+ = &kobrowse_init,
     .info  = &kobrowse_info,
     .hook  = kobrowse_hook,
     .dlsym = kobrowse_dlsym,

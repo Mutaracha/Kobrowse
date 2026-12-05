@@ -256,6 +256,14 @@ class SettingsUiTest {
         QTouchEvent event(type, &device, Qt::NoModifier, state, QList<QTouchEvent::TouchPoint>() << pt);
         w.handleTouch(&event);
     }
+    static void dispatchTouch(QWidget *target, QEvent::Type type, const QPoint &globalPos) {
+        QTouchDevice device; device.setType(QTouchDevice::TouchScreen);
+        const Qt::TouchPointState state = type == QEvent::TouchBegin ? Qt::TouchPointPressed
+            : (type == QEvent::TouchEnd ? Qt::TouchPointReleased : Qt::TouchPointMoved);
+        QTouchEvent::TouchPoint pt(0); pt.setState(state); pt.setScreenPos(globalPos);
+        QTouchEvent event(type, &device, Qt::NoModifier, state, QList<QTouchEvent::TouchPoint>() << pt);
+        QApplication::sendEvent(target, &event);
+    }
     static void testSwipeWrap(KobrowseWindow &w) {
         const QString folder = w.m_root + "/pages-fixture";
         require(QDir().mkpath(folder), "page fixture folder");
@@ -938,10 +946,75 @@ class SettingsUiTest {
         require(epubFixture.open(QIODevice::WriteOnly), "create searchable epub");
         epubFixture.close();
         const QString imgInSub = subDir + "/searchable-cover.png";
-        QFile imgFixture(imgInSub);
-        require(imgFixture.open(QIODevice::WriteOnly), "create searchable png");
-        imgFixture.write("png");
-        imgFixture.close();
+        {
+            QImage alphaImg(120, 80, QImage::Format_ARGB32);
+            alphaImg.fill(QColor(30, 60, 90, 128));
+            require(alphaImg.save(imgInSub, "PNG"), "create valid searchable png with alpha");
+        }
+        const QString binInSub = subDir + "/searchable-archive.bin";
+        {
+            QFile binFixture(binInSub);
+            require(binFixture.open(QIODevice::WriteOnly), "create searchable bin");
+            binFixture.write("binary-payload");
+            binFixture.close();
+        }
+
+        // Built-in fullscreen ImageViewerWindow: opens fullscreen by default (top bar hidden),
+        // tapping toggles Search-styled top bar with filename + close X, and tapping X closes.
+        {
+            browser->m_path = subDir;
+            browser->load();
+            browser->openFile(imgInSub);
+            QApplication::processEvents();
+            require(!g_imageViewer.isNull() && g_imageViewer->isVisible()
+                    && g_imageViewer->geometry() == host.rect()
+                    && !g_imageViewer->isTopBarVisible()
+                    && g_imageViewer->m_titleLabel != nullptr
+                    && g_imageViewer->m_titleLabel->font().family() == QString::fromUtf8("Georgia")
+                    && g_imageViewer->m_titleLabel->text() == QString::fromUtf8("searchable-cover.png")
+                    && g_imageViewer->m_closeBtn != nullptr
+                    && g_imageViewer->m_closeBtn->objectName() == QString::fromUtf8("closeImageViewer")
+                    && !g_imageViewer->m_image.hasAlphaChannel()
+                    && bookOpenerCalls == 0,
+                    "ImageViewerWindow opens fullscreen with top bar hidden by default, Georgia title, close X, and white-composited alpha");
+
+            const QPoint centerGlobal = g_imageViewer->mapToGlobal(g_imageViewer->rect().center());
+            dispatchTouch(g_imageViewer.data(), QEvent::TouchBegin, centerGlobal);
+            dispatchTouch(g_imageViewer.data(), QEvent::TouchEnd, centerGlobal);
+            QApplication::processEvents();
+            require(g_imageViewer->isTopBarVisible()
+                    && g_imageViewer->m_topBar->geometry().top() == 0
+                    && g_imageViewer->m_topBar->geometry().width() == g_imageViewer->width(),
+                    "tapping fullscreen image reveals Search-styled top bar");
+
+            // Tapping inside top bar outside the close X keeps the bar open (prevents accidental hide when aiming for X).
+            const QPoint barTitleGlobal = g_imageViewer->m_topBar->mapToGlobal(QPoint(24, g_imageViewer->m_topBar->height() / 2));
+            dispatchTouch(g_imageViewer->m_topBar, QEvent::TouchBegin, barTitleGlobal);
+            dispatchTouch(g_imageViewer->m_topBar, QEvent::TouchEnd, barTitleGlobal);
+            QApplication::processEvents();
+            require(g_imageViewer->isTopBarVisible(),
+                    "tapping top bar title area keeps top bar visible");
+
+            // Tapping image below top bar hides top bar back to pure fullscreen.
+            dispatchTouch(g_imageViewer.data(), QEvent::TouchBegin, centerGlobal);
+            dispatchTouch(g_imageViewer.data(), QEvent::TouchEnd, centerGlobal);
+            QApplication::processEvents();
+            require(!g_imageViewer->isTopBarVisible(),
+                    "tapping image again hides top bar back to fullscreen");
+
+            // Reveal top bar and tap close X to exit viewer cleanly.
+            dispatchTouch(g_imageViewer.data(), QEvent::TouchBegin, centerGlobal);
+            dispatchTouch(g_imageViewer.data(), QEvent::TouchEnd, centerGlobal);
+            QApplication::processEvents();
+            require(g_imageViewer->isTopBarVisible(), "top bar revealed before tapping close X");
+            const QPoint closeGlobal = g_imageViewer->m_closeBtn->mapToGlobal(g_imageViewer->m_closeBtn->rect().center());
+            dispatchTouch(g_imageViewer->m_closeBtn, QEvent::TouchBegin, closeGlobal);
+            dispatchTouch(g_imageViewer->m_closeBtn, QEvent::TouchEnd, closeGlobal);
+            QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+            QApplication::processEvents();
+            require(g_imageViewer.isNull() && browser->isVisible(),
+                    "tapping close X closes ImageViewerWindow and returns to KobrowseWindow");
+        }
         browser->m_path = workDir;
         browser->load();
         browser->m_marked.clear();
