@@ -89,6 +89,12 @@ public:
         if (selectionCount == count) return;
         selectionCount = count; updateCenter();
     }
+    void setStatusText(const QString &text) {
+        if (statusOverride == text) return;
+        statusOverride = text;
+        updateCenter();
+    }
+    QString statusText() const { return statusOverride; }
     void hideBrightnessSoon() { brightnessTimer.start(1500); }
     void clearBrightness() {
         brightnessTimer.stop(); brightnessActive = false;
@@ -141,12 +147,14 @@ private:
     void updateCenter() {
         const QString text = brightnessActive ? QString::fromUtf8("Яркость: %1%").arg(brightnessPercent)
             : selectionCount ? QString::fromUtf8("Выделено: %1").arg(selectionCount)
+            : !statusOverride.isEmpty() ? statusOverride
             : QString::fromLatin1("#%1 %2").arg(QLatin1String(KOBROWSE_BUILD_NUMBER), QLatin1String(KOBROWSE_BUILD_COMMIT));
         if (m_build->text() != text) m_build->setText(text);
-        m_free->setVisible(selectionCount == 0);
+        m_free->setVisible(selectionCount == 0 && statusOverride.isEmpty());
     }
     int selectionCount = 0, brightnessPercent = 0;
     bool brightnessActive = false;
+    QString statusOverride;
     QString powerDirectory, storageDirectory;
     QLabel *m_clock = nullptr, *m_build = nullptr, *m_free = nullptr, *m_battery = nullptr;
     BatteryIcon *m_icon = nullptr;

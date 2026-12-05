@@ -687,8 +687,10 @@ inline QString renderMarkdownToHtml(const QString &markdown) {
 
     QString html = QLatin1String("<html><body style=\"color:#000000;background-color:#ffffff;\">");
     bool inCode = false;
-    bool inUl = false;
-    bool inOl = false;
+    bool hasListItem = false;
+    int listIndentPx = 12;
+    QString listPrefix;
+    QStringList listLines;
     QStringList paragraphLines;
 
     auto flushParagraph = [&]() {
@@ -698,18 +700,28 @@ inline QString renderMarkdownToHtml(const QString &markdown) {
               + QLatin1String("</p>");
         paragraphLines.clear();
     };
-    auto closeLists = [&]() {
-        if (inUl) { html += QLatin1String("</ul>"); inUl = false; }
-        if (inOl) { html += QLatin1String("</ol>"); inOl = false; }
+    auto flushListItem = [&]() {
+        if (!hasListItem) return;
+        html += QString::fromLatin1("<p style=\"margin-left:%1px;margin-top:4px;margin-bottom:6px;\">%2%3</p>")
+                    .arg(listIndentPx)
+                    .arg(listPrefix)
+                    .arg(listLines.join(QLatin1String(" ")));
+        listLines.clear();
+        listPrefix.clear();
+        hasListItem = false;
     };
 
     for (int i = 0; i < lines.size(); ++i) {
         const QString &line = lines.at(i);
         const QString trimmed = line.trimmed();
+        int leadingSpaces = 0;
+        while (leadingSpaces < line.size() && line.at(leadingSpaces).isSpace()) {
+            leadingSpaces += (line.at(leadingSpaces) == QLatin1Char('\t')) ? 4 : 1;
+        }
 
         if (trimmed.startsWith(QLatin1String("```"))) {
             flushParagraph();
-            closeLists();
+            flushListItem();
             if (!inCode) {
                 html += QLatin1String("<pre style=\"font-family:monospace;border:1px solid #000000;"
                                       "padding:8px;margin-top:6px;margin-bottom:8px;white-space:pre-wrap;\">");
@@ -726,7 +738,7 @@ inline QString renderMarkdownToHtml(const QString &markdown) {
         }
         if (trimmed.isEmpty()) {
             flushParagraph();
-            closeLists();
+            flushListItem();
             continue;
         }
         // Horizontal rule: ---, ***, ___
@@ -741,7 +753,7 @@ inline QString renderMarkdownToHtml(const QString &markdown) {
                 }
                 if (rule && count >= 3) {
                     flushParagraph();
-                    closeLists();
+                    flushListItem();
                     html += QLatin1String("<hr/>");
                     continue;
                 }
@@ -754,7 +766,7 @@ inline QString renderMarkdownToHtml(const QString &markdown) {
                 ++level;
             if (level > 0 && level < line.size() && line.at(level).isSpace()) {
                 flushParagraph();
-                closeLists();
+                flushListItem();
                 const QString headingText = KobrowseTextDetail::renderMarkdownInline(line.mid(level).trimmed());
                 html += QString::fromLatin1("<h%1 style=\"margin-top:10px;margin-bottom:6px;\">%2</h%1>")
                             .arg(level).arg(headingText);
@@ -764,7 +776,7 @@ inline QString renderMarkdownToHtml(const QString &markdown) {
         // Blockquote > ...
         if (trimmed.startsWith(QLatin1Char('>'))) {
             flushParagraph();
-            closeLists();
+            flushListItem();
             const QString quoteBody = trimmed.mid(1).trimmed();
             html += QLatin1String("<p style=\"margin-left:18px;margin-top:4px;margin-bottom:6px;\"><i>│ ")
                   + KobrowseTextDetail::renderMarkdownInline(quoteBody)
@@ -776,32 +788,40 @@ inline QString renderMarkdownToHtml(const QString &markdown) {
             && (trimmed.at(0) == QLatin1Char('-') || trimmed.at(0) == QLatin1Char('*') || trimmed.at(0) == QLatin1Char('+'))
             && trimmed.at(1).isSpace()) {
             flushParagraph();
-            if (inOl) { html += QLatin1String("</ol>"); inOl = false; }
-            if (!inUl) { html += QLatin1String("<ul style=\"margin-top:4px;margin-bottom:8px;\">"); inUl = true; }
-            html += QLatin1String("<li>") + KobrowseTextDetail::renderMarkdownInline(trimmed.mid(2).trimmed()) + QLatin1String("</li>");
+            flushListItem();
+            listIndentPx = 10 + qMin(3, leadingSpaces / 2) * 16;
+            listPrefix = QString::fromUtf8("• ");
+            listLines << KobrowseTextDetail::renderMarkdownInline(trimmed.mid(2).trimmed());
+            hasListItem = true;
             continue;
         }
-        // Ordered list: 1. item
+        // Ordered list: 1. item (or 1) item)
         {
             int d = 0;
             while (d < trimmed.size() && trimmed.at(d).isDigit()) ++d;
             if (d > 0 && d + 1 < trimmed.size()
-                && trimmed.at(d) == QLatin1Char('.') && trimmed.at(d + 1).isSpace()) {
+                && (trimmed.at(d) == QLatin1Char('.') || trimmed.at(d) == QLatin1Char(')'))
+                && trimmed.at(d + 1).isSpace()) {
                 flushParagraph();
-                if (inUl) { html += QLatin1String("</ul>"); inUl = false; }
-                if (!inOl) { html += QLatin1String("<ol style=\"margin-top:4px;margin-bottom:8px;\">"); inOl = true; }
-                html += QLatin1String("<li>") + KobrowseTextDetail::renderMarkdownInline(trimmed.mid(d + 2).trimmed()) + QLatin1String("</li>");
+                flushListItem();
+                listIndentPx = 10 + qMin(3, leadingSpaces / 2) * 16;
+                listPrefix = QLatin1String("<b>") + trimmed.left(d) + QString(trimmed.at(d)) + QLatin1String("</b> ");
+                listLines << KobrowseTextDetail::renderMarkdownInline(trimmed.mid(d + 2).trimmed());
+                hasListItem = true;
                 continue;
             }
         }
 
-        closeLists();
-        paragraphLines << KobrowseTextDetail::renderMarkdownInline(line);
+        if (hasListItem) {
+            listLines << KobrowseTextDetail::renderMarkdownInline(trimmed);
+        } else {
+            paragraphLines << KobrowseTextDetail::renderMarkdownInline(line);
+        }
     }
 
     if (inCode) html += QLatin1String("</pre>");
     flushParagraph();
-    closeLists();
+    flushListItem();
     html += QLatin1String("</body></html>");
     return html;
 }

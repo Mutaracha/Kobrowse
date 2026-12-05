@@ -33,6 +33,9 @@
 #include <QPainterPath>
 #include <QtMath>
 #include <QTextLayout>
+#include <QAbstractTextDocumentLayout>
+#include <QTextBlock>
+#include <QTextFrame>
 #include <QTextEdit>
 #include <QTextDocument>
 #include <QTextBoundaryFinder>
@@ -1665,7 +1668,12 @@ public:
         }
         return m_text.length();
     }
+    std::function<void(const QPoint &)> onTap;
 protected:
+    void mousePressEvent(QMouseEvent *e) override {
+        if (onTap) onTap(e->pos());
+        QWidget::mousePressEvent(e);
+    }
     void paintEvent(QPaintEvent *) override {
         QPainter p(this); p.setFont(m_f); p.setPen(Qt::black);
         const int start = visibleStart();
@@ -1719,6 +1727,7 @@ public:
                         sfm.elidedText(sub, Qt::ElideMiddle, int(nameWidth())));
             p->setPen(QColor(0x00, 0x00, 0x00));
         }
+        p->setPen(QPen(QColor(150, 150, 150), 1, Qt::SolidLine, Qt::FlatCap));
         p->drawLine(o.rect.bottomLeft(), o.rect.bottomRight());
         p->restore();
     }
@@ -1899,6 +1908,10 @@ public:
         m_field = new QueryField(m_inputBar, inputFont);
         m_field->setHorizontalInset(textInset);
         m_field->setFixedHeight(barH);
+        m_field->onTap = [this](const QPoint &pos) {
+            setCursorPos(m_field->cursorAt(pos));
+            if (!isSearchKeyboardVisible()) beginInputProbe();
+        };
         top->addWidget(m_field, 1);
 
         m_nativeField = new QLineEdit(m_inputBar);
@@ -1931,6 +1944,7 @@ public:
         connect(m_backspaceBtn, &QPushButton::clicked, this, [this]() {
             if (m_nativeField->isVisible()) m_nativeField->backspace();
             else backspace();
+            if (!m_rename && !isSearchKeyboardVisible()) beginInputProbe();
         });
         top->addWidget(m_backspaceBtn);
 
@@ -1968,11 +1982,14 @@ public:
         QHBoxLayout *hintLay = new QHBoxLayout(m_hintBox);
         hintLay->setContentsMargins(textInset, qMax(10, qRound(18 * uiScale)), textInset, qMax(6, qRound(10 * uiScale)));
         hintLay->setSpacing(0);
-        m_hintLabel = new QLabel(m_hintBox);
+        m_hintLabel = new QLabel(
+            u8("Поиск не учитывает регистр. Нажмите «Поиск» на клавиатуре, чтобы начать."),
+            m_hintBox);
         m_hintLabel->setObjectName(u8("searchHintLabel"));
         QFont hintFont(face);
         hintFont.setPixelSize(qMax(13, qRound(FONT_MSG * 0.92)));
         m_hintLabel->setFont(hintFont);
+        m_hintLabel->setStyleSheet(u8("QLabel#searchHintLabel{color:#505050;background:transparent;}"));
         m_hintLabel->setWordWrap(true);
         hintLay->addWidget(m_hintLabel, 1);
         lay->addWidget(m_hintBox);
@@ -2042,6 +2059,7 @@ public:
         messageFont.setPixelSize(FONT_MSG);
         m_msg->setFont(messageFont);
         m_msg->setFixedHeight(QFontMetrics(messageFont).lineSpacing() * 2 + 4);
+        m_msg->hide();
         lay->addWidget(m_msg);
         lay->addWidget(m_kbBox);
         m_nativeSpace = new QWidget(this); m_nativeSpace->setFixedHeight(0); m_nativeSpace->hide();
@@ -2097,6 +2115,7 @@ public:
         panel->setContentsMargins(12, 10, 12, 8);
         if (m_titleRow) m_titleRow->setContentsMargins(0, 0, 0, 0);
         panel->addWidget(m_msg);
+        m_msg->show();
         m_entryPanel->setAttribute(Qt::WA_StyledBackground, true);
         m_entryPanel->setAutoFillBackground(true);
         m_entryPanel->setStyleSheet(u8("QWidget#nameEntryPanel{background:#fff;border:2px solid #000;}"));
@@ -2154,7 +2173,7 @@ protected:
         if (!m_rename) updateScopeUi();
         const int w = qMax(240, this->width() - 24);
         if (m_kbBox && m_kbLay->count() && w != m_lastKbWidth) buildKeyboard();
-        beginInputProbe();
+        if (!m_keyboardDismissed || m_rename) beginInputProbe();
     }
     void hideEvent(QHideEvent *e) override {
         m_inputTimer.stop();
@@ -2190,7 +2209,34 @@ protected:
     }
 
 private:
+    bool isSearchKeyboardVisible() const {
+        return m_nativeActive || m_systemInput || m_inputPending
+            || (m_kbBox && m_kbBox->isVisible() && m_kbLay && m_kbLay->count() > 0);
+    }
+    void dismissSearchKeyboard() {
+        if (m_rename) return;
+        m_keyboardDismissed = true;
+        m_inputTimer.stop();
+        if (m_nativeField && m_nativeField->isVisible()) {
+            m_field->setText(m_nativeField->text());
+            setCursorPos(m_nativeField->cursorPosition());
+        }
+        if ((m_inputPending || m_systemInput) && QGuiApplication::inputMethod())
+            QGuiApplication::inputMethod()->hide();
+        if (m_nativeKeyboard)
+            m_nativeKeyboard->hideKeyboard();
+        m_nativeActive = false;
+        m_inputPending = false;
+        m_systemInput = false;
+        if (m_nativeField) m_nativeField->hide();
+        if (m_nativeSpace) { m_nativeSpace->setFixedHeight(0); m_nativeSpace->hide(); }
+        if (m_menu) m_menu->hide();
+        if (m_kbBox) m_kbBox->hide();
+        if (m_field) m_field->show();
+        placeRescanMenu();
+    }
     void beginInputProbe() {
+        m_keyboardDismissed = false;
         if (m_inputPending || m_systemInput || m_nativeActive) return;
         const int initialCursor = m_cur;
         m_nativeField->setText(m_field->text()); m_nativeField->setCursorPosition(initialCursor);
@@ -2201,7 +2247,7 @@ private:
             return;
         }
         m_nativeActive = false;
-        if (!QGuiApplication::inputMethod()) { useFallbackInput(); return; }
+        if (!QGuiApplication::inputMethod() || m_inputMethodUnavailable) { useFallbackInput(); return; }
         m_inputPending = true;
         m_nativeField->setText(m_field->text()); m_nativeField->setCursorPosition(initialCursor);
         m_field->hide(); m_nativeField->show(); m_nativeField->setFocus(Qt::OtherFocusReason);
@@ -2223,7 +2269,7 @@ private:
     void finishInputProbe() {
         if (!m_inputPending) return;
         if (QGuiApplication::inputMethod() && QGuiApplication::inputMethod()->isVisible()) updateSystemInput();
-        else { m_inputPending = false; useFallbackInput(); }
+        else { m_inputPending = false; m_inputMethodUnavailable = true; useFallbackInput(); }
     }
     void useFallbackInput() {
         if (!m_kbLay->count()) buildKeyboard();
@@ -2460,7 +2506,15 @@ private:
         m_menu->raise();
         m_menu->show();
     }
-    void showMsg(const QString &s) { m_msg->setMessage(s); m_msgTimer.start(); }
+    void showMsg(const QString &s) {
+        m_msg->setMessage(s);
+        if (m_rename) {
+            m_msgTimer.start();
+        } else {
+            m_msgTimer.stop();
+            if (m_deviceStatus) m_deviceStatus->setStatusText(s);
+        }
+    }
 
     static bool isBook(const QString &path) {
         return isBookFileName(path);
@@ -2478,17 +2532,10 @@ private:
                 ? u8("ОБЛАСТЬ ПОИСКА: ТОЛЬКО КНИГИ")
                 : u8("ОБЛАСТЬ ПОИСКА: ВСЕ ФАЙЛЫ"));
         }
-        if (m_hintLabel) {
-            m_hintLabel->setText(m_booksOnly
-                ? u8("Поиск книг не учитывает регистр. Нажмите «Найти» на клавиатуре, чтобы начать.")
-                : (SHOW_HIDDEN
-                    ? u8("Поиск всех файлов (включая скрытые) не учитывает регистр. Нажмите «Найти» на клавиатуре, чтобы начать.")
-                    : u8("Поиск всех файлов (без скрытых) не учитывает регистр. Нажмите «Найти» на клавиатуре, чтобы начать.")));
-        }
     }
     void doSearch() {
         hideRescanMenu();
-        const QString q = m_field->text().trimmed();
+        const QString q = (m_nativeField && m_nativeField->isVisible() ? m_nativeField->text() : m_field->text()).trimmed();
         if (q.isEmpty()) { showMsg(u8("Введите часть названия")); return; }
         const QStringList tokens = q.split(QRegExp(u8("\\s+")), QString::SkipEmptyParts);
         m_list->clear(); m_paths.clear();
@@ -2531,6 +2578,7 @@ private:
         if (m_hintBox && !m_rename) m_hintBox->setVisible(m_paths.isEmpty());
         if (m_paths.isEmpty()) showMsg(u8("Ничего не найдено"));
         else showMsg(u8("Найдено: %1").arg(m_paths.size()));
+        dismissSearchKeyboard();
         klog(u8("ksearch results: %1").arg(m_paths.size()));
     }
     enum SearchMenuAction { SearchActClose = 0, SearchActRescanOpen = 1 };
@@ -2673,7 +2721,18 @@ private:
             break;
         case QEvent::TouchEnd:
             m_longTimer.stop();
-            if (!pts.isEmpty() && !m_moved && !m_twoFinger && !m_longFired) tapAt(p);
+            if (!pts.isEmpty() && !m_twoFinger && !m_longFired) {
+                if (!m_moved) {
+                    tapAt(p);
+                } else if (inList(m_pressPos) && m_list && m_list->verticalScrollBar()) {
+                    const int dy = p.y() - m_pressPos.y();
+                    if (qAbs(dy) > SWIPE_PX) {
+                        QScrollBar *sb = m_list->verticalScrollBar();
+                        const int step = qMax(80, m_list->viewport()->height() - 40);
+                        sb->setValue(qBound(0, sb->value() + (dy < 0 ? step : -step), sb->maximum()));
+                    }
+                }
+            }
             m_longBtn = nullptr; m_longFired = false; m_twoFinger = false;
             break;
         default:
@@ -2710,7 +2769,11 @@ private:
             }
         }
         const QPoint fp = m_field->mapFrom(this, p);
-        if (m_field->isVisible() && m_field->rect().contains(fp)) { setCursorPos(m_field->cursorAt(fp)); return; }
+        if (m_field->isVisible() && m_field->rect().contains(fp)) {
+            setCursorPos(m_field->cursorAt(fp));
+            if (!isSearchKeyboardVisible()) beginInputProbe();
+            return;
+        }
         if (m_list->isVisible()) {
             const QPoint vp = m_list->viewport()->mapFrom(this, p);
             if (m_list->viewport()->rect().contains(vp)) {
@@ -2745,7 +2808,7 @@ private:
     QPushButton *m_closeBtn = nullptr, *m_backspaceBtn = nullptr, *m_bookModeBtn = nullptr;
     QWidget *m_entryPanel = nullptr, *m_inputBar = nullptr, *m_scopeBar = nullptr, *m_hintBox = nullptr;
     QLabel *m_scopeLabel = nullptr, *m_hintLabel = nullptr;
-    bool m_booksOnly = false, m_hasSearched = false;
+    bool m_booksOnly = false, m_hasSearched = false, m_keyboardDismissed = false, m_inputMethodUnavailable = false;
     QHBoxLayout *m_titleRow = nullptr, *m_inputRow = nullptr;
     QWidget *m_kbBox = nullptr;
     QVBoxLayout *m_kbLay = nullptr;
@@ -2888,6 +2951,354 @@ static void placeConfirmationCard(QWidget *owner, QWidget *card) {
     card->setGeometry((owner->width() - w) / 2, (owner->height() - h) / 2, w, h);
 }
 
+// Поле текста с колонкой нумерации логических строк (\n), тонким серым разделителем
+// и постраничным выводом без обрезанных по вертикали строк сверху и снизу.
+class CodeTextEdit : public QTextEdit {
+public:
+    struct VisualLineSpan {
+        int top;
+        int bottom;
+        int blockNum; // >0 только у первой визуальной строки абзаца (\n), 0 у переносов
+    };
+
+    explicit CodeTextEdit(QWidget *parent = nullptr) : QTextEdit(parent) {
+        document()->setDocumentMargin(0);
+        m_gutter = new GutterWidget(this);
+        m_gutter->setObjectName(u8("textEditorGutter"));
+        connect(document(), &QTextDocument::blockCountChanged, this, [this](int) {
+            if (!m_updatingLayout) updateGutterMetrics();
+        });
+        connect(document(), &QTextDocument::contentsChanged, this, [this]() {
+            if (m_updatingLayout) return;
+            updateGutterMetrics();
+            if (m_editMode) rebuildPagination(true);
+            if (m_gutter && m_gutter->isVisible()) m_gutter->update();
+            viewport()->update();
+        });
+        connect(this, &QTextEdit::cursorPositionChanged, this, [this]() {
+            if (!m_updatingLayout && m_editMode) ensureWholeCursorLineVisible();
+        });
+        connect(verticalScrollBar(), &QScrollBar::valueChanged, this, [this](int val) {
+            if (!m_snappingScroll && val > 0) snapScrollToWholeLine(val);
+            if (m_gutter && m_gutter->isVisible()) m_gutter->update();
+            viewport()->update();
+        });
+        updateGutterMetrics();
+    }
+
+    void setLineNumbersVisible(bool visible) {
+        if (m_showLineNumbers == visible) {
+            updateGutterMetrics();
+            return;
+        }
+        m_showLineNumbers = visible;
+        updateGutterMetrics();
+        viewport()->update();
+    }
+    bool lineNumbersVisible() const { return m_showLineNumbers; }
+    int gutterWidth() const { return m_gutterW; }
+    QWidget *gutterWidget() const { return m_gutter; }
+
+    QFont gutterFont() const {
+        QFont gf = font();
+        gf.setPixelSize(qMax(11, qRound(font().pixelSize() * 0.80)));
+        gf.setBold(false);
+        return gf;
+    }
+
+    QVector<VisualLineSpan> collectVisualLines() const {
+        QVector<VisualLineSpan> out;
+        QTextDocument *doc = document();
+        if (!doc) return out;
+        QAbstractTextDocumentLayout *lay = doc->documentLayout();
+        if (!lay) return out;
+        for (QTextBlock blk = doc->begin(); blk.isValid(); blk = blk.next()) {
+            if (!blk.isVisible()) continue;
+            const QRectF br = lay->blockBoundingRect(blk);
+            const QTextLayout *tl = blk.layout();
+            const int lineCnt = tl ? tl->lineCount() : 0;
+            if (lineCnt <= 0) {
+                VisualLineSpan sp;
+                sp.top = qFloor(br.top());
+                sp.bottom = qMax(sp.top + 1, qCeil(br.bottom()));
+                sp.blockNum = blk.blockNumber() + 1;
+                out << sp;
+            } else {
+                for (int li = 0; li < lineCnt; ++li) {
+                    const QTextLine ln = tl->lineAt(li);
+                    const QRectF lr = ln.rect().translated(br.topLeft());
+                    VisualLineSpan sp;
+                    sp.top = qFloor(lr.top());
+                    sp.bottom = qMax(sp.top + 1, qCeil(lr.bottom()));
+                    sp.blockNum = (li == 0) ? (blk.blockNumber() + 1) : 0;
+                    out << sp;
+                }
+            }
+        }
+        return out;
+    }
+
+    void computeVisibleLineWindow(const QVector<VisualLineSpan> &lines, int scrollY, int vpH,
+                                  int &firstIdx, int &lastIdx) const {
+        firstIdx = -1;
+        lastIdx = -1;
+        if (lines.isEmpty() || vpH <= 0) return;
+        for (int i = 0; i < lines.size(); ++i) {
+            if (lines.at(i).top >= scrollY - 1) {
+                firstIdx = i;
+                break;
+            }
+            if (lines.at(i).top < scrollY && lines.at(i).bottom > scrollY + vpH) {
+                firstIdx = i;
+                lastIdx = i;
+                return;
+            }
+        }
+        if (firstIdx < 0) return;
+        lastIdx = firstIdx - 1;
+        for (int i = firstIdx; i < lines.size(); ++i) {
+            if (lines.at(i).bottom <= scrollY + vpH + 1) lastIdx = i;
+            else break;
+        }
+        if (lastIdx < firstIdx) lastIdx = firstIdx;
+    }
+
+    void rebuildPagination(bool editMode) {
+        if (m_updatingLayout) return;
+        m_updatingLayout = true;
+        m_editMode = editMode;
+        document()->setDocumentMargin(0);
+        updateGutterMetrics();
+
+        const int vpW = qMax(40, viewport()->width());
+        const int vpH = qMax(40, viewport()->height());
+        QTextFrame *root = document()->rootFrame();
+        QTextFrameFormat fmt = root->frameFormat();
+        fmt.setTopMargin(0);
+        fmt.setLeftMargin(0);
+        fmt.setRightMargin(0);
+        fmt.setBottomMargin(0);
+        root->setFrameFormat(fmt);
+        document()->setTextWidth(vpW);
+
+        const QVector<VisualLineSpan> lines = collectVisualLines();
+        m_pageOffsets.clear();
+        if (lines.isEmpty()) {
+            m_pageOffsets << 0;
+        } else {
+            int idx = 0;
+            while (idx < lines.size()) {
+                const int pageTop = qMax(0, lines.at(idx).top);
+                int endIdx = idx;
+                while (endIdx + 1 < lines.size() && lines.at(endIdx + 1).bottom - pageTop <= vpH)
+                    ++endIdx;
+                m_pageOffsets << pageTop;
+                idx = endIdx + 1;
+            }
+        }
+
+        const int bottomPad = editMode ? qMax(24, vpH / 2) : vpH;
+        if (m_pageOffsets.size() > 1 || editMode) {
+            fmt.setBottomMargin(bottomPad);
+            root->setFrameFormat(fmt);
+            document()->setTextWidth(vpW);
+        }
+        m_updatingLayout = false;
+        if (m_gutter && m_gutter->isVisible()) m_gutter->update();
+        viewport()->update();
+    }
+
+    int pageCount() const { return qMax(1, m_pageOffsets.size()); }
+
+    int currentPageIndex() const {
+        if (m_pageOffsets.isEmpty()) return 0;
+        const int val = verticalScrollBar() ? verticalScrollBar()->value() : 0;
+        int cur = 0;
+        for (int i = 0; i < m_pageOffsets.size(); ++i) {
+            if (m_pageOffsets.at(i) <= val + 2) cur = i;
+            else break;
+        }
+        return cur;
+    }
+
+    void goToPage(int pageIdx) {
+        if (m_pageOffsets.isEmpty() || !verticalScrollBar()) return;
+        const int clamped = qBound(0, pageIdx, m_pageOffsets.size() - 1);
+        m_snappingScroll = true;
+        verticalScrollBar()->setValue(m_pageOffsets.at(clamped));
+        m_snappingScroll = false;
+        if (m_gutter && m_gutter->isVisible()) m_gutter->update();
+        viewport()->update();
+    }
+
+    void ensureWholeCursorLineVisible() {
+        QScrollBar *sb = verticalScrollBar();
+        if (!sb) return;
+        const QTextCursor cur = textCursor();
+        const QTextBlock blk = cur.block();
+        if (!blk.isValid() || !document() || !document()->documentLayout()) return;
+        const QRectF br = document()->documentLayout()->blockBoundingRect(blk);
+        const QTextLayout *tl = blk.layout();
+        QRectF lr = br;
+        if (tl && tl->lineCount() > 0) {
+            QTextLine ln = tl->lineForTextPosition(cur.positionInBlock());
+            if (!ln.isValid()) ln = tl->lineAt(tl->lineCount() - 1);
+            lr = ln.rect().translated(br.topLeft());
+        }
+        const int lineTop = qMax(0, qFloor(lr.top()));
+        const int lineBottom = qMax(lineTop + 1, qCeil(lr.bottom()));
+        const int scrollY = sb->value();
+        const int vpH = qMax(40, viewport()->height());
+        if (lineTop < scrollY) {
+            m_snappingScroll = true;
+            sb->setValue(lineTop);
+            m_snappingScroll = false;
+        } else if (lineBottom > scrollY + vpH) {
+            const QVector<VisualLineSpan> lines = collectVisualLines();
+            int target = lineTop;
+            for (int i = 0; i < lines.size(); ++i) {
+                if (lines.at(i).top <= lineTop && lineBottom - lines.at(i).top <= vpH) {
+                    target = qMax(0, lines.at(i).top);
+                    break;
+                }
+            }
+            m_snappingScroll = true;
+            sb->setValue(qBound(0, target, sb->maximum()));
+            m_snappingScroll = false;
+        }
+    }
+
+    void updateGutterMetrics() {
+        const double sc = SCREEN_DPI / 300.0;
+        m_vPad = qMax(6, qRound(8 * sc));
+        m_hPad = qMax(8, qRound(10 * sc));
+        m_leftPad = qMax(4, qRound(6 * sc));
+        m_sepGap = qMax(4, qRound(6 * sc));
+        m_textGap = qMax(5, qRound(7 * sc));
+        if (m_showLineNumbers) {
+            const QFontMetrics gfm(gutterFont());
+            int digitW = 0;
+            for (char d = '0'; d <= '9'; ++d) digitW = qMax(digitW, gfm.width(QLatin1Char(d)));
+            const int digits = qMax(2, QString::number(qMax(1, document() ? document()->blockCount() : 1)).size());
+            m_gutterW = m_leftPad + digits * digitW + m_sepGap + 1;
+            setViewportMargins(m_gutterW + m_textGap, m_vPad, m_hPad, m_vPad);
+            placeGutter();
+            if (m_gutter) m_gutter->show();
+        } else {
+            m_gutterW = 0;
+            setViewportMargins(m_hPad, m_vPad, m_hPad, m_vPad);
+            if (m_gutter) m_gutter->hide();
+        }
+    }
+
+protected:
+    void resizeEvent(QResizeEvent *e) override {
+        QTextEdit::resizeEvent(e);
+        placeGutter();
+        rebuildPagination(m_editMode);
+    }
+
+    void paintEvent(QPaintEvent *e) override {
+        QTextEdit::paintEvent(e);
+        const int vpW = viewport()->width();
+        const int vpH = viewport()->height();
+        if (vpW <= 0 || vpH <= 0) return;
+        const int scrollY = verticalScrollBar() ? verticalScrollBar()->value() : 0;
+        const QVector<VisualLineSpan> lines = collectVisualLines();
+        int firstIdx = -1, lastIdx = -1;
+        computeVisibleLineWindow(lines, scrollY, vpH, firstIdx, lastIdx);
+        QPainter mask(viewport());
+        if (firstIdx < 0 || lastIdx < firstIdx) {
+            mask.fillRect(0, 0, vpW, vpH, Qt::white);
+            return;
+        }
+        const int clipTop = qMax(0, lines.at(firstIdx).top - scrollY);
+        const int clipBottom = qMin(vpH, lines.at(lastIdx).bottom - scrollY);
+        if (clipTop > 0)
+            mask.fillRect(0, 0, vpW, clipTop, Qt::white);
+        if (clipBottom < vpH && !(firstIdx == lastIdx && lines.at(firstIdx).bottom - lines.at(firstIdx).top > vpH))
+            mask.fillRect(0, clipBottom, vpW, vpH - clipBottom, Qt::white);
+    }
+
+private:
+    class GutterWidget : public QWidget {
+    public:
+        explicit GutterWidget(CodeTextEdit *owner) : QWidget(owner), m_owner(owner) {
+            setAttribute(Qt::WA_TransparentForMouseEvents, true);
+        }
+    protected:
+        void paintEvent(QPaintEvent *) override {
+            if (m_owner) m_owner->paintGutter(this);
+        }
+    private:
+        CodeTextEdit *m_owner;
+    };
+
+    void placeGutter() {
+        if (!m_gutter || m_gutterW <= 0) return;
+        m_gutter->setGeometry(0, 2, m_gutterW, qMax(1, height() - 3));
+    }
+
+    void snapScrollToWholeLine(int val) {
+        QScrollBar *sb = verticalScrollBar();
+        if (!sb) return;
+        const QVector<VisualLineSpan> lines = collectVisualLines();
+        if (lines.isEmpty()) return;
+        int bestTop = lines.first().top;
+        int bestDist = qAbs(val - bestTop);
+        for (int i = 1; i < lines.size(); ++i) {
+            const int t = lines.at(i).top;
+            const int d = qAbs(val - t);
+            if (d < bestDist) {
+                bestDist = d;
+                bestTop = t;
+            }
+        }
+        const int snapped = qBound(0, bestTop, sb->maximum());
+        if (snapped != val) {
+            m_snappingScroll = true;
+            sb->setValue(snapped);
+            m_snappingScroll = false;
+        }
+    }
+
+    void paintGutter(QWidget *g) {
+        QPainter p(g);
+        p.fillRect(g->rect(), Qt::white);
+        p.setPen(QPen(QColor(150, 150, 150), 1, Qt::SolidLine, Qt::FlatCap));
+        p.drawLine(g->width() - 1, 0, g->width() - 1, g->height());
+
+        const int vpH = viewport()->height();
+        if (vpH <= 0) return;
+        const int scrollY = verticalScrollBar() ? verticalScrollBar()->value() : 0;
+        const QVector<VisualLineSpan> lines = collectVisualLines();
+        int firstIdx = -1, lastIdx = -1;
+        computeVisibleLineWindow(lines, scrollY, vpH, firstIdx, lastIdx);
+        if (firstIdx < 0 || lastIdx < firstIdx) return;
+
+        const int vpOffsetY = viewport()->mapTo(g, QPoint(0, 0)).y();
+        const int numW = qMax(1, g->width() - 1 - m_leftPad - m_sepGap);
+        p.setFont(gutterFont());
+        p.setPen(QColor(110, 110, 110));
+        for (int i = firstIdx; i <= lastIdx; ++i) {
+            const VisualLineSpan &sp = lines.at(i);
+            if (sp.blockNum <= 0) continue;
+            const int y = vpOffsetY + (sp.top - scrollY);
+            const int h = qMax(1, sp.bottom - sp.top);
+            p.drawText(QRect(m_leftPad, y, numW, h), Qt::AlignRight | Qt::AlignVCenter,
+                       QString::number(sp.blockNum));
+        }
+    }
+
+    GutterWidget *m_gutter = nullptr;
+    QVector<int> m_pageOffsets;
+    bool m_showLineNumbers = true;
+    bool m_editMode = false;
+    bool m_updatingLayout = false;
+    bool m_snappingScroll = false;
+    int m_gutterW = 0, m_vPad = 8, m_hPad = 10, m_leftPad = 6, m_sepGap = 6, m_textGap = 7;
+};
+
 // Встроенное окно просмотра и редактирования текстовых файлов (.txt, .log, .md, .json, .ini и др.).
 class TextEditorWindow : public QWidget {
 #ifdef KOBROWSE_SETTINGS_TEST
@@ -3010,7 +3421,7 @@ public:
 
         lay->addWidget(m_header);
 
-        m_editor = new QTextEdit(this);
+        m_editor = new CodeTextEdit(this);
         m_editor->setObjectName(u8("textEditorView"));
         m_editor->setAcceptRichText(false);
         m_editor->setWordWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
@@ -3019,7 +3430,7 @@ public:
         m_editor->setFrameShape(QFrame::NoFrame);
         m_editor->setStyleSheet(u8(
             "QTextEdit#textEditorView{background:white;color:black;border-top:2px solid black;"
-            "border-bottom:1px solid black;padding:10px;}"));
+            "border-bottom:1px solid black;padding:0px;}"));
         applyDocumentFont();
         connect(m_editor, &QTextEdit::textChanged, this, [this]() {
             if (m_syncingEditor || !m_editMode) return;
@@ -3235,16 +3646,15 @@ public:
         if (m_nextPage) m_nextPage->setVisible(!m_editMode);
         if (m_editMode) {
             m_editor->setReadOnly(false);
-            m_editor->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
             refreshDocumentContent(false);
             QTextCursor cur = m_editor->textCursor();
             cur.movePosition(QTextCursor::Start);
             m_editor->setTextCursor(cur);
             activateEditorKeyboard();
+            m_editor->rebuildPagination(true);
         } else {
             deactivateEditorKeyboard();
             m_editor->setReadOnly(true);
-            m_editor->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
             refreshDocumentContent(false);
         }
         updateHeaderAndFooter();
@@ -3269,7 +3679,10 @@ protected:
         } else if (m_editMode) {
             activateEditorKeyboard();
         }
-        QTimer::singleShot(0, this, [this]() { updatePagination(); });
+        QTimer::singleShot(0, this, [this]() {
+            if (m_editor) m_editor->rebuildPagination(m_editMode);
+            updatePagination();
+        });
     }
 
     void hideEvent(QHideEvent *e) override {
@@ -3312,6 +3725,7 @@ protected:
                 if (w != m_lastKbWidth) buildFallbackKeyboard();
             }
         }
+        if (m_editor) m_editor->rebuildPagination(m_editMode);
         updateHeaderAndFooter();
         updatePagination();
     }
@@ -3350,21 +3764,27 @@ private:
         docFont.setStretch(QFont::Unstretched);
         m_editor->setFont(docFont);
         m_editor->document()->setDefaultFont(docFont);
+        m_editor->updateGutterMetrics();
     }
 
     void refreshDocumentContent(bool keepScrollRatio) {
-        QScrollBar *bar = m_editor->verticalScrollBar();
-        const double ratio = (keepScrollRatio && bar && bar->maximum() > 0)
-            ? double(bar->value()) / double(bar->maximum()) : 0.0;
+        const int prevPage = m_editor ? m_editor->currentPageIndex() : 0;
+        const int prevCount = m_editor ? m_editor->pageCount() : 1;
+        const bool renderedMd = (!m_editMode && m_isMarkdown && m_renderMarkdown);
         m_syncingEditor = true;
-        if (!m_editMode && m_isMarkdown && m_renderMarkdown) {
+        m_editor->setLineNumbersVisible(!renderedMd);
+        if (renderedMd) {
             m_editor->setHtml(renderMarkdownToHtml(m_rawText));
         } else {
             m_editor->setPlainText(m_rawText);
         }
         m_syncingEditor = false;
-        if (bar) {
-            bar->setValue(keepScrollRatio && bar->maximum() > 0 ? qRound(ratio * bar->maximum()) : 0);
+        m_editor->rebuildPagination(m_editMode);
+        if (keepScrollRatio && prevCount > 1 && m_editor->pageCount() > 1) {
+            const int targetPage = qRound(double(prevPage) * double(m_editor->pageCount() - 1) / double(prevCount - 1));
+            m_editor->goToPage(targetPage);
+        } else {
+            m_editor->goToPage(0);
         }
         updatePagination();
     }
@@ -3404,24 +3824,24 @@ private:
 
     void updatePagination() {
         if (!m_pageLabel || !m_prevPage || !m_nextPage || !m_editor) return;
-        QScrollBar *bar = m_editor->verticalScrollBar();
-        const int step = qMax(1, bar ? bar->pageStep() : m_editor->viewport()->height());
-        const int maxVal = qMax(0, bar ? bar->maximum() : 0);
-        const int val = qBound(0, bar ? bar->value() : 0, maxVal);
-        const int totalPages = maxVal <= 0 ? 1 : ((maxVal + step - 1) / step + 1);
-        const int curPage = maxVal <= 0 ? 1 : qMin(totalPages, (val + step / 2) / step + 1);
-        m_pageLabel->setText(u8("%1 / %2").arg(curPage).arg(totalPages));
-        m_prevPage->setEnabled(val > 0);
-        m_nextPage->setEnabled(val < maxVal);
+        const int totalPages = m_editor->pageCount();
+        const int curIdx = qBound(0, m_editor->currentPageIndex(), totalPages - 1);
+        const QFontMetrics pfm(m_pageLabel->font());
+        int digitW = 0;
+        for (char d = '0'; d <= '9'; ++d) digitW = qMax(digitW, pfm.width(QLatin1Char(d)));
+        const int digits = QString::number(totalPages).size();
+        m_pageLabel->setFixedWidth(2 * digits * digitW + pfm.width(u8(" / ")) + 4);
+        m_pageLabel->setText(u8("%1 / %2").arg(curIdx + 1).arg(totalPages));
+        m_prevPage->setEnabled(curIdx > 0);
+        m_nextPage->setEnabled(curIdx + 1 < totalPages);
     }
 
     void turnPage(int direction) {
         if (!m_editor || !direction) return;
-        QScrollBar *bar = m_editor->verticalScrollBar();
-        if (!bar) return;
-        const int overlap = QFontMetrics(m_editor->font()).lineSpacing() * 2;
-        const int step = qMax(40, m_editor->viewport()->height() - overlap);
-        bar->setValue(qBound(0, bar->value() + direction * step, bar->maximum()));
+        m_editor->rebuildPagination(m_editMode);
+        const int totalPages = m_editor->pageCount();
+        const int nextIdx = qBound(0, m_editor->currentPageIndex() + (direction > 0 ? 1 : -1), totalPages - 1);
+        m_editor->goToPage(nextIdx);
         updatePagination();
     }
 
@@ -3623,8 +4043,7 @@ private:
     }
     bool inEditorArea(const QPoint &p) const {
         if (!m_editor || !m_editor->isVisible()) return false;
-        const QPoint vp = m_editor->viewport()->mapFrom(this, p);
-        return m_editor->viewport()->rect().contains(vp);
+        return m_editor->rect().contains(m_editor->mapFrom(this, p));
     }
 
     bool handleTouch(QEvent *e) {
@@ -3752,7 +4171,7 @@ private:
     QPushButton *m_mdToggleBtn = nullptr;
     QPushButton *m_editBtn = nullptr;
     QPushButton *m_saveBtn = nullptr;
-    QTextEdit *m_editor = nullptr;
+    CodeTextEdit *m_editor = nullptr;
     FooterNotice *m_notice = nullptr;
     QWidget *m_footer = nullptr;
     ChromeButton *m_prevPage = nullptr;

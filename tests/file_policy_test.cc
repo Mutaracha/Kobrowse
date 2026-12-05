@@ -1012,10 +1012,20 @@ int main(int argc, char **argv) {
         const QString html = renderMarkdownToHtml(QString::fromUtf8(
             "# Заголовок\n\nТекст с **жирным**, *курсивом* и `<script>`.\n\n- Пункт 1\n- Пункт 2\n\n```sh\necho <ok>\n```\n"));
         require(html.contains("</h1>") && html.contains("<b>") && html.contains("<i>")
-                && html.contains("</ul>") && html.contains("</pre>")
+                && html.contains(QString::fromUtf8("• Пункт 1")) && html.contains("</pre>")
                 && html.contains("&lt;script&gt;") && html.contains("&lt;ok&gt;")
                 && !html.contains("<script>"),
                 "renderMarkdownToHtml formats Markdown and escapes raw HTML");
+
+        const QString orderedMd = renderMarkdownToHtml(QString::fromUtf8(
+            "5. **Повторные проверки в одном окне / режиме**\n"
+            "   вторая строка описания пятого пункта\n"
+            "6. **Рефакторинг**\n"));
+        require(orderedMd.contains(QString::fromUtf8("<b>5.</b> "))
+                && orderedMd.contains(QString::fromUtf8("<b>6.</b> "))
+                && orderedMd.contains(QString::fromUtf8("вторая строка описания пятого пункта"))
+                && !orderedMd.contains("margin-left:-"),
+                "renderMarkdownToHtml preserves explicit ordered item numbers across continuations without negative margins");
     }
 
     QTextStream(stdout) << "Filesystem tests passed\n";

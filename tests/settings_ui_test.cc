@@ -485,12 +485,13 @@ class SettingsUiTest {
         QTreeWidgetItem *searchRow = new QTreeWidgetItem(search->m_list, QStringList() << "unindexed-book.epub");
         search->openResult(searchRow);
         require(search->isVisible() && browser->isVisible()
-                && search->m_msg->text() == bookNotInLibraryMessage()
+                && !search->m_msg->isVisible()
+                && search->m_deviceStatus->statusText() == bookNotInLibraryMessage()
                 && search->m_actions->isVisible()
                 && search->m_actions->topLevelItemCount() == 3
                 && search->m_actions->topLevelItem(0)->text(0) == QString::fromUtf8("Обновить библиотеку и открыть")
-                && search->m_actions->geometry().bottom() < search->m_msg->mapTo(search, QPoint(0, 0)).y(),
-                "search shows rescan menu above footer and keyboard when book is missing in library");
+                && search->m_actions->geometry().bottom() <= search->height() - GAP,
+                "search shows status in top DeviceStatusBar, hides bottom m_msg, and places rescan menu within bounds");
 
         // Failed reopen after rescan restores both browser and search in z-order.
         const QRect searchRescanItem = search->m_actions->visualItemRect(search->m_actions->topLevelItem(0));
@@ -648,24 +649,44 @@ class SettingsUiTest {
         require(g_editor.isNull() && browser->isVisible() && !browser->m_booksModified,
                 "closing clean text editor returns to browser without marking books modified");
 
-        // 2. Markdown (.md) rendered view, raw toggle, and unsaved-changes confirmation (Cancel left, Confirm right).
+        // 2. Markdown (.md) rendered view (including explicit ordered 5./6. numbering without left clipping),
+        // raw toggle with line-number gutter, and unsaved-changes confirmation (Cancel left, Confirm right).
         const QString mdPath = workDir + "/readme.md";
         QFile mdFile(mdPath);
         require(mdFile.open(QIODevice::WriteOnly | QIODevice::Truncate), "create md fixture");
-        mdFile.write("# Заголовок MD\n\nПункт **важный**\n");
+        mdFile.write("# Заголовок MD\n\n"
+                     "5. **Повторные проверки в одном окне**\n"
+                     "   дополнительная строка пятого пункта\n"
+                     "6. **Рефакторинг**\n");
         mdFile.close();
         browser->load();
         browser->openFile(mdPath);
         QApplication::processEvents();
         require(!g_editor.isNull() && g_editor->isVisible() && !g_editor->m_editMode
                 && g_editor->m_mdToggleBtn->isVisible() && g_editor->m_renderMarkdown
+                && !g_editor->m_editor->lineNumbersVisible()
+                && !g_editor->m_editor->gutterWidget()->isVisible()
+                && g_editor->m_editor->toPlainText().contains(QString::fromUtf8("5. Повторные проверки"))
+                && g_editor->m_editor->toPlainText().contains(QString::fromUtf8("6. Рефакторинг"))
                 && bookOpenerCalls == 0,
-                "opening .md starts in rendered Markdown view mode without invoking book reader");
+                "opening .md renders explicit 5./6. ordered numbers without line-number gutter or invoking book reader");
+        for (QTextBlock blk = g_editor->m_editor->document()->begin(); blk.isValid(); blk = blk.next()) {
+            const QRectF br = g_editor->m_editor->document()->documentLayout()->blockBoundingRect(blk);
+            if (const QTextLayout *tl = blk.layout()) {
+                for (int li = 0; li < tl->lineCount(); ++li) {
+                    require(tl->lineAt(li).rect().translated(br.topLeft()).left() >= -0.5,
+                            "rendered Markdown lines never extend into negative left margin where numbers clip");
+                }
+            }
+        }
         g_editor->m_mdToggleBtn->click();
-        require(!g_editor->m_renderMarkdown && g_editor->m_editor->toPlainText().contains("# Заголовок MD"),
-                "Markdown toggle switches to raw source view");
+        require(!g_editor->m_renderMarkdown && g_editor->m_editor->toPlainText().contains("# Заголовок MD")
+                && g_editor->m_editor->lineNumbersVisible()
+                && g_editor->m_editor->gutterWidget()->isVisible(),
+                "Markdown toggle switches to raw source view and shows line-number gutter");
         g_editor->m_editBtn->click();
-        require(g_editor->m_editMode, "Edit button enters edit mode");
+        require(g_editor->m_editMode && g_editor->m_editor->lineNumbersVisible(),
+                "Edit button enters edit mode and keeps line-number gutter visible");
         g_editor->insertEditorText(QString::fromUtf8("Дополнение\n"));
         require(g_editor->m_dirty, "unsaved edit sets dirty state");
         g_editor->requestClose();
@@ -696,6 +717,84 @@ class SettingsUiTest {
                 && !g_editor->saveDocument(),
                 "protected .adds log opens strictly read-only when allow_adds_edit is off");
         g_editor->requestClose();
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+
+        // 3b. Line-number gutter (logical lines across soft wraps + 1px grey divider + compact gap)
+        // and unclipped whole-line pagination at top and bottom of viewport.
+        const QString pagedLog = workDir + "/wrapped-paged.log";
+        QFile pagedFixture(pagedLog);
+        require(pagedFixture.open(QIODevice::WriteOnly | QIODevice::Truncate), "create wrapped-paged log fixture");
+        QByteArray pagedBytes;
+        pagedBytes += QString::fromUtf8(
+            "Первая очень длинная логическая строка лога для проверки мягкого переноса слов без повторной нумерации продолжений в колонке слева ").repeated(3).toUtf8() + "\n";
+        pagedBytes += "\n"; // empty line 2
+        for (int ln = 3; ln <= 55; ++ln) {
+            pagedBytes += QString::fromUtf8("Строка журнала номер %1 с данными проверки целых строк на странице\n").arg(ln).toUtf8();
+        }
+        pagedFixture.write(pagedBytes);
+        pagedFixture.close();
+        browser->load();
+        browser->openFile(pagedLog);
+        QApplication::processEvents();
+        require(!g_editor.isNull() && g_editor->isVisible()
+                && g_editor->m_editor->lineNumbersVisible()
+                && g_editor->m_editor->gutterWidget()->isVisible(),
+                "plain .log opens with visible line-number gutter");
+        {
+            CodeTextEdit *ce = g_editor->m_editor;
+            ce->rebuildPagination(false);
+            const QVector<CodeTextEdit::VisualLineSpan> spans = ce->collectVisualLines();
+            require(spans.size() > 56 && spans.at(0).blockNum == 1 && spans.at(1).blockNum == 0,
+                    "first wrapped paragraph assigns line number 1 only to first visual line and 0 to wrapped continuations");
+            bool sawEmptyLine2 = false, sawLine3 = false;
+            for (const CodeTextEdit::VisualLineSpan &sp : spans) {
+                if (sp.blockNum == 2) sawEmptyLine2 = true;
+                if (sp.blockNum == 3) sawLine3 = true;
+            }
+            require(sawEmptyLine2 && sawLine3, "empty newline block and subsequent line receive sequential logical numbers");
+
+            QWidget *gutter = ce->gutterWidget();
+            const int textGap = ce->viewport()->geometry().left() - gutter->geometry().right() - 1;
+            require(gutter->width() > 20 && textGap >= 3 && textGap <= 16,
+                    "gutter leaves a compact gap before document text");
+            QImage gutterImg(gutter->size(), QImage::Format_ARGB32);
+            gutterImg.fill(Qt::white);
+            gutter->render(&gutterImg);
+            const QColor sepColor = QColor::fromRgba(gutterImg.pixel(gutter->width() - 1, gutter->height() / 2));
+            require(sepColor.red() == 150 && sepColor.green() == 150 && sepColor.blue() == 150,
+                    "gutter draws thin grey (150,150,150) vertical separator on its right edge");
+
+            require(ce->pageCount() >= 2, "multi-line fixture spans multiple whole-line pages");
+            for (int pg = 0; pg < ce->pageCount(); ++pg) {
+                ce->goToPage(pg);
+                QApplication::processEvents();
+                const int vpW = ce->viewport()->width();
+                const int vpH = ce->viewport()->height();
+                const int scrollY = ce->verticalScrollBar()->value();
+                const QVector<CodeTextEdit::VisualLineSpan> pageSpans = ce->collectVisualLines();
+                int firstIdx = -1, lastIdx = -1;
+                ce->computeVisibleLineWindow(pageSpans, scrollY, vpH, firstIdx, lastIdx);
+                require(firstIdx >= 0 && lastIdx >= firstIdx
+                        && pageSpans.at(firstIdx).top >= scrollY - 1
+                        && pageSpans.at(lastIdx).bottom <= scrollY + vpH + 1,
+                        "every page aligns cleanly to whole visual lines without top or bottom overhang");
+                const int clipBottom = qMin(vpH, pageSpans.at(lastIdx).bottom - scrollY);
+                if (clipBottom < vpH) {
+                    QImage edImg(ce->size(), QImage::Format_ARGB32);
+                    edImg.fill(Qt::white);
+                    ce->render(&edImg);
+                    const QPoint vpOrigin = ce->viewport()->mapTo(ce, QPoint(0, 0));
+                    for (int y = clipBottom + 1; y < vpH; ++y) {
+                        for (int x = 4; x < vpW - 4; x += 12) {
+                            const QColor px = QColor::fromRgba(edImg.pixel(vpOrigin.x() + x, vpOrigin.y() + y));
+                            require(px.red() == 255 && px.green() == 255 && px.blue() == 255,
+                                    "bottom margin below last complete line contains zero clipped glyph pixels");
+                        }
+                    }
+                }
+            }
+        }
+        g_editor->close();
         QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
 
         // 4. Large text file (> 200 KB) asks confirmation before loading.
@@ -838,39 +937,76 @@ class SettingsUiTest {
         search->resize(768, 1024);
         search->show();
         QApplication::processEvents();
+        const QString initialHint = search->m_hintLabel->text();
         require(search->m_deviceStatus != nullptr && search->m_deviceStatus->isVisible()
+                && !search->m_msg->isVisible()
                 && search->m_title->text() == QString::fromUtf8("Поиск")
                 && search->m_closeBtn != nullptr && search->m_closeBtn->objectName() == "closeSearch"
                 && search->m_backspaceBtn != nullptr && search->m_backspaceBtn->property("role").toString() == "DB"
                 && search->m_bookModeBtn != nullptr && search->m_bookModeBtn->property("role").toString() == "Book"
                 && !search->m_booksOnly
                 && search->m_scopeLabel->text() == QString::fromUtf8("ОБЛАСТЬ ПОИСКА: ВСЕ ФАЙЛЫ")
-                && search->m_hintLabel->text().contains(QString::fromUtf8("включая скрытые")),
-                "SearchWindow starts with DeviceStatusBar, Поиск header, book mode button, and all-files scope");
+                && !initialHint.isEmpty()
+                && search->m_hintLabel->styleSheet().contains("#505050"),
+                "SearchWindow starts with DeviceStatusBar, hidden bottom m_msg, dark-grey static hint, and all-files scope");
+
+        // Force fallback keyboard visible, then verify search auto-hides keyboard and tapping field reopens it.
+        search->finishInputProbe();
+        QApplication::processEvents();
+        require(search->m_kbBox->isVisible() && search->isSearchKeyboardVisible(),
+                "fallback keyboard visible before running search");
 
         search->m_field->setText(QString::fromUtf8("searchable"));
         search->doSearch();
+        QApplication::processEvents();
         require(search->m_paths.contains(epubInDir) && search->m_paths.contains(jsonPath)
                 && search->m_paths.contains(iniPath) && search->m_paths.contains(imgInSub)
                 && search->m_paths.contains(hiddenSearchFile)
-                && !search->m_hintBox->isVisible(),
-                "all-files search with SHOW_HIDDEN=true finds books, .json, .ini, images, and hidden files");
+                && !search->m_hintBox->isVisible()
+                && !search->m_msg->isVisible()
+                && search->m_deviceStatus->statusText() == QString::fromUtf8("Найдено: %1").arg(search->m_paths.size())
+                && !search->m_kbBox->isVisible() && !search->isSearchKeyboardVisible(),
+                "all-files search reports Найдено: N in top DeviceStatusBar, hides bottom m_msg, and auto-hides keyboard");
+
+        // Verify search result rows draw grey (150,150,150) horizontal divider matching KobrowseWindow.
+        {
+            require(search->m_list->topLevelItemCount() >= 2, "at least two search rows to verify divider");
+            const QRect row0 = search->m_list->visualItemRect(search->m_list->topLevelItem(0));
+            QImage listImg(search->m_list->viewport()->size(), QImage::Format_ARGB32);
+            listImg.fill(Qt::white);
+            search->m_list->viewport()->render(&listImg);
+            const QColor divPx = QColor::fromRgba(listImg.pixel(row0.width() / 2, row0.bottom()));
+            require(divPx.red() == 150 && divPx.green() == 150 && divPx.blue() == 150,
+                    "search result rows draw grey (150,150,150) bottom divider instead of black");
+        }
+
+        // Tapping query field reopens dismissed keyboard.
+        const QPoint fieldTap = search->m_field->mapTo(search, search->m_field->rect().center());
+        touchSearch(*search, QEvent::TouchBegin, fieldTap);
+        touchSearch(*search, QEvent::TouchEnd, fieldTap);
+        if (search->m_inputPending) search->finishInputProbe();
+        QApplication::processEvents();
+        require(search->m_kbBox->isVisible() && search->isSearchKeyboardVisible(),
+                "tapping search input field reopens dismissed keyboard");
 
         SHOW_HIDDEN = false;
         search->updateScopeUi();
-        require(search->m_hintLabel->text().contains(QString::fromUtf8("без скрытых")),
-                "search hint reflects SHOW_HIDDEN=false");
+        require(search->m_hintLabel->text() == initialHint,
+                "search hint remains static when SHOW_HIDDEN changes");
         search->doSearch();
         require(search->m_paths.contains(epubInDir) && search->m_paths.contains(jsonPath)
-                && !search->m_paths.contains(hiddenSearchFile),
-                "all-files search with SHOW_HIDDEN=false omits hidden paths");
+                && !search->m_paths.contains(hiddenSearchFile)
+                && !search->m_kbBox->isVisible(),
+                "all-files search with SHOW_HIDDEN=false omits hidden paths and auto-hides keyboard again");
 
         search->m_bookModeBtn->click();
         require(search->m_booksOnly
                 && search->m_bookModeBtn->property("locked").toBool()
                 && search->m_scopeLabel->text() == QString::fromUtf8("ОБЛАСТЬ ПОИСКА: ТОЛЬКО КНИГИ")
+                && search->m_hintLabel->text() == initialHint
+                && search->m_deviceStatus->statusText() == QString::fromUtf8("Найдено: 1")
                 && search->m_paths.size() == 1 && search->m_paths.at(0) == epubInDir,
-                "toggling book mode updates scope bar and filters results to books only");
+                "toggling book mode keeps hint static, updates header count, and filters results to books only");
 
         // Switch back to all-files and tap non-book results: .json opens TextEditorWindow and reveals parent folder;
         // .png reveals parent folder in KobrowseWindow without invoking book reader.
