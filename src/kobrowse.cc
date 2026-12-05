@@ -4454,8 +4454,7 @@ private:
         m_confirm->show(); m_confirm->raise();
     }
     void requestCloseBrowser() {
-        if (m_busy || m_paste || m_zip || m_zipExtract) return;
-        if (m_booksModified) {
+        if (m_booksModified && !m_busy && !m_paste && !m_zip && !m_zipExtract) {
             m_pendingDelete = 11;
             showConfirmation(u8("Файлы книг были изменены.\nОбновить библиотеку устройства?"),
                              u8("Обновить"), u8("Отмена"));
