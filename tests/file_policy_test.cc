@@ -997,8 +997,8 @@ int main(int argc, char **argv) {
 
         const QString html = renderMarkdownToHtml(QString::fromUtf8(
             "# Заголовок\n\nТекст с **жирным**, *курсивом* и `<script>`.\n\n- Пункт 1\n- Пункт 2\n\n```sh\necho <ok>\n```\n"));
-        require(html.contains("<h1>") && html.contains("<b>") && html.contains("<i>")
-                && html.contains("<ul>") && html.contains("<pre>")
+        require(html.contains("</h1>") && html.contains("<b>") && html.contains("<i>")
+                && html.contains("</ul>") && html.contains("</pre>")
                 && html.contains("&lt;script&gt;") && html.contains("&lt;ok&gt;")
                 && !html.contains("<script>"),
                 "renderMarkdownToHtml formats Markdown and escapes raw HTML");
