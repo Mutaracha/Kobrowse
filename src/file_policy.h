@@ -13,12 +13,14 @@
 #include <sys/stat.h>
 #include <cerrno>
 #include "file_kind.h"
+#include "index_filter.h"
 #include "operation_cancel.h"
 
 // Qt on some Kobo firmware omits entries even with QDir::Hidden. Supplement
 // the Qt listing from readdir only when hidden items are requested. Never use
 // Nickel's book-index exclusion rules to filter filesystem browsing.
 inline QFileInfoList browserQtEntries(const QDir &dir, bool showHidden) {
+    KobrowseDirBypassScope bypass;
     QDir::Filters filters = QDir::AllEntries | QDir::NoDotAndDotDot | QDir::System;
     if (showHidden) filters |= QDir::Hidden;
     return dir.entryInfoList(filters, QDir::DirsFirst | QDir::Name | QDir::IgnoreCase);

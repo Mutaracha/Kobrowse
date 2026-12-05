@@ -3004,6 +3004,75 @@ public:
         require(!OPEN_BOOKS && !w.m_switches[books]->isChecked() && w.m_setVals[books] == "0",
                 "open_books two-state switch applies immediately");
         require(!w.m_pickerShade->isVisible() && !w.m_confirm->isVisible(), "open_books switch opens no popup");
+        {
+            const int hideImages = row("hide_kobo_images");
+            const int hideText = row("hide_kobo_text");
+            const int hideDotfiles = row("hide_kobo_dotfiles");
+            require(hideImages >= 0 && hideText >= 0 && hideDotfiles >= 0
+                    && settingGroup("hide_kobo_images") == GroupIndexing
+                    && settingGroup("hide_kobo_text") == GroupIndexing
+                    && settingGroup("hide_kobo_dotfiles") == GroupIndexing
+                    && cfgDefault("hide_kobo_images") == "1"
+                    && cfgDefault("hide_kobo_text") == "1"
+                    && cfgDefault("hide_kobo_dotfiles") == "1",
+                    "three Kobo index filter toggles exist in GroupIndexing and default to enabled");
+            bool foundIndexingHeading = false;
+            for (QLabel *lbl : w.m_groupBlocks[GroupIndexing]->findChildren<QLabel *>()) {
+                if (lbl->text() == QString::fromUtf8("Индексация Kobo")) foundIndexingHeading = true;
+            }
+            require(foundIndexingHeading, "GroupIndexing heading rendered as Индексация Kobo");
+            require(w.m_switches[hideImages]->isChecked()
+                    && w.m_switches[hideText]->isChecked()
+                    && w.m_switches[hideDotfiles]->isChecked()
+                    && HIDE_KOBO_IMAGES && HIDE_KOBO_TEXT && HIDE_KOBO_DOTFILES
+                    && nickelIndexFilterState().hideImages.load()
+                    && nickelIndexFilterState().hideText.load()
+                    && nickelIndexFilterState().hideDotfiles.load(),
+                    "all three Kobo index switches checked and active in memory by default");
+            w.m_switches[hideImages]->click();
+            require(!HIDE_KOBO_IMAGES && !nickelIndexFilterState().hideImages.load()
+                    && HIDE_KOBO_TEXT && HIDE_KOBO_DOTFILES,
+                    "toggling hide_kobo_images immediately updates atomic filter state");
+            w.m_switches[hideText]->click();
+            require(!HIDE_KOBO_TEXT && !nickelIndexFilterState().hideText.load()
+                    && HIDE_KOBO_DOTFILES,
+                    "toggling hide_kobo_text immediately updates atomic filter state");
+            w.m_switches[hideDotfiles]->click();
+            require(!HIDE_KOBO_DOTFILES && !nickelIndexFilterState().hideDotfiles.load(),
+                    "toggling hide_kobo_dotfiles immediately updates atomic filter state");
+            // Restore defaults so w's open-state matches current state:
+            w.m_switches[hideImages]->click();
+            w.m_switches[hideText]->click();
+            w.m_switches[hideDotfiles]->click();
+            require(HIDE_KOBO_IMAGES && HIDE_KOBO_TEXT && HIDE_KOBO_DOTFILES
+                    && !w.indexFilterSettingsModified(),
+                    "restoring initial index switches clears modified state");
+
+            // Verify close-browser rescan prompt when an index filter toggle was changed:
+            int indexRescanCount = 0;
+            testLibraryRescanner = [&indexRescanCount](const std::function<void()> &done, QString &) {
+                ++indexRescanCount;
+                if (done) done();
+                return true;
+            };
+            QWidget rescanHost; rescanHost.resize(768, 1024); rescanHost.show();
+            KobrowseWindow *idxWin = new KobrowseWindow(&rescanHost);
+            idxWin->resize(768, 1024); idxWin->show(); QApplication::processEvents();
+            idxWin->showSettings(true); QApplication::processEvents();
+            idxWin->m_switches[hideText]->click(); QApplication::processEvents();
+            idxWin->showSettings(false); QApplication::processEvents();
+            idxWin->requestCloseBrowser();
+            require(idxWin->m_confirm->isVisible()
+                    && idxWin->m_confirmText->text().contains(QString::fromUtf8("Правила индексации библиотеки изменены")),
+                    "closing browser after changing index filter prompts for library rescan");
+            idxWin->findChild<QPushButton *>("confirmYes")->click();
+            QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+            QApplication::processEvents();
+            require(indexRescanCount == 1, "confirming index filter rescan triggers library rescan");
+            testLibraryRescanner = std::function<bool(const std::function<void()> &, QString &)>();
+            require(saveConfig(QStringList() << "hide_kobo_text", QStringList() << "1"), "restore hide_kobo_text=1");
+            loadConfig();
+        }
         testBookOpening(w);
         w.setSettingsTab(1); QApplication::processEvents();
         require(w.m_settingsScroll->horizontalScrollBar()->maximum() == 0, "font tab fits screen");
@@ -3164,9 +3233,14 @@ int main(int argc, char **argv) {
             && groupedKobrowse.value("trash").isObject()
             && groupedKobrowse.value("behavior").isObject()
             && groupedKobrowse.value("books").isObject()
+            && groupedKobrowse.value("indexing").isObject()
             && groupedKobrowse.value("logging").isObject()
             && groupedKobrowse.value("fonts").isObject(),
             "kobrowse.json organized into structured setting groups");
+    require(groupedKobrowse.value("indexing").toObject().value("hide_kobo_images").toString() == "1"
+            && groupedKobrowse.value("indexing").toObject().value("hide_kobo_text").toString() == "1"
+            && groupedKobrowse.value("indexing").toObject().value("hide_kobo_dotfiles").toString() == "1",
+            "indexing group initialized with all three hide_kobo_* settings enabled by default");
     require(groupedKobrowse.value("behavior").toObject().value("long_tap_ms").toString() == "450"
             && groupedKobrowse.value("books").toObject().value("open_books").toString() == "1"
             && !groupedKobrowse.contains("scale_pct")

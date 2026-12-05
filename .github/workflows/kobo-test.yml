@@ -31,6 +31,8 @@ jobs:
           cat build/filesystem-test.log
       - name: Test standby guard decision (host)
         run: bash tests/run-standby-guard-tests.sh
+      - name: Test Kobo index filter and GOT hooks (host)
+        run: bash tests/run-index-filter-tests.sh
       - name: Test protected folders on disposable FAT image
         run: |
           if ! bash tests/run-fat-policy-tests.sh > build/fat-test.log 2>&1; then

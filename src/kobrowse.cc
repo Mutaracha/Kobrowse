@@ -95,6 +95,7 @@
 #include "brightness.h"
 #include "trash_view_state.h"
 #include "native_keyboard.h"
+#include "index_filter.h"
 #include "text_document.h"
 #include <dirent.h>
 #include <cerrno>
@@ -134,6 +135,7 @@ static int     KEY_PX = 34;             // кегль поля запроса; �
 static int     SEARCH_LIST_PX = 42;
 static QString SEARCH_LIST_FONT;
 static bool    SHOW_HIDDEN = true, TRASH_ENABLED = true, ALLOW_ADDS = false, OPEN_BOOKS = true;
+static bool    HIDE_KOBO_IMAGES = true, HIDE_KOBO_TEXT = true, HIDE_KOBO_DOTFILES = true;
 
 // Ключи настроек kobrowse.json: имя, значение по умолчанию, пояснение
 struct CfgKey { const char *key, *def, *comment; };
@@ -148,6 +150,9 @@ static const CfgKey CFG_KEYS[] = {
     { "sleep_logging_enabled", "0",     "Отдельный журнал сна и standby; записи могут содержать сведения о модулях." },
     { "show_hidden",   "1",             "Скрытые файлы и папки: 1 — показывать, 0 — скрывать." },
     { "open_books",    "1",             "Открытие книг: 1 — открывать в читалке, 0 — не открывать." },
+    { "hide_kobo_images", "1",          "Индексация Kobo: 1 — скрывать изображения, 0 — не скрывать." },
+    { "hide_kobo_text", "1",            "Индексация Kobo: 1 — скрывать текстовые файлы редактора (.txt, .log, .md, .json, .ini), 0 — не скрывать." },
+    { "hide_kobo_dotfiles", "1",        "Индексация Kobo: 1 — скрывать папки и файлы с точкой (кроме .kobo и .adobe-digital-editions), 0 — не скрывать." },
 };
 
 static QString defaultListFont() {
@@ -385,9 +390,27 @@ static bool configOptionEnabled(const QJsonObject &config, const QString &key) {
     const double num = val.toString().trimmed().toDouble(&ok);
     return ok ? (num != 0.0) : val.toBool();
 }
+static bool configOptionEnabledDefault(const QJsonObject &config, const QString &key, bool defaultValue) {
+    const QVariant val = configValue(config, key);
+    if (!val.isValid()) return defaultValue;
+    if (val.type() == QVariant::Bool) return val.toBool();
+    bool ok = false;
+    const double num = val.toString().trimmed().toDouble(&ok);
+    return ok ? (num != 0.0) : defaultValue;
+}
+static void syncNickelIndexFilterFlags(const QJsonObject &config, bool valid) {
+    const bool hideImages = valid ? configOptionEnabledDefault(config, u8("hide_kobo_images"), true) : true;
+    const bool hideText = valid ? configOptionEnabledDefault(config, u8("hide_kobo_text"), true) : true;
+    const bool hideDotfiles = valid ? configOptionEnabledDefault(config, u8("hide_kobo_dotfiles"), true) : true;
+    HIDE_KOBO_IMAGES = hideImages;
+    HIDE_KOBO_TEXT = hideText;
+    HIDE_KOBO_DOTFILES = hideDotfiles;
+    setNickelIndexFilterOptions(hideImages, hideText, hideDotfiles);
+}
 static void syncCachedLogFlags(const QJsonObject &config, bool valid) {
     g_loggingEnabled.store(valid && configOptionEnabled(config, u8("logging_enabled")));
     g_sleepLoggingEnabled.store(valid && configOptionEnabled(config, u8("sleep_logging_enabled")));
+    syncNickelIndexFilterFlags(config, valid);
     g_logFlagsJsonPtr = KOBROWSE_JSON;
     g_logFlagsInitialized.store(true);
 }
@@ -397,6 +420,7 @@ static void refreshCachedLogFlagsFromDisk() {
     if (!safeLocalPath(root, app) || !QFileInfo(app).isDir()) {
         g_loggingEnabled.store(false);
         g_sleepLoggingEnabled.store(false);
+        syncNickelIndexFilterFlags(QJsonObject(), false);
         return; // onboard storage may not be mounted yet; retry once available
     }
     const QString json = u8(KOBROWSE_JSON);
@@ -489,6 +513,11 @@ static void loadConfig() {
     SHOW_HIDDEN = num("show_hidden", 1, 0, 1) != 0;
     TRASH_ENABLED = num("trash_enabled", 1, 0, 1) != 0;
     ALLOW_ADDS = num("allow_adds_edit", 0, 0, 1) != 0;
+    HIDE_KOBO_IMAGES = num("hide_kobo_images", 1, 0, 1) != 0;
+    HIDE_KOBO_TEXT = num("hide_kobo_text", 1, 0, 1) != 0;
+    HIDE_KOBO_DOTFILES = num("hide_kobo_dotfiles", 1, 0, 1) != 0;
+    setNickelIndexFilterOptions(HIDE_KOBO_IMAGES, HIDE_KOBO_TEXT, HIDE_KOBO_DOTFILES);
+    ensureNickelIndexFilterHooks();
 }
 
 static bool usbPluggedInViewVisible() {
@@ -4343,6 +4372,9 @@ static const SetItem SET_ITEMS[] = {
     { "sleep_logging_enabled", "Записывать журнал сна", S_BOOL, 0, 0, 1, 0 },
     { "show_hidden",   "Показывать скрытые файлы", S_BOOL, 0, 0, 1, 0 },
     { "open_books",    "Открывать книги в читалке", S_BOOL, 0, 0, 1, 0 },
+    { "hide_kobo_images",   "Скрывать изображения",              S_BOOL, 0, 0, 1, 0 },
+    { "hide_kobo_text",     "Скрывать текстовые файлы редактора", S_BOOL, 0, 0, 1, 0 },
+    { "hide_kobo_dotfiles", "Скрывать папки и файлы с точкой",    S_BOOL, 0, 0, 1, 0 },
 };
 static const int SET_COUNT = int(sizeof(SET_ITEMS) / sizeof(SET_ITEMS[0]));
 static bool isFontSizeSetting(const QString &key) {
@@ -4412,7 +4444,8 @@ public:
     explicit KobrowseWindow(QWidget *parent)
         : QWidget(parent),
           m_root(u8(KOBROWSE_ROOT)), m_trash(u8(KOBROWSE_TRASH)), m_path(m_root), m_showHidden(SHOW_HIDDEN),
-          m_nativeBrightness(this)
+          m_nativeBrightness(this),
+          m_openHideImages(HIDE_KOBO_IMAGES), m_openHideText(HIDE_KOBO_TEXT), m_openHideDotfiles(HIDE_KOBO_DOTFILES)
     {
         m_nativeBrightness.setLogger(isGeneralLoggingEnabled()
             ? std::function<void(const QString &)>([](const QString &message) { klog(message); })
@@ -4646,6 +4679,9 @@ public:
             m_pendingZip.clear(); m_pendingTextFile.clear();
             if (pending == 11) {
                 m_booksModified = false;
+                m_openHideImages = HIDE_KOBO_IMAGES;
+                m_openHideText = HIDE_KOBO_TEXT;
+                m_openHideDotfiles = HIDE_KOBO_DOTFILES;
                 close();
             }
         });
@@ -5201,11 +5237,19 @@ private:
         placeConfirmation(); m_pickerShade->setGeometry(rect()); m_pickerShade->show(); m_pickerShade->raise();
         m_confirm->show(); m_confirm->raise();
     }
+    bool indexFilterSettingsModified() const {
+        return m_openHideImages != HIDE_KOBO_IMAGES
+            || m_openHideText != HIDE_KOBO_TEXT
+            || m_openHideDotfiles != HIDE_KOBO_DOTFILES;
+    }
     void requestCloseBrowser() {
-        if (m_booksModified && !m_busy && !m_paste && !m_zip && !m_zipExtract) {
+        const bool indexChanged = indexFilterSettingsModified();
+        if ((m_booksModified || indexChanged) && !m_busy && !m_paste && !m_zip && !m_zipExtract) {
             m_pendingDelete = 11;
-            showConfirmation(u8("Файлы книг были изменены.\nОбновить библиотеку устройства?"),
-                             u8("Обновить"), u8("Отмена"));
+            const QString prompt = (indexChanged && !m_booksModified)
+                ? u8("Правила индексации библиотеки изменены.\nОбновить библиотеку устройства?")
+                : u8("Файлы книг были изменены.\nОбновить библиотеку устройства?");
+            showConfirmation(prompt, u8("Обновить"), u8("Отмена"));
             return;
         }
         close();
@@ -5335,8 +5379,12 @@ private:
         if (fi.isSymLink()) {
             t += u8("Символическая ссылка: ") + fi.symLinkTarget() + u8("\n");
         } else if (fi.isDir()) {
-            const int n = QDir(fi.absoluteFilePath()).entryList(
-                QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden | QDir::System).size();
+            int n = 0;
+            {
+                KobrowseDirBypassScope bypass;
+                n = QDir(fi.absoluteFilePath()).entryList(
+                    QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden | QDir::System).size();
+            }
             t += u8("Папка, элементов: %1\n").arg(n);
         } else {
             t += u8("Размер: %1 (%2 байт)\n").arg(humanSize(fi.size())).arg(fi.size());
@@ -6034,6 +6082,9 @@ private:
         m_confirm->hide(); m_pickerShade->hide();
         if (action == 11) {
             m_booksModified = false;
+            m_openHideImages = HIDE_KOBO_IMAGES;
+            m_openHideText = HIDE_KOBO_TEXT;
+            m_openHideDotfiles = HIDE_KOBO_DOTFILES;
             close();
             runLibraryRescan();
             return;
@@ -6651,7 +6702,7 @@ private:
             m_minusBtns << static_cast<QPushButton *>(nullptr);
             m_plusBtns << static_cast<QPushButton *>(nullptr);
         }
-        const char *headings[] = { "Файлы", "Корзина", "Поведение", "Открытие книг", "Отладка", "Список и текст" };
+        const char *headings[] = { "Файлы", "Корзина", "Поведение", "Открытие книг", "Индексация Kobo", "Отладка", "Список и текст" };
         for (int g = 0; g < GroupCount; ++g) {
             const SettingGroup group = static_cast<SettingGroup>(g);
             QWidget *block = new QWidget(content);
@@ -6696,6 +6747,9 @@ private:
                         : key == u8("show_hidden") ? u8("Показывать имена, начинающиеся с точки.")
                         : key == u8("trash_enabled") ? u8("При выключенной корзине файлы удаляются безвозвратно после подтверждения.")
                         : key == u8("open_books") ? u8("Открывать книги по нажатию в списке файлов и поиске.")
+                        : key == u8("hide_kobo_images") ? u8("Не добавлять изображения (JPG, PNG, GIF, BMP, TIFF, WebP, SVG) в библиотеку Kobo; в Kobrowse они остаются видны.")
+                        : key == u8("hide_kobo_text") ? u8("Не добавлять файлы .txt, .log, .md, .json и .ini в библиотеку Kobo; в Kobrowse они открываются редактором.")
+                        : key == u8("hide_kobo_dotfiles") ? u8("Не сканировать скрытые папки и файлы .*, кроме .kobo и .adobe-digital-editions; прямой доступ сохраняется.")
                         : key == u8("logging_enabled") ? u8("Журнал операций; старые записи могут содержать личные данные.")
                         : key == u8("sleep_logging_enabled") ? u8("Отдельный журнал сна; может содержать имена модулей. Включается независимо.") : QString();
                     if (!hint.isEmpty()) {
@@ -6937,7 +6991,9 @@ private:
                         ? (enabled ? u8("включён") : u8("выключен"))
                         : key == u8("open_books")
                             ? (enabled ? u8("открывать") : u8("не открывать"))
-                            : (enabled ? u8("показывать") : u8("скрывать"));
+                            : (key == u8("hide_kobo_images") || key == u8("hide_kobo_text") || key == u8("hide_kobo_dotfiles"))
+                                ? (enabled ? u8("скрывать") : u8("не скрывать"))
+                                : (enabled ? u8("показывать") : u8("скрывать"));
             }
             if (SET_ITEMS[i].type == S_FONT && v.isEmpty()) shown = u8("Kobo");
             if (SET_ITEMS[i].type == S_NUM) {
@@ -7146,6 +7202,7 @@ private:
     QPushButton  *m_confirmYes = nullptr;
     QString       m_pendingTextFile;
     bool          m_booksModified = false;
+    bool          m_openHideImages = true, m_openHideText = true, m_openHideDotfiles = true;
     ChromeButton *m_prev = nullptr, *m_next = nullptr;
     QLabel *m_pageLabel = nullptr;
     FooterCountsButton *m_countLabel = nullptr;
@@ -7480,7 +7537,10 @@ static void kobrowse_font_diag() {
     // drawText), dNN_an.png («Avenir Next» напрямую)
     const QString shotDir = u8("/tmp/kobrowse_diag");
     QDir().mkpath(shotDir);
-    for (const QString &old : QDir(shotDir).entryList(QDir::Files)) QFile::remove(shotDir + u8("/") + old);
+    {
+        KobrowseDirBypassScope bypass;
+        for (const QString &old : QDir(shotDir).entryList(QDir::Files)) QFile::remove(shotDir + u8("/") + old);
+    }
     int shots = 0;
     for (QWidget *w : QApplication::allWidgets()) {
         if (!w->isVisible()) continue;
@@ -7656,6 +7716,7 @@ static int kobrowse_init() {
         return 0;
     }
     ensureStandbyHook();
+    ensureNickelIndexFilterHooks();
     initSleepLifecycle();
     if (isSleepLoggingEnabled()) {
         sleeplog(u8("standby: plugin loaded; build=%1; slots=%2")

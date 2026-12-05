@@ -5,7 +5,7 @@
 #include <QtGlobal>
 
 enum SettingGroup {
-    GroupFiles, GroupTrash, GroupBehavior, GroupBooks, GroupLogging, GroupListFont,
+    GroupFiles, GroupTrash, GroupBehavior, GroupBooks, GroupIndexing, GroupLogging, GroupListFont,
     GroupCount, GroupUnknown = -1
 };
 inline const char *settingGroupJsonName(SettingGroup group) {
@@ -14,6 +14,7 @@ inline const char *settingGroupJsonName(SettingGroup group) {
     case GroupTrash:    return "trash";
     case GroupBehavior: return "behavior";
     case GroupBooks:    return "books";
+    case GroupIndexing: return "indexing";
     case GroupLogging:  return "logging";
     case GroupListFont: return "fonts";
     default:            return nullptr;
@@ -24,7 +25,9 @@ inline SettingGroup settingGroup(const QString &key) {
     static const Mapping map[] = {
         {"show_hidden", GroupFiles}, {"allow_adds_edit", GroupFiles}, {"allow_kobo_session", GroupFiles}, {"trash_enabled", GroupTrash},
         {"long_tap_ms", GroupBehavior},
-        {"open_books", GroupBooks}, {"logging_enabled", GroupLogging},
+        {"open_books", GroupBooks},
+        {"hide_kobo_images", GroupIndexing}, {"hide_kobo_text", GroupIndexing}, {"hide_kobo_dotfiles", GroupIndexing},
+        {"logging_enabled", GroupLogging},
         {"sleep_logging_enabled", GroupLogging},
         {"list_pt", GroupListFont}, {"text_pt", GroupListFont}, {"list_font", GroupListFont}
     };

@@ -21,6 +21,18 @@ inline bool isTextFileName(const QString &name) {
     return false;
 }
 
+inline bool isImageFileName(const QString &name) {
+    const QString lower = fileKindBaseNameLower(name);
+    const char *exts[] = {
+        ".jpg", ".jpeg", ".gif", ".png", ".bmp", ".tif", ".tiff", ".webp", ".svg"
+    };
+    for (const char *ext : exts) {
+        const QLatin1String suffix(ext);
+        if (lower.size() > suffix.size() && lower.endsWith(suffix)) return true;
+    }
+    return false;
+}
+
 inline bool hasNoFileExtension(const QString &name) {
     const QString lower = fileKindBaseNameLower(name);
     if (lower.isEmpty() || lower == QLatin1String(".") || lower == QLatin1String("..")) return false;
@@ -47,10 +59,9 @@ inline FileKind fileKind(const QString &name) {
     const QString lower = name.toLower();
     if (lower.endsWith(QLatin1String(".tgz"))) return FileTgz;
     const char *archives[] = { ".zip", ".rar", ".7z", ".tar", ".gz", ".cbz", ".cbr" };
-    const char *images[] = { ".jpg", ".jpeg", ".gif", ".png", ".bmp", ".tif", ".tiff" };
     const char *books[] = { ".epub", ".kepub", ".pdf", ".mobi", ".azw3", ".djvu", ".html", ".htm", ".rtf", ".fb2" };
     for (const char *ext : archives) if (lower.endsWith(QLatin1String(ext))) return FileArchive;
-    for (const char *ext : images) if (lower.endsWith(QLatin1String(ext))) return FileImage;
+    if (isImageFileName(lower)) return FileImage;
     if (isTextFileName(lower)) return FileText;
     if (lower.endsWith(QLatin1String(".fb2"))) return FileFb2;
     if (lower.endsWith(QLatin1String(".epub"))) return FileEpub;
