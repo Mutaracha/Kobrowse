@@ -62,7 +62,15 @@ extern "C" void nh_dump_log() {}
 extern "C" void *nh_dlhook(void *, const char *, void *) { return nullptr; }
 
 static void require(bool ok, const char *message) {
-    if (!ok) { QTextStream(stderr) << "::error::FAIL: " << message << '\n'; std::exit(1); }
+    if (!ok) {
+        QTextStream out(stdout);
+        out << "::error file=tests/settings_ui_test.cc,line=1::FAIL: " << message << '\n';
+        out.flush();
+        QTextStream err(stderr);
+        err << "FAIL: " << message << '\n';
+        err.flush();
+        std::exit(1);
+    }
 }
 static SleepViewState testWorkState;
 static SleepViewState queryTestWorkState() { return testWorkState; }
@@ -687,7 +695,8 @@ class SettingsUiTest {
             QTextCursor targetCur = g_editor->m_editor->textCursor();
             targetCur.setPosition(targetPos);
             const QRect curRect = g_editor->m_editor->cursorRect(targetCur);
-            const QPoint tapGlobal = g_editor->m_editor->viewport()->mapToGlobal(curRect.center());
+            const QPoint tapGlobal = g_editor->m_editor->viewport()->mapToGlobal(
+                QPoint(curRect.right() + 1, curRect.center().y()));
             const bool savedNativeActive = g_editor->m_nativeActive;
             g_editor->m_nativeActive = true;
             // Orphaned TouchEnd without TouchBegin must NOT move cursor.
