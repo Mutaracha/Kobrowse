@@ -3863,7 +3863,8 @@ private:
         int digitW = 0;
         for (char d = '0'; d <= '9'; ++d) digitW = qMax(digitW, pfm.width(QLatin1Char(d)));
         const int digits = QString::number(totalPages).size();
-        m_pageLabel->setFixedWidth(2 * digits * digitW + pfm.width(u8(" / ")) + 4);
+        const int pageW = 2 * digits * digitW + pfm.width(u8(" / ")) + 4;
+        if (m_pageLabel->width() != pageW) m_pageLabel->setFixedWidth(pageW);
         m_pageLabel->setText(u8("%1 / %2").arg(curIdx + 1).arg(totalPages));
         m_prevPage->setEnabled(curIdx > 0);
         m_nextPage->setEnabled(curIdx + 1 < totalPages);
