@@ -110,11 +110,13 @@ ZipExtractOutcome runZipExtract(const ZipExtractRequest &request, OperationCance
     out.archive = request.archive;
     QString published, error;
     int publishedCount = 0;
+    bool affectedBooks = false;
     const bool ok = extractZipArchive(request.root, request.archive, published, error,
                                       request.allowAdds, request.hooks, request.allowKobo,
-                                      cancel, request.chunkHook, &publishedCount);
+                                      cancel, request.chunkHook, &publishedCount, &affectedBooks);
     ::sync();
     out.publishedCount = publishedCount;
+    out.affectedBooks = affectedBooks;
     const QString archiveName = QFileInfo(request.archive).fileName();
     if (ok) {
         out.ok = true;

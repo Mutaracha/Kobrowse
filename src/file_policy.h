@@ -7,10 +7,12 @@
 #include <QFile>
 #include <QSet>
 #include <QString>
+#include <QStringList>
 #include <algorithm>
 #include <dirent.h>
 #include <sys/stat.h>
 #include <cerrno>
+#include "file_kind.h"
 #include "operation_cancel.h"
 
 // Qt on some Kobo firmware omits entries even with QDir::Hidden. Supplement
@@ -206,6 +208,33 @@ inline bool safeCopyTree(const QString &root, const QString &path, const Operati
     for (const QFileInfo &child : children)
         if (!safeCopyTree(root, child.absoluteFilePath(), cancel)) return false;
     return !cancel || !cancel->requested();
+}
+
+// Check whether a file or directory subtree contains at least one book file,
+// stopping immediately at the first match and never following symbolic links.
+inline bool pathContainsBookFiles(const QString &root, const QString &path) {
+    const QFileInfo info(path);
+    if (info.isSymLink() || !info.exists() || !safeLocalPath(root, path))
+        return false;
+    if (!info.isDir())
+        return isBookFileName(info.fileName());
+    QStringList pending;
+    pending << QDir::cleanPath(info.absoluteFilePath());
+    while (!pending.isEmpty()) {
+        const QString dirPath = pending.takeLast();
+        QFileInfoList entries;
+        if (!operationEntries(dirPath, entries)) continue;
+        for (const QFileInfo &entry : entries) {
+            if (entry.isSymLink()) continue;
+            if (entry.isDir()) {
+                const QString childPath = entry.absoluteFilePath();
+                if (safeLocalPath(root, childPath)) pending << childPath;
+            } else if (isBookFileName(entry.fileName())) {
+                return true;
+            }
+        }
+    }
+    return false;
 }
 
 #endif

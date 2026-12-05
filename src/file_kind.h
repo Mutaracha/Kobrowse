@@ -2,7 +2,25 @@
 #define KOBROWSE_FILE_KIND_H
 #include <QString>
 
-enum FileKind { FileGeneric, FileBook, FileImage, FileArchive, FileTgz, FileFb2, FileEpub, FilePdf };
+enum FileKind { FileGeneric, FileBook, FileImage, FileArchive, FileTgz, FileFb2, FileEpub, FilePdf, FileText };
+
+inline bool isTextFileName(const QString &name) {
+    const QString lower = name.toLower();
+    return lower.endsWith(QLatin1String(".txt"))
+        || lower.endsWith(QLatin1String(".log"))
+        || lower.endsWith(QLatin1String(".md"));
+}
+
+inline bool isBookFileName(const QString &name) {
+    const QString lower = name.toLower();
+    const char *exts[] = {
+        ".kepub.epub", ".epub", ".kepub", ".pdf", ".fb2", ".fb2.zip",
+        ".mobi", ".azw3", ".djvu", ".cbz", ".cbr", ".rtf", ".html", ".htm"
+    };
+    for (const char *ext : exts)
+        if (lower.endsWith(QLatin1String(ext))) return true;
+    return false;
+}
 
 // Classification is visual only; it does not promise that Nickel or Kobrowse
 // can open a particular file. Check compound archive names before book suffixes.
@@ -11,9 +29,10 @@ inline FileKind fileKind(const QString &name) {
     if (lower.endsWith(QLatin1String(".tgz"))) return FileTgz;
     const char *archives[] = { ".zip", ".rar", ".7z", ".tar", ".gz", ".cbz", ".cbr" };
     const char *images[] = { ".jpg", ".jpeg", ".gif", ".png", ".bmp", ".tif", ".tiff" };
-    const char *books[] = { ".epub", ".pdf", ".mobi", ".txt", ".html", ".htm", ".rtf", ".fb2" };
+    const char *books[] = { ".epub", ".kepub", ".pdf", ".mobi", ".azw3", ".djvu", ".html", ".htm", ".rtf", ".fb2" };
     for (const char *ext : archives) if (lower.endsWith(QLatin1String(ext))) return FileArchive;
     for (const char *ext : images) if (lower.endsWith(QLatin1String(ext))) return FileImage;
+    if (isTextFileName(lower)) return FileText;
     if (lower.endsWith(QLatin1String(".fb2"))) return FileFb2;
     if (lower.endsWith(QLatin1String(".epub"))) return FileEpub;
     if (lower.endsWith(QLatin1String(".pdf"))) return FilePdf;

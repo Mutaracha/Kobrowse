@@ -548,6 +548,265 @@ class SettingsUiTest {
         QFile::remove(versionPath);
         QFile::remove(markerPath);
     }
+    static void testTextEditorAndCreateTextFile() {
+        QWidget host; host.resize(768, 1024); host.show();
+        const QString root = QString::fromUtf8(KOBROWSE_ROOT);
+        const QString workDir = root + "/text-editor-suite";
+        require(QDir().mkpath(workDir) && QDir().mkpath(root + "/.adds/kobrowse/logs"), "text editor suite dirs");
+
+        const bool savedOpenBooks = OPEN_BOOKS;
+        const bool savedAllowAdds = ALLOW_ADDS;
+        OPEN_BOOKS = false; // Even when book opening is disabled, .txt/.md/.log open in built-in editor!
+        ALLOW_ADDS = false;
+
+        int bookOpenerCalls = 0;
+        testBookOpener = [&bookOpenerCalls](const QString &, bool, QString &) {
+            ++bookOpenerCalls;
+            return true;
+        };
+
+        KobrowseWindow *browser = new KobrowseWindow(&host);
+        g_win = browser;
+        browser->m_path = workDir;
+        browser->resize(768, 1024);
+        browser->load();
+        browser->show();
+        QApplication::processEvents();
+
+        // 1. Writable folder context menu offers «Создать текстовый файл» alongside «Создать папку».
+        browser->m_menuRequested = true;
+        browser->updateActions();
+        bool foundCreateFolder = false, foundCreateText = false;
+        for (int i = 0; i < browser->m_actions->topLevelItemCount(); ++i) {
+            const QString label = browser->m_actions->topLevelItem(i)->text(0);
+            if (label == QString::fromUtf8("Создать папку")) foundCreateFolder = true;
+            if (label == QString::fromUtf8("Создать текстовый файл")) foundCreateText = true;
+        }
+        require(foundCreateFolder && foundCreateText,
+                "writable folder context menu includes Создать текстовый файл alongside Создать папку");
+
+        browser->runMenuAction(KobrowseWindow::ActCreateText);
+        require(g_search != nullptr, "ActCreateText opens NameInputWindow");
+        g_search->m_field->setText(QString::fromUtf8("заметка.txt"));
+        g_search->submitInput();
+        QApplication::processEvents();
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        QApplication::processEvents();
+
+        const QString createdTxt = workDir + QString::fromUtf8("/заметка.txt");
+        require(QFileInfo(createdTxt).isFile() && !g_editor.isNull() && g_editor->isVisible()
+                && g_editor->m_editMode && !g_editor->m_readOnly && bookOpenerCalls == 0,
+                "creating text file writes empty .txt and auto-opens TextEditorWindow in edit mode");
+
+        // Multi-line input via fallback keyboard (including Ret -> newline) and atomic save.
+        QPushButton *retBtn = nullptr;
+        for (QPushButton *b : g_editor->m_btns) {
+            if (b->property("role").toString() == QString::fromLatin1("Ret")) { retBtn = b; break; }
+        }
+        g_editor->insertEditorText(QString::fromUtf8("Первая строка"));
+        if (retBtn) g_editor->onKeyClick(retBtn);
+        else g_editor->insertEditorText(QString::fromUtf8("\n"));
+        g_editor->insertEditorText(QString::fromUtf8("Вторая строка"));
+        require(g_editor->m_dirty && g_editor->m_saveBtn->isEnabled(), "editing marks document dirty and enables Save");
+        require(g_editor->saveDocument() && !g_editor->m_dirty && !g_editor->m_saveBtn->isEnabled(),
+                "saving text document clears dirty flag");
+        QFile savedTxt(createdTxt);
+        require(savedTxt.open(QIODevice::ReadOnly)
+                && QString::fromUtf8(savedTxt.readAll()) == QString::fromUtf8("Первая строка\nВторая строка"),
+                "saved multi-line text matches disk content");
+        savedTxt.close();
+        g_editor->requestClose();
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        require(g_editor.isNull() && browser->isVisible() && !browser->m_booksModified,
+                "closing clean text editor returns to browser without marking books modified");
+
+        // 2. Markdown (.md) rendered view, raw toggle, and unsaved-changes confirmation (Cancel left, Confirm right).
+        const QString mdPath = workDir + "/readme.md";
+        QFile mdFile(mdPath);
+        require(mdFile.open(QIODevice::WriteOnly | QIODevice::Truncate), "create md fixture");
+        mdFile.write("# Заголовок MD\n\nПункт **важный**\n");
+        mdFile.close();
+        browser->load();
+        browser->openFile(mdPath);
+        QApplication::processEvents();
+        require(!g_editor.isNull() && g_editor->isVisible() && !g_editor->m_editMode
+                && g_editor->m_mdToggleBtn->isVisible() && g_editor->m_renderMarkdown
+                && bookOpenerCalls == 0,
+                "opening .md starts in rendered Markdown view mode without invoking book reader");
+        g_editor->m_mdToggleBtn->click();
+        require(!g_editor->m_renderMarkdown && g_editor->m_editor->toPlainText().contains("# Заголовок MD"),
+                "Markdown toggle switches to raw source view");
+        g_editor->m_editBtn->click();
+        require(g_editor->m_editMode, "Edit button enters edit mode");
+        g_editor->insertEditorText(QString::fromUtf8("Дополнение\n"));
+        require(g_editor->m_dirty, "unsaved edit sets dirty state");
+        g_editor->requestClose();
+        require(g_editor->m_confirm->isVisible()
+                && g_editor->m_confirmNo->text() == QString::fromUtf8("Отмена")
+                && g_editor->m_confirmYes->text() == QString::fromUtf8("Закрыть")
+                && g_editor->m_confirmNo->mapTo(g_editor.data(), QPoint()).x()
+                   < g_editor->m_confirmYes->mapTo(g_editor.data(), QPoint()).x(),
+                "unsaved close shows confirmation with Отмена on left and Закрыть on right");
+        g_editor->m_confirmNo->click();
+        require(!g_editor->m_confirm->isVisible() && g_editor->isVisible() && g_editor->m_dirty,
+                "left Отмена button keeps editor open with unsaved edits intact");
+        g_editor->requestClose();
+        g_editor->m_confirmYes->click();
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        require(g_editor.isNull(), "right Закрыть button discards unsaved changes and closes editor");
+
+        // 3. Protected .adds log opens in read-only mode when ALLOW_ADDS is false.
+        const QString addsLog = root + "/.adds/kobrowse/logs/sample.log";
+        QFile logFixture(addsLog);
+        require(logFixture.open(QIODevice::WriteOnly | QIODevice::Truncate), "create .adds log fixture");
+        logFixture.write("log line 1\nlog line 2\n");
+        logFixture.close();
+        browser->openFile(addsLog);
+        QApplication::processEvents();
+        require(!g_editor.isNull() && g_editor->m_readOnly
+                && !g_editor->m_editBtn->isVisible() && !g_editor->m_saveBtn->isVisible()
+                && !g_editor->saveDocument(),
+                "protected .adds log opens strictly read-only when allow_adds_edit is off");
+        g_editor->requestClose();
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+
+        // 4. Large text file (> 200 KB) asks confirmation before loading.
+        const QString bigLog = workDir + "/big.log";
+        QFile bigFile(bigLog);
+        require(bigFile.open(QIODevice::WriteOnly | QIODevice::Truncate), "create >200KB log");
+        bigFile.write(QByteArray(int(kTextEditorWarnBytes) + 2048, 'x'));
+        bigFile.close();
+        browser->openFile(bigLog);
+        require(browser->m_confirm->isVisible() && g_editor.isNull()
+                && browser->m_confirmNo->text() == QString::fromUtf8("Отмена")
+                && browser->m_confirmYes->text() == QString::fromUtf8("Открыть"),
+                "opening >200KB text file asks confirmation first");
+        browser->m_confirmNo->click();
+        require(g_editor.isNull() && !browser->m_confirm->isVisible(), "cancelling large file warning does not open editor");
+        browser->openFile(bigLog);
+        browser->m_confirmYes->click();
+        QApplication::processEvents();
+        require(!g_editor.isNull() && g_editor->isVisible(), "confirming large file warning opens TextEditorWindow");
+        g_editor->close();
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+
+        // 5. Book search excludes .txt, .md, and .log while still indexing books.
+        const QString epubInDir = workDir + "/searchable-book.epub";
+        QFile epubFixture(epubInDir);
+        require(epubFixture.open(QIODevice::WriteOnly), "create searchable epub");
+        epubFixture.close();
+        require(!SearchWindow::isBook(createdTxt) && !SearchWindow::isBook(mdPath)
+                && !SearchWindow::isBook(bigLog) && SearchWindow::isBook(epubInDir),
+                "SearchWindow::isBook excludes .txt, .md, and .log");
+
+        browser->close();
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        g_win.clear();
+        testBookOpener = std::function<bool(const QString &, bool, QString &)>();
+        OPEN_BOOKS = savedOpenBooks;
+        ALLOW_ADDS = savedAllowAdds;
+        removeTreeNoFollow(root, workDir);
+        QFile::remove(addsLog);
+    }
+    static void testCloseBrowserLibraryRescanPrompt() {
+        QWidget host; host.resize(768, 1024); host.show();
+        const QString root = QString::fromUtf8(KOBROWSE_ROOT);
+        const QString workDir = root + "/close-rescan-suite";
+        const QString destDir = workDir + "/dest";
+        require(QDir().mkpath(destDir), "close rescan fixture dirs");
+
+        int rescanTriggers = 0;
+        testLibraryRescanner = [&rescanTriggers](const std::function<void()> &done, QString &) {
+            ++rescanTriggers;
+            if (done) done();
+            return true;
+        };
+
+        // 1. Modifying only text files does NOT prompt on exitKobrowse.
+        KobrowseWindow *browser1 = new KobrowseWindow(&host);
+        g_win = browser1;
+        browser1->m_path = workDir;
+        browser1->resize(768, 1024);
+        browser1->show();
+        QApplication::processEvents();
+        const QString txtPath = workDir + "/plain-note.txt";
+        QFile txtFile(txtPath);
+        require(txtFile.open(QIODevice::WriteOnly), "create plain txt"); txtFile.write("hi"); txtFile.close();
+        browser1->m_clip = QStringList() << txtPath;
+        browser1->m_clipCut = false;
+        browser1->m_path = destDir;
+        browser1->pasteWork();
+        require(!browser1->m_booksModified, "copying .txt leaves m_booksModified false");
+        QPointer<KobrowseWindow> guard1(browser1);
+        browser1->findChild<QPushButton *>("exitKobrowse")->click();
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        require(guard1.isNull() && rescanTriggers == 0,
+                "closing browser after text-only operations exits immediately without rescan prompt");
+
+        // 2. Book operation sets m_booksModified; left button «Отмена» closes WITHOUT rescanning.
+        const QString bookPath = workDir + "/novel.epub";
+        QFile bookFile(bookPath);
+        require(bookFile.open(QIODevice::WriteOnly), "create novel.epub"); bookFile.write("epub"); bookFile.close();
+
+        KobrowseWindow *browser2 = new KobrowseWindow(&host);
+        g_win = browser2;
+        browser2->m_path = destDir;
+        browser2->resize(768, 1024);
+        browser2->show();
+        QApplication::processEvents();
+        browser2->m_clip = QStringList() << bookPath;
+        browser2->m_clipCut = false;
+        browser2->pasteWork();
+        require(browser2->m_booksModified, "copying .epub sets m_booksModified true");
+        QPointer<KobrowseWindow> guard2(browser2);
+        browser2->findChild<QPushButton *>("exitKobrowse")->click();
+        require(browser2->isVisible() && browser2->m_confirm->isVisible()
+                && browser2->m_confirmNo->text() == QString::fromUtf8("Отмена")
+                && browser2->m_confirmYes->text() == QString::fromUtf8("Обновить")
+                && browser2->m_confirmNo->mapTo(browser2, QPoint()).x()
+                   < browser2->m_confirmYes->mapTo(browser2, QPoint()).x(),
+                "closing after book operation shows rescan confirmation with Отмена on left and Обновить on right");
+        browser2->m_confirmNo->click();
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        require(guard2.isNull() && rescanTriggers == 0,
+                "tapping left Отмена closes Kobrowse without starting library rescan");
+
+        // 3. Moving book to trash sets m_booksModified; right button «Обновить» closes AND triggers rescan.
+        KobrowseWindow *browser3 = new KobrowseWindow(&host);
+        g_win = browser3;
+        browser3->m_path = destDir;
+        browser3->resize(768, 1024);
+        browser3->show();
+        QApplication::processEvents();
+        browser3->m_marked.insert(destDir + "/novel.epub");
+        browser3->m_selectionOrder << (destDir + "/novel.epub");
+        browser3->moveToTrashWork();
+        require(browser3->m_booksModified, "moving book to trash sets m_booksModified true");
+        QPointer<KobrowseWindow> guard3(browser3);
+        browser3->findChild<QPushButton *>("exitKobrowse")->click();
+        require(browser3->m_confirm->isVisible(), "close prompt shown after trashing book");
+        browser3->m_confirmYes->click();
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        require(guard3.isNull() && rescanTriggers == 1,
+                "tapping right Обновить closes Kobrowse and triggers library rescan");
+
+        // 4. USB lifecycle close bypasses the prompt immediately even when m_booksModified is true.
+        KobrowseWindow *browser4 = new KobrowseWindow(&host);
+        g_win = browser4;
+        browser4->m_booksModified = true;
+        browser4->resize(768, 1024);
+        browser4->show();
+        QPointer<KobrowseWindow> guard4(browser4);
+        closeForLifecycle(true);
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        require(guard4.isNull() && rescanTriggers == 1,
+                "USB closeForLifecycle closes browser immediately without blocking on rescan prompt");
+
+        testLibraryRescanner = std::function<bool(const std::function<void()> &, QString &)>();
+        if (QFileInfo(root + "/.kobrowse_trash").exists())
+            removeTreeNoFollow(root, root + "/.kobrowse_trash");
+        removeTreeNoFollow(root, workDir);
+    }
     static void testExitCleanup() {
         QWidget host; host.resize(768, 1024); host.show();
         SleepViewState state(true, false, false, false, false);

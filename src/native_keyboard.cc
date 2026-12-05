@@ -22,10 +22,16 @@ NativeKeyboard::Api loadKeyboardApi() {
         "_ZN13KeyboardFrame14createKeyboardE14KeyboardScriptRK7QLocale");
     api.constructReceiver = nickelSymbol<decltype(api.constructReceiver)>(
         "_ZN16KeyboardReceiverC1EP9QLineEditb");
+    api.constructTextReceiver = nickelSymbol<decltype(api.constructTextReceiver)>(
+        "_ZN16KeyboardReceiverC1EP9QTextEditb");
     api.setReceiver = nickelSymbol<decltype(api.setReceiver)>(
         "_ZN24SearchKeyboardController11setReceiverEP16KeyboardReceiverb");
     api.setActionText = nickelSymbol<decltype(api.setActionText)>(
         "_ZN24SearchKeyboardController9setGoTextERK7QString");
+    api.setMultiLineEntry = nickelSymbol<decltype(api.setMultiLineEntry)>(
+        "_ZN24SearchKeyboardController17setMultiLineEntryEb");
+    api.showStandardKeys = nickelSymbol<decltype(api.showStandardKeys)>(
+        "_ZN26ExtendedKeyboardController16showStandardKeysEv");
     return api;
 }
 
@@ -38,19 +44,29 @@ bool belongsToFrame(QObject *object, QWidget *frame) {
 
 NativeKeyboard::Api::Api()
     : constructFrame(nullptr), destroyFrame(nullptr), createController(nullptr),
-      constructReceiver(nullptr), setReceiver(nullptr), setActionText(nullptr) {}
+      constructReceiver(nullptr), constructTextReceiver(nullptr),
+      setReceiver(nullptr), setActionText(nullptr),
+      setMultiLineEntry(nullptr), showStandardKeys(nullptr) {}
 
-bool NativeKeyboard::Api::complete() const {
-    return constructFrame && destroyFrame && createController && constructReceiver
-        && setReceiver && setActionText;
+bool NativeKeyboard::Api::complete(bool multiLine) const {
+    const bool common = constructFrame && destroyFrame && createController
+                     && setReceiver && setActionText;
+    if (!common) return false;
+    return multiLine ? (constructTextReceiver && setMultiLineEntry)
+                     : bool(constructReceiver);
 }
 
-QString NativeKeyboard::Api::missingSymbols() const {
+QString NativeKeyboard::Api::missingSymbols(bool multiLine) const {
     QStringList missing;
     if (!constructFrame) missing << QLatin1String("KeyboardFrame constructor");
     if (!destroyFrame) missing << QLatin1String("KeyboardFrame destructor");
     if (!createController) missing << QLatin1String("KeyboardFrame::createKeyboard");
-    if (!constructReceiver) missing << QLatin1String("KeyboardReceiver constructor");
+    if (multiLine) {
+        if (!constructTextReceiver) missing << QLatin1String("KeyboardReceiver(QTextEdit*) constructor");
+        if (!setMultiLineEntry) missing << QLatin1String("SearchKeyboardController::setMultiLineEntry");
+    } else if (!constructReceiver) {
+        missing << QLatin1String("KeyboardReceiver constructor");
+    }
     if (!setReceiver) missing << QLatin1String("SearchKeyboardController::setReceiver");
     if (!setActionText) missing << QLatin1String("SearchKeyboardController::setGoText");
     return missing.join(QLatin1String(", "));
@@ -70,47 +86,73 @@ struct NativeKeyboard::CallbackScope {
     }
 };
 
-NativeKeyboard::NativeKeyboard(QWidget *host, QLineEdit *editor)
-    : QObject(host), host_(host), editor_(editor), frame_(), controller_(), receiver_(),
-      api_(loadKeyboardApi()), frameStorageBytes_(28), receiverStorageBytes_(36),
-      injected_(false), ready_(false), script_(0), callbackDepth_(0),
-      deferredResetPending_(false), actionText_(QString::fromUtf8("Поиск")) {
+void NativeKeyboard::initTimers() {
     connect(&scriptRefresh_, &QTimer::timeout,
             this, &NativeKeyboard::refreshAfterScriptChange);
     scriptRefresh_.setSingleShot(true);
     connect(&deferredReset_, &QTimer::timeout,
             this, &NativeKeyboard::performDeferredReset);
     deferredReset_.setSingleShot(true);
+}
+
+NativeKeyboard::NativeKeyboard(QWidget *host, QLineEdit *editor)
+    : QObject(host), host_(host), editor_(editor), textEditor_(), frame_(),
+      controller_(), receiver_(), api_(loadKeyboardApi()),
+      frameStorageBytes_(28), receiverStorageBytes_(36),
+      multiLine_(false), injected_(false), ready_(false), script_(0),
+      callbackDepth_(0), deferredResetPending_(false),
+      actionText_(QString::fromUtf8("Поиск")) {
+    initTimers();
+}
+
+NativeKeyboard::NativeKeyboard(QWidget *host, QTextEdit *textEditor)
+    : QObject(host), host_(host), editor_(), textEditor_(textEditor), frame_(),
+      controller_(), receiver_(), api_(loadKeyboardApi()),
+      frameStorageBytes_(28), receiverStorageBytes_(36),
+      multiLine_(true), injected_(false), ready_(false), script_(0),
+      callbackDepth_(0), deferredResetPending_(false),
+      actionText_(QString::fromUtf8("Готово")) {
+    initTimers();
 }
 
 NativeKeyboard::NativeKeyboard(QWidget *host, QLineEdit *editor, const Api &api,
                                size_t frameStorageBytes, size_t receiverStorageBytes)
-    : QObject(host), host_(host), editor_(editor), frame_(), controller_(), receiver_(),
-      api_(api), frameStorageBytes_(frameStorageBytes),
-      receiverStorageBytes_(receiverStorageBytes), injected_(true), ready_(false),
-      script_(0), callbackDepth_(0), deferredResetPending_(false),
-      actionText_(QString::fromUtf8("Поиск")) {
-    connect(&scriptRefresh_, &QTimer::timeout,
-            this, &NativeKeyboard::refreshAfterScriptChange);
-    scriptRefresh_.setSingleShot(true);
-    connect(&deferredReset_, &QTimer::timeout,
-            this, &NativeKeyboard::performDeferredReset);
-    deferredReset_.setSingleShot(true);
+    : QObject(host), host_(host), editor_(editor), textEditor_(), frame_(),
+      controller_(), receiver_(), api_(api), frameStorageBytes_(frameStorageBytes),
+      receiverStorageBytes_(receiverStorageBytes), multiLine_(false),
+      injected_(true), ready_(false), script_(0), callbackDepth_(0),
+      deferredResetPending_(false), actionText_(QString::fromUtf8("Поиск")) {
+    initTimers();
+}
+
+NativeKeyboard::NativeKeyboard(QWidget *host, QTextEdit *textEditor, const Api &api,
+                               size_t frameStorageBytes, size_t receiverStorageBytes)
+    : QObject(host), host_(host), editor_(), textEditor_(textEditor), frame_(),
+      controller_(), receiver_(), api_(api), frameStorageBytes_(frameStorageBytes),
+      receiverStorageBytes_(receiverStorageBytes), multiLine_(true),
+      injected_(true), ready_(false), script_(0), callbackDepth_(0),
+      deferredResetPending_(false), actionText_(QString::fromUtf8("Готово")) {
+    initTimers();
 }
 
 NativeKeyboard::~NativeKeyboard() { resetNow(); }
 
+QWidget *NativeKeyboard::targetWidget() const {
+    return multiLine_ ? static_cast<QWidget *>(textEditor_.data())
+                      : static_cast<QWidget *>(editor_.data());
+}
+
 bool NativeKeyboard::prerequisitesMet() const {
-    if (!host_ || !editor_) {
-        trace(QLatin1String("show refused: host or QLineEdit is unavailable"));
+    if (!host_ || !targetWidget()) {
+        trace(QLatin1String("show refused: host or target editor is unavailable"));
         return false;
     }
     if (!qApp || QThread::currentThread() != qApp->thread()) {
         trace(QLatin1String("show refused: not on the Qt GUI thread"));
         return false;
     }
-    if (!api_.complete()) {
-        trace(QLatin1String("API symbols missing: ") + api_.missingSymbols());
+    if (!api_.complete(multiLine_)) {
+        trace(QLatin1String("API symbols missing: ") + api_.missingSymbols(multiLine_));
         return false;
     }
     if (frameStorageBytes_ < sizeof(QObject) || receiverStorageBytes_ < sizeof(QObject)) {
@@ -178,8 +220,9 @@ bool NativeKeyboard::constructHostFrame() {
 }
 
 bool NativeKeyboard::attachController() {
-    if (!frame_ || !editor_) {
-        trace(QLatin1String("createKeyboard refused: frame or QLineEdit unavailable"));
+    QWidget *target = targetWidget();
+    if (!frame_ || !target) {
+        trace(QLatin1String("createKeyboard refused: frame or target editor unavailable"));
         return false;
     }
     if (controller_) {
@@ -199,21 +242,24 @@ bool NativeKeyboard::attachController() {
         trace(QLatin1String("KeyboardReceiver construction refused: allocation failed"));
         return false;
     }
-    trace(QLatin1String("KeyboardReceiver(QLineEdit*, false) call"));
+    trace(QLatin1String(multiLine_ ? "KeyboardReceiver(QTextEdit*, false) call"
+                                   : "KeyboardReceiver(QLineEdit*, false) call"));
     try {
-        api_.constructReceiver(storage, editor_.data(), false);
+        if (multiLine_) api_.constructTextReceiver(storage, textEditor_.data(), false);
+        else api_.constructReceiver(storage, editor_.data(), false);
     } catch (...) {
         ::operator delete(storage);
         trace(QLatin1String("KeyboardReceiver constructor threw; storage released"));
         return false;
     }
     QObject *nextReceiver = static_cast<QObject *>(storage);
-    if (nextReceiver->parent() != editor_.data()) {
+    if (nextReceiver->parent() != target) {
         delete nextReceiver;
         trace(QLatin1String("KeyboardReceiver parent check failed"));
         return false;
     }
-    trace(QLatin1String("KeyboardReceiver constructor -> QObject parented to QLineEdit"));
+    trace(QLatin1String(multiLine_ ? "KeyboardReceiver constructor -> QObject parented to QTextEdit"
+                                   : "KeyboardReceiver constructor -> QObject parented to QLineEdit"));
 
     QPointer<QObject> previousReceiver = receiver_;
     controller_ = created;
@@ -225,6 +271,16 @@ bool NativeKeyboard::attachController() {
         trace(QLatin1String("SearchKeyboardController::setGoText(QString) call"));
         api_.setActionText(created, actionText_);
         trace(QLatin1String("SearchKeyboardController::setGoText returned; action text omitted"));
+        if (multiLine_) {
+            trace(QLatin1String("SearchKeyboardController::setMultiLineEntry(true) call"));
+            api_.setMultiLineEntry(created, true);
+            trace(QLatin1String("SearchKeyboardController::setMultiLineEntry returned"));
+            if (api_.showStandardKeys) {
+                trace(QLatin1String("ExtendedKeyboardController::showStandardKeys() call"));
+                api_.showStandardKeys(created);
+                trace(QLatin1String("ExtendedKeyboardController::showStandardKeys returned"));
+            }
+        }
     } catch (...) {
         trace(QLatin1String("keyboard controller setup threw; resetting objects"));
         reset();
@@ -233,7 +289,11 @@ bool NativeKeyboard::attachController() {
     }
 
     const bool commitConnected = connect(created, SIGNAL(commitRequested()), this, SLOT(commit()));
-    const bool returnConnected = connect(created, SIGNAL(returnPressed()), this, SLOT(commit()));
+    // In multi-line QTextEdit mode, Nickel's lineBreakKey emits returnPressed()
+    // after inserting '\n'; only the Go key (commitRequested) finishes input.
+    const bool returnConnected = multiLine_
+        ? true
+        : bool(connect(created, SIGNAL(returnPressed()), this, SLOT(commit())));
     const bool scriptConnected = connect(created, SIGNAL(languageChanged(KeyboardScript)),
                                          this, SLOT(changeScript(KeyboardScript)));
     trace(QString::fromLatin1("controller signals connected: commit=%1 return=%2 language=%3")
@@ -309,13 +369,14 @@ bool NativeKeyboard::showKeyboard() {
         }
     }
     place();
-    if (!frame_ || !editor_) {
+    QWidget *target = targetWidget();
+    if (!frame_ || !target) {
         trace(QLatin1String("show -> failed after setup: frame or editor was destroyed"));
         return false;
     }
     frame_->show();
     frame_->raise();
-    editor_->setFocus();
+    target->setFocus();
     trace(QString::fromLatin1("frame show -> visible=%1")
           .arg(QString::fromLatin1(frame_->isVisible() ? "yes" : "no")));
     return true;

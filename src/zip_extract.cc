@@ -197,9 +197,11 @@ bool nameOccupied(const QString &parent, const QString &name, bool &occupied) {
 bool extractZipArchive(const QString &root, const QString &archive, QString &published,
                        QString &error, bool allowAdds, const ZipExtractHooks *hooks,
                        bool allowKobo, OperationCancel *cancel,
-                       const ZipExtractChunkHook &chunkHook, int *publishedCount) {
+                       const ZipExtractChunkHook &chunkHook, int *publishedCount,
+                       bool *affectedBooks) {
     published.clear(); error.clear();
     if (publishedCount) *publishedCount = 0;
+    if (affectedBooks) *affectedBooks = false;
     if (cancel && cancel->requested()) {
         error = QString::fromUtf8("Распаковка архива остановлена");
         return false;
@@ -298,7 +300,11 @@ bool extractZipArchive(const QString &root, const QString &archive, QString &pub
                 return false;
             }
             if (error.isEmpty()) error = QString::fromUtf8("Не удалось выбрать свободное имя");
-            if (partial) completed.prepend(target + QString::fromUtf8(" (не полностью)"));
+            if (partial) {
+                completed.prepend(target + QString::fromUtf8(" (не полностью)"));
+                if (affectedBooks && !*affectedBooks && pathContainsBookFiles(root, target))
+                    *affectedBooks = true;
+            }
             if (!completed.isEmpty()) {
                 error += QString::fromUtf8("; временная папка: ") + stage
                     + QString::fromUtf8("; опубликовано или начато: ") + completed.join(QString::fromUtf8(", "));
@@ -306,6 +312,8 @@ bool extractZipArchive(const QString &root, const QString &archive, QString &pub
             return false;
         }
         completed << target;
+        if (affectedBooks && !*affectedBooks && pathContainsBookFiles(root, target))
+            *affectedBooks = true;
     }
     if (publishedCount) *publishedCount = completed.size();
     if (!cleanupStage(root, stage, error, hooks)) {

@@ -23,5 +23,5 @@ bool extractZipArchive(const QString &root, const QString &archive, QString &pub
                        QString &error, bool allowAdds = false, const ZipExtractHooks *hooks = nullptr,
                        bool allowKobo = false, OperationCancel *cancel = nullptr,
                        const ZipExtractChunkHook &chunkHook = ZipExtractChunkHook(),
-                       int *publishedCount = nullptr);
+                       int *publishedCount = nullptr, bool *affectedBooks = nullptr);
 #endif

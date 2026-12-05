@@ -7,6 +7,7 @@
 #include "../src/zip_path_manifest.h"
 #include "../src/paste_batch.h"
 #include "../src/trash_view_state.h"
+#include "../src/text_document.h"
 #include <QCoreApplication>
 #include <QFile>
 #include <QBuffer>
@@ -135,7 +136,17 @@ int main(int argc, char **argv) {
             && fileKind("novel.FB2") == FileFb2 && fileKind("book.mobi") == FileBook, "book format icons");
     require(fileKind("picture.TIFF") == FileImage && fileKind("photo.JPEG") == FileImage, "image icons");
     require(fileKind("book.fb2.zip") == FileArchive && fileKind("comic.CBR") == FileArchive && fileKind("KoboRoot.TGZ") == FileTgz, "archive icons");
-    require(fileKind("file.zip.txt") == FileBook && fileKind("folder-epub") == FileGeneric, "file extension boundaries");
+    require(fileKind("file.zip.txt") == FileText && fileKind("README.MD") == FileText
+            && fileKind("kobrowse.log") == FileText && fileKind("folder-epub") == FileGeneric,
+            "file extension boundaries");
+    require(isTextFileName("note.txt") && isTextFileName("README.MD") && isTextFileName("errors.log")
+            && !isTextFileName("book.epub") && !isTextFileName(".txt"),
+            "text file name classification");
+    require(isBookFileName("book.epub") && isBookFileName("book.KEPUB.EPUB") && isBookFileName("novel.fb2")
+            && isBookFileName("novel.FB2.ZIP") && isBookFileName("scan.pdf") && isBookFileName("comic.cbz")
+            && !isBookFileName("archive.zip") && !isBookFileName("note.txt")
+            && !isBookFileName("README.md") && !isBookFileName("kobrowse.log"),
+            "book file name classification excludes text documents and plain archives");
     PageState p = pageState(0, 0, 100);
     require(p.current == 1 && p.total == 1 && !p.previous && !p.next, "single page");
     p = pageState(0, 220, 100);
@@ -845,6 +856,154 @@ int main(int argc, char **argv) {
             && !QFileInfo(fwRoot + "/.adds/kobrowse").exists()
             && !QFileInfo(fwRoot + "/.adds/nm/kobrowse").exists(),
             "auto-uninstall cleans up plugin, menu and moves app dir to trash");
+
+    // Text document codec, safety, atomic save, Markdown rendering & book-tracking checks.
+    const QString textRoot = tmp.path() + "/text-onboard";
+    const QString textTrash = textRoot + "/.kobrowse_trash";
+    require(QDir().mkpath(textRoot + "/Notes") && QDir().mkpath(textRoot + "/Books/Sub")
+            && QDir().mkpath(textRoot + "/.adds/kobrowse/logs"), "text root fixtures");
+    writeFile(textRoot + "/Notes/only-text.txt", "hello\n");
+    writeFile(textRoot + "/Notes/readme.md", "# Title\n");
+    writeFile(textRoot + "/Books/Sub/novel.fb2.zip", "fb2zip");
+    require(!pathContainsBookFiles(textRoot, textRoot + "/Notes")
+            && !pathContainsBookFiles(textRoot, textRoot + "/Notes/only-text.txt")
+            && pathContainsBookFiles(textRoot, textRoot + "/Books")
+            && pathContainsBookFiles(textRoot, textRoot + "/Books/Sub/novel.fb2.zip"),
+            "pathContainsBookFiles distinguishes book trees from text-only trees");
+    require(::symlink((textRoot + "/Books").toLocal8Bit().constData(),
+                      (textRoot + "/Notes/book-link").toLocal8Bit().constData()) == 0,
+            "create symlink to book dir");
+    require(!pathContainsBookFiles(textRoot, textRoot + "/Notes"),
+            "pathContainsBookFiles does not traverse symlinks");
+    require(QFile::remove(textRoot + "/Notes/book-link"), "remove book-link fixture");
+
+    {
+        require(QDir().mkpath(textRoot + "/PasteDest"), "paste dest");
+        PasteRequest textPaste;
+        textPaste.root = textRoot;
+        textPaste.trash = textTrash;
+        textPaste.directory = textRoot + "/PasteDest";
+        textPaste.sources = QStringList() << (textRoot + "/Notes/only-text.txt");
+        const PasteOutcome textOut = runPaste(textPaste, nullptr);
+        require(textOut.done == 1 && !textOut.affectedBooks, "copying .txt does not flag affectedBooks");
+
+        PasteRequest bookPaste = textPaste;
+        bookPaste.sources = QStringList() << (textRoot + "/Books");
+        const PasteOutcome bookOut = runPaste(bookPaste, nullptr);
+        require(bookOut.done == 1 && bookOut.affectedBooks, "copying folder with books flags affectedBooks");
+    }
+
+    {
+        QString createdPath, err;
+        require(createLocalTextFile(textRoot, textRoot + "/Notes", QString::fromUtf8("заметка"),
+                                    createdPath, err, false, false)
+                && createdPath == textRoot + QString::fromUtf8("/Notes/заметка.txt")
+                && QFileInfo(createdPath).isFile(),
+                "createLocalTextFile appends .txt when extension omitted");
+        require(!createLocalTextFile(textRoot, textRoot + "/Notes", QString::fromUtf8("заметка"),
+                                     createdPath, err, false, false),
+                "createLocalTextFile refuses overwriting existing file");
+        require(createLocalTextFile(textRoot, textRoot + "/Notes", QString::fromUtf8("описание.md"),
+                                    createdPath, err, false, false)
+                && createdPath.endsWith(QString::fromUtf8("/описание.md")),
+                "createLocalTextFile preserves .md extension");
+        require(!createLocalTextFile(textRoot, textRoot + "/Notes", QString::fromUtf8("книга.epub"),
+                                     createdPath, err, false, false)
+                && !createLocalTextFile(textRoot, textRoot + "/Notes", QString::fromUtf8("../escape.txt"),
+                                        createdPath, err, false, false),
+                "createLocalTextFile rejects non-text extensions and path traversal");
+
+        // Protected .adds log: readable as read-only when allowAdds=false, editable when allowAdds=true.
+        const QString logPath = textRoot + "/.adds/kobrowse/logs/kobrowse.log";
+        writeFile(logPath, "2026-12-04 boot ok\r\nline 2\r\n");
+        TextDocumentData logDoc;
+        require(loadTextDocument(textRoot, textTrash, logPath, false, false, logDoc, err)
+                && logDoc.readOnly && logDoc.crlf && logDoc.encoding == TextUtf8
+                && logDoc.text == QString::fromUtf8("2026-12-04 boot ok\nline 2\n"),
+                "protected .adds log loads read-only with normalized LF and CRLF flag");
+        TextDocumentEncoding logEnc = logDoc.encoding;
+        require(!saveTextDocument(textRoot, textTrash, logPath, QString::fromUtf8("tampered\n"),
+                                  logEnc, logDoc.crlf, false, false, err),
+                "saving into protected .adds is rejected when allowAdds is false");
+        require(saveTextDocument(textRoot, textTrash, logPath, QString::fromUtf8("updated\nsecond"),
+                                 logEnc, logDoc.crlf, true, false, err),
+                "saving into .adds succeeds when allowAdds is true");
+        QFile rawLog(logPath);
+        require(rawLog.open(QIODevice::ReadOnly) && rawLog.readAll() == QByteArray("updated\r\nsecond"),
+                "saving preserves CRLF line endings atomically");
+        rawLog.close();
+
+        // CP1251 Cyrillic decode + round-trip save + automatic UTF-8 upgrade for non-CP1251 symbols.
+        const QString cpPath = textRoot + "/Notes/legacy-cp1251.txt";
+        // "Привет, ёжик!" in Windows-1251
+        const QByteArray cpBytes("\xCF\xf0\xe8\xe2\xe5\xf2, \xb8\xe6\xe8\xea!", 13);
+        writeFile(cpPath, cpBytes);
+        TextDocumentData cpDoc;
+        require(loadTextDocument(textRoot, textTrash, cpPath, false, false, cpDoc, err)
+                && cpDoc.encoding == TextCp1251
+                && cpDoc.text == QString::fromUtf8("Привет, ёжик!"),
+                "Windows-1251 Cyrillic text auto-detected and decoded");
+        TextDocumentEncoding usedEnc = cpDoc.encoding;
+        require(saveTextDocument(textRoot, textTrash, cpPath, QString::fromUtf8("Привет, мир!"),
+                                 usedEnc, false, false, false, err)
+                && usedEnc == TextCp1251,
+                "pure Cyrillic edit preserves CP1251 encoding");
+        usedEnc = cpDoc.encoding;
+        require(saveTextDocument(textRoot, textTrash, cpPath, QString::fromUtf8("Привет ✓"),
+                                 usedEnc, false, false, false, err)
+                && usedEnc == TextUtf8,
+                "characters outside CP1251 upgrade cleanly to UTF-8 without data loss");
+
+        // UTF-16LE with BOM round-trip.
+        const QString u16Path = textRoot + "/Notes/utf16.txt";
+        const QByteArray u16Bytes("\xFF\xFE\x1F\x04\x40\x04\x38\x04", 8); // "При"
+        writeFile(u16Path, u16Bytes);
+        TextDocumentData u16Doc;
+        require(loadTextDocument(textRoot, textTrash, u16Path, false, false, u16Doc, err)
+                && u16Doc.encoding == TextUtf16Le
+                && u16Doc.text == QString::fromUtf8("При"),
+                "UTF-16LE BOM decoded");
+        usedEnc = u16Doc.encoding;
+        require(saveTextDocument(textRoot, textTrash, u16Path, QString::fromUtf8("При!"),
+                                 usedEnc, false, false, false, err)
+                && usedEnc == TextUtf16Le,
+                "UTF-16LE BOM preserved on save");
+
+        // Binary NUL rejection, symlink rejection, >200 KB inspect size, >1 MB cap.
+        const QString binPath = textRoot + "/Notes/binary.txt";
+        writeFile(binPath, QByteArray("abc\0def", 7));
+        require(!loadTextDocument(textRoot, textTrash, binPath, false, false, cpDoc, err),
+                "binary file with NUL bytes rejected");
+
+        const QString symTxt = textRoot + "/Notes/link.txt";
+        require(::symlink(cpPath.toLocal8Bit().constData(), symTxt.toLocal8Bit().constData()) == 0, "text symlink");
+        qint64 inspectedSize = 0;
+        usedEnc = TextUtf8;
+        require(inspectTextDocument(textRoot, textTrash, symTxt, inspectedSize, err) == TextInspectError
+                && !loadTextDocument(textRoot, textTrash, symTxt, false, false, cpDoc, err)
+                && !saveTextDocument(textRoot, textTrash, symTxt, QString::fromUtf8("x"), usedEnc, false, false, false, err),
+                "symlink text file rejected on inspect, load, and save");
+
+        const QString warnPath = textRoot + "/Notes/warn.log";
+        writeFile(warnPath, QByteArray(int(kTextEditorWarnBytes) + 1024, 'a'));
+        require(inspectTextDocument(textRoot, textTrash, warnPath, inspectedSize, err) == TextInspectWarnLarge
+                && inspectedSize > kTextEditorWarnBytes,
+                "inspectTextDocument reports size above 200 KB warning threshold");
+
+        const QString hugePath = textRoot + "/Notes/huge.log";
+        writeFile(hugePath, QByteArray(int(kTextEditorMaxBytes) + 64, 'a'));
+        require(inspectTextDocument(textRoot, textTrash, hugePath, inspectedSize, err) == TextInspectTooLarge,
+                "files exceeding 1 MB cap rejected before loading into RAM");
+
+        const QString html = renderMarkdownToHtml(QString::fromUtf8(
+            "# Заголовок\n\nТекст с **жирным**, *курсивом* и `<script>`.\n\n- Пункт 1\n- Пункт 2\n\n```sh\necho <ok>\n```\n"));
+        require(html.contains("<h1>") && html.contains("<b>") && html.contains("<i>")
+                && html.contains("<ul>") && html.contains("<pre>")
+                && html.contains("&lt;script&gt;") && html.contains("&lt;ok&gt;")
+                && !html.contains("<script>"),
+                "renderMarkdownToHtml formats Markdown and escapes raw HTML");
+    }
+
     QTextStream(stdout) << "Filesystem tests passed\n";
     return 0;
 }

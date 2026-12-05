@@ -76,10 +76,13 @@ struct ZipExtractOutcome {
     QString detail;
     QString errorLog;
     int publishedCount;
+    bool affectedBooks;
     bool ok;
     bool cancelled;
     bool suspended;
-    ZipExtractOutcome() : publishedCount(0), ok(false), cancelled(false), suspended(false) {}
+    ZipExtractOutcome()
+        : publishedCount(0), affectedBooks(false), ok(false),
+          cancelled(false), suspended(false) {}
 };
 
 ZipExtractOutcome runZipExtract(const ZipExtractRequest &request, OperationCancel *cancel);

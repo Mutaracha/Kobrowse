@@ -15,8 +15,8 @@ public:
 };
 class FakeReceiver : public QObject {
 public:
-    explicit FakeReceiver(QLineEdit *editor, bool parentEditor)
-        : QObject(parentEditor ? static_cast<QObject *>(editor) : nullptr) {}
+    explicit FakeReceiver(QObject *editor, bool parentEditor)
+        : QObject(parentEditor ? editor : nullptr) {}
     ~FakeReceiver() override { ++receiverDestroys; }
 };
 class FakeController : public QObject {
@@ -54,7 +54,9 @@ private:
 };
 
 static FakeController *controller = nullptr;
-static int frames = 0, destroys = 0, receivers = 0, attachments = 0, script = -1;
+static int frames = 0, destroys = 0, receivers = 0, textReceivers = 0, attachments = 0, script = -1;
+static int multiLineCalls = 0, standardKeysCalls = 0;
+static bool lastMultiLineValue = false;
 static bool failCreate = false, receiverParentsEditor = true;
 static QString actionText;
 static void require(bool ok, const char *message);
@@ -75,6 +77,18 @@ static QObject *createController(QWidget *parent, int selectedScript, const QLoc
 static void constructReceiver(void *storage, QLineEdit *editor, bool) {
     new (storage) FakeReceiver(editor, receiverParentsEditor);
     ++receivers;
+}
+static void constructTextReceiver(void *storage, QTextEdit *editor, bool autoCaps) {
+    require(!autoCaps, "multi-line QTextEdit receiver disables autoFormatCaps");
+    new (storage) FakeReceiver(editor, receiverParentsEditor);
+    ++textReceivers;
+}
+static void setMultiLineEntry(QObject *, bool multiLine) {
+    lastMultiLineValue = multiLine;
+    ++multiLineCalls;
+}
+static void showStandardKeys(QObject *) {
+    ++standardKeysCalls;
 }
 static void setReceiver(QObject *, QObject *receiver, bool takeFocus) {
     require(receiver != nullptr && takeFocus, "controller receives the live adapter");
@@ -215,6 +229,35 @@ int main(int argc, char **argv) {
                 "deferred reset destroys frame, controller, and receiver on next event-loop turn");
     }
 
+    {
+        // Multi-line QTextEdit mode: constructs QTextEdit KeyboardReceiver, enables
+        // setMultiLineEntry(true) + showStandardKeys(), and forwards commitRequested()
+        // ONLY (returnPressed() is a newline key in multi-line QTextEdit, not submit).
+        QTextEdit multiEditor(&host);
+        NativeKeyboard::Api textApi = api;
+        textApi.constructTextReceiver = constructTextReceiver;
+        textApi.setMultiLineEntry = setMultiLineEntry;
+        textApi.showStandardKeys = showStandardKeys;
+
+        int multiSubmits = 0;
+        NativeKeyboard multiKb(&host, &multiEditor, textApi, sizeof(FakeFrame), sizeof(FakeReceiver));
+        multiKb.setActionText(QString::fromUtf8("Готово"));
+        multiKb.submitted = [&]() { ++multiSubmits; };
+        require(multiKb.showKeyboard() && textReceivers == 1 && multiLineCalls == 1
+                && lastMultiLineValue && standardKeysCalls == 1
+                && actionText == QString::fromUtf8("Готово"),
+                "multi-line QTextEdit keyboard configures receiver, setMultiLineEntry(true), and showStandardKeys()");
+        controller->sendReturn();
+        require(multiSubmits == 0, "returnPressed in multi-line QTextEdit mode inserts newline without submitting");
+        controller->sendCommit();
+        require(multiSubmits == 1, "commitRequested in multi-line QTextEdit mode triggers submitted");
+        controller->sendLanguage();
+        app.processEvents();
+        app.processEvents();
+        require(textReceivers == 2 && multiLineCalls == 2 && standardKeysCalls == 2,
+                "language switch in multi-line mode reapplies setMultiLineEntry(true) and showStandardKeys()");
+    }
+
     api.createController = nullptr;
     {
         NativeKeyboard native(&host, &editor, api, sizeof(FakeFrame), sizeof(FakeReceiver));
@@ -223,7 +266,7 @@ int main(int argc, char **argv) {
         require(diagnostics.contains("KeyboardFrame::createKeyboard"),
                 "missing private keyboard symbol is identified in diagnostics");
     }
-    require(frames == 5 && destroys == 5, "missing API constructs nothing");
+    require(frames == 6 && destroys == 6, "missing API constructs nothing");
 
     QTextStream(stdout) << "Native keyboard lifecycle tests passed\n";
 }

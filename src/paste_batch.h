@@ -30,10 +30,13 @@ struct PasteOutcome {
     int done;
     int alreadyHere;
     int failed;
+    bool affectedBooks; // хотя бы один завершённый элемент затрагивает файлы книг
     bool cancelled;     // остановлено по запросу пользователя
     bool stopped;       // запрос пришёл, но текущий элемент успел опубликоваться
     bool suspended;     // устройство уходило в сон во время работы
-    PasteOutcome() : done(0), alreadyHere(0), failed(0), cancelled(false), stopped(false), suspended(false) {}
+    PasteOutcome()
+        : done(0), alreadyHere(0), failed(0), affectedBooks(false),
+          cancelled(false), stopped(false), suspended(false) {}
 };
 
 namespace PasteBatch {
@@ -138,6 +141,8 @@ inline PasteOutcome runPaste(const PasteRequest &request, OperationCancel *cance
         if (ok) {
             ++out.done;
             completedNames << destName;
+            if (!out.affectedBooks && pathContainsBookFiles(request.root, destination))
+                out.affectedBooks = true;
             if (!error.isEmpty()) {
                 warned = true;
                 uiFailed << destName + QString::fromUtf8(" — ") + PasteBatch::conciseError(error);
@@ -152,6 +157,8 @@ inline PasteOutcome runPaste(const PasteRequest &request, OperationCancel *cance
             if (QFileInfo(destination).exists()) {
                 ++out.done;
                 completedNames << destName;
+                if (!out.affectedBooks && pathContainsBookFiles(request.root, destination))
+                    out.affectedBooks = true;
                 out.remaining << request.sources.mid(i + 1);
             } else {
                 out.remaining << request.sources.mid(i);
