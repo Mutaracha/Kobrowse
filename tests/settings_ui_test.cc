@@ -971,13 +971,16 @@ class SettingsUiTest {
         // Verify search result rows draw grey (150,150,150) horizontal divider matching KobrowseWindow.
         {
             require(search->m_list->topLevelItemCount() >= 2, "at least two search rows to verify divider");
-            const QRect row0 = search->m_list->visualItemRect(search->m_list->topLevelItem(0));
-            QImage listImg(search->m_list->viewport()->size(), QImage::Format_ARGB32);
-            listImg.fill(Qt::white);
-            search->m_list->viewport()->render(&listImg);
-            const QColor divPx = QColor::fromRgba(listImg.pixel(row0.width() / 2, row0.bottom()));
-            require(divPx.red() == 150 && divPx.green() == 150 && divPx.blue() == 150,
-                    "search result rows draw grey (150,150,150) bottom divider instead of black");
+            QStyleOptionViewItem opt;
+            opt.rect = QRect(0, 0, 400, 90);
+            QImage rowImg(400, 90, QImage::Format_RGB32);
+            rowImg.fill(Qt::white);
+            QPainter rowPainter(&rowImg);
+            search->m_list->itemDelegate()->paint(&rowPainter, opt, search->m_list->model()->index(0, 0));
+            rowPainter.end();
+            require(QColor(rowImg.pixel(200, 89)) == QColor(150, 150, 150)
+                    && QColor(rowImg.pixel(200, 88)) == QColor(Qt::white),
+                    "search result rows draw 1px grey (150,150,150) bottom divider instead of black");
         }
 
         // Tapping query field reopens dismissed keyboard.

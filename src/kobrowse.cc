@@ -34,6 +34,7 @@
 #include <QtMath>
 #include <QTextLayout>
 #include <QAbstractTextDocumentLayout>
+#include <QSignalBlocker>
 #include <QTextBlock>
 #include <QTextFrame>
 #include <QTextEdit>
@@ -2965,21 +2966,30 @@ public:
         document()->setDocumentMargin(0);
         m_gutter = new GutterWidget(this);
         m_gutter->setObjectName(u8("textEditorGutter"));
+        m_deferLayoutTimer.setSingleShot(true);
+        m_deferLayoutTimer.setInterval(0);
+        connect(&m_deferLayoutTimer, &QTimer::timeout, this, [this]() {
+            if (m_updatingLayout) return;
+            updateGutterMetrics();
+            if (m_editMode) ensureWholeCursorLineVisible();
+            else rebuildPagination(false);
+            if (m_gutter && m_gutter->isVisible()) m_gutter->update();
+            viewport()->update();
+        });
         connect(document(), &QTextDocument::blockCountChanged, this, [this](int) {
-            if (!m_updatingLayout) updateGutterMetrics();
+            if (!m_updatingLayout) m_deferLayoutTimer.start();
         });
         connect(document(), &QTextDocument::contentsChanged, this, [this]() {
             if (m_updatingLayout) return;
-            updateGutterMetrics();
-            if (m_editMode) rebuildPagination(true);
+            m_deferLayoutTimer.start();
             if (m_gutter && m_gutter->isVisible()) m_gutter->update();
             viewport()->update();
         });
         connect(this, &QTextEdit::cursorPositionChanged, this, [this]() {
-            if (!m_updatingLayout && m_editMode) ensureWholeCursorLineVisible();
+            if (!m_updatingLayout && m_editMode) m_deferLayoutTimer.start();
         });
         connect(verticalScrollBar(), &QScrollBar::valueChanged, this, [this](int val) {
-            if (!m_snappingScroll && val > 0) snapScrollToWholeLine(val);
+            if (!m_snappingScroll && !m_updatingLayout && val > 0) snapScrollToWholeLine(val);
             if (m_gutter && m_gutter->isVisible()) m_gutter->update();
             viewport()->update();
         });
@@ -3067,19 +3077,31 @@ public:
         if (m_updatingLayout) return;
         m_updatingLayout = true;
         m_editMode = editMode;
-        document()->setDocumentMargin(0);
         updateGutterMetrics();
+
+        if (editMode) {
+            m_pageOffsets.clear();
+            m_pageOffsets << 0;
+            m_updatingLayout = false;
+            if (m_gutter && m_gutter->isVisible()) m_gutter->update();
+            viewport()->update();
+            return;
+        }
 
         const int vpW = qMax(40, viewport()->width());
         const int vpH = qMax(40, viewport()->height());
-        QTextFrame *root = document()->rootFrame();
-        QTextFrameFormat fmt = root->frameFormat();
-        fmt.setTopMargin(0);
-        fmt.setLeftMargin(0);
-        fmt.setRightMargin(0);
-        fmt.setBottomMargin(0);
-        root->setFrameFormat(fmt);
-        document()->setTextWidth(vpW);
+        {
+            QSignalBlocker docBlocker(document());
+            document()->setDocumentMargin(0);
+            QTextFrame *root = document()->rootFrame();
+            QTextFrameFormat fmt = root->frameFormat();
+            fmt.setTopMargin(0);
+            fmt.setLeftMargin(0);
+            fmt.setRightMargin(0);
+            fmt.setBottomMargin(0);
+            root->setFrameFormat(fmt);
+            document()->setTextWidth(vpW);
+        }
 
         const QVector<VisualLineSpan> lines = collectVisualLines();
         m_pageOffsets.clear();
@@ -3097,9 +3119,11 @@ public:
             }
         }
 
-        const int bottomPad = editMode ? qMax(24, vpH / 2) : vpH;
-        if (m_pageOffsets.size() > 1 || editMode) {
-            fmt.setBottomMargin(bottomPad);
+        if (m_pageOffsets.size() > 1) {
+            QSignalBlocker docBlocker(document());
+            QTextFrame *root = document()->rootFrame();
+            QTextFrameFormat fmt = root->frameFormat();
+            fmt.setBottomMargin(vpH);
             root->setFrameFormat(fmt);
             document()->setTextWidth(vpW);
         }
@@ -3181,12 +3205,19 @@ public:
             for (char d = '0'; d <= '9'; ++d) digitW = qMax(digitW, gfm.width(QLatin1Char(d)));
             const int digits = qMax(2, QString::number(qMax(1, document() ? document()->blockCount() : 1)).size());
             m_gutterW = m_leftPad + digits * digitW + m_sepGap + 1;
-            setViewportMargins(m_gutterW + m_textGap, m_vPad, m_hPad, m_vPad);
+            const int leftM = m_gutterW + m_textGap;
+            if (m_appliedLeft != leftM || m_appliedVPad != m_vPad || m_appliedHPad != m_hPad) {
+                m_appliedLeft = leftM; m_appliedVPad = m_vPad; m_appliedHPad = m_hPad;
+                setViewportMargins(leftM, m_vPad, m_hPad, m_vPad);
+            }
             placeGutter();
             if (m_gutter) m_gutter->show();
         } else {
             m_gutterW = 0;
-            setViewportMargins(m_hPad, m_vPad, m_hPad, m_vPad);
+            if (m_appliedLeft != m_hPad || m_appliedVPad != m_vPad || m_appliedHPad != m_hPad) {
+                m_appliedLeft = m_hPad; m_appliedVPad = m_vPad; m_appliedHPad = m_hPad;
+                setViewportMargins(m_hPad, m_vPad, m_hPad, m_vPad);
+            }
             if (m_gutter) m_gutter->hide();
         }
     }
@@ -3195,7 +3226,7 @@ protected:
     void resizeEvent(QResizeEvent *e) override {
         QTextEdit::resizeEvent(e);
         placeGutter();
-        rebuildPagination(m_editMode);
+        if (!m_updatingLayout && !m_editMode) m_deferLayoutTimer.start();
     }
 
     void paintEvent(QPaintEvent *e) override {
@@ -3291,12 +3322,14 @@ private:
     }
 
     GutterWidget *m_gutter = nullptr;
+    QTimer m_deferLayoutTimer;
     QVector<int> m_pageOffsets;
     bool m_showLineNumbers = true;
     bool m_editMode = false;
     bool m_updatingLayout = false;
     bool m_snappingScroll = false;
     int m_gutterW = 0, m_vPad = 8, m_hPad = 10, m_leftPad = 6, m_sepGap = 6, m_textGap = 7;
+    int m_appliedLeft = -1, m_appliedVPad = -1, m_appliedHPad = -1;
 };
 
 // Встроенное окно просмотра и редактирования текстовых файлов (.txt, .log, .md, .json, .ini и др.).
