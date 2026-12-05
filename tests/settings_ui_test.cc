@@ -13,6 +13,8 @@
 #include <unistd.h>
 #include <utime.h>
 
+static char g_altSignalStack[65536];
+
 static void crashHandler(int sig) {
     const char *hdr = "\nFAIL: CRASH SIGNAL\n";
     if (::write(STDERR_FILENO, hdr, std::strlen(hdr))) {}
@@ -20,6 +22,23 @@ static void crashHandler(int sig) {
     const int n = ::backtrace(frames, 32);
     ::backtrace_symbols_fd(frames, n, STDERR_FILENO);
     ::_exit(128 + sig);
+}
+
+static void installCrashHandler() {
+    stack_t ss;
+    ss.ss_sp = g_altSignalStack;
+    ss.ss_size = sizeof(g_altSignalStack);
+    ss.ss_flags = 0;
+    ::sigaltstack(&ss, nullptr);
+    struct sigaction sa;
+    std::memset(&sa, 0, sizeof(sa));
+    sa.sa_handler = crashHandler;
+    sigemptyset(&sa.sa_mask);
+    sa.sa_flags = SA_ONSTACK | SA_RESETHAND;
+    ::sigaction(SIGSEGV, &sa, nullptr);
+    ::sigaction(SIGABRT, &sa, nullptr);
+    ::sigaction(SIGFPE, &sa, nullptr);
+    ::sigaction(SIGBUS, &sa, nullptr);
 }
 
 class FakeBrightness : public BrightnessBackend {
@@ -3037,6 +3056,7 @@ public:
 
 int main(int argc, char **argv) {
     QApplication app(argc, argv);
+    installCrashHandler();
     for (qreal scale : {167.0 / 300, 212.0 / 300, 1.0}) {
         SettingSlider slider(0, 100, 1, nullptr, scale);
         require(slider.minimumHeight() >= 48 && slider.minimumWidth() >= 90, "slider touch target at different densities");
