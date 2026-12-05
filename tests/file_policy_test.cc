@@ -790,16 +790,61 @@ int main(int argc, char **argv) {
             "other data and link target retained");
     const QString brokenRoot = tmp.path() + "/broken";
     require(QDir().mkpath(brokenRoot + "/.adds/kobrowse"), "uninstall error fixture");
-    writeFile(brokenRoot + "/.adds/kobrowse/kobrowse.ini", "settings");
+    writeFile(brokenRoot + "/.adds/kobrowse/kobrowse.json", "{\"kobrowse\":{}}\n");
     writeFile(brokenRoot + "/.kobrowse_trash", "not a directory");
     writeFile(brokenRoot + "/plugin.so", "plugin");
     require(!cleanupAppInstall(brokenRoot, brokenRoot + "/plugin.so", uninstallError), "invalid trash aborts uninstall");
-    require(QFileInfo(brokenRoot + "/.adds/kobrowse/kobrowse.ini").exists()
+    require(QFileInfo(brokenRoot + "/.adds/kobrowse/kobrowse.json").exists()
             && QFileInfo(brokenRoot + "/plugin.so").exists(), "invalid trash preserves plugin and settings");
     require(::symlink("missing-target", (brokenRoot + "/.adds/kobrowse/uninstall").toLocal8Bit().constData()) == 0,
             "dangling marker fixture");
     require(!uninstallRequested(brokenRoot), "dangling marker is not absent");
     require(!uninstallRequested(tmp.path() + "/not-mounted"), "missing root is not uninstall request");
+
+    require(minimumFirmwareSupported("serial,kernel,4.38.21908")
+            && minimumFirmwareSupported("serial,kernel,4.38.23852")
+            && minimumFirmwareSupported("serial,kernel,4.39.0")
+            && minimumFirmwareSupported("serial,kernel,5.0.0")
+            && minimumFirmwareSupported("00000000000,4.38.0,4.38.21908,4.38.0,4.38.0,00000000-0000-0000-0000-000000000386\n"),
+            "minimum firmware 4.38.21908 and newer accepted");
+    require(!minimumFirmwareSupported("serial,kernel,4.38.21907")
+            && !minimumFirmwareSupported("serial,kernel,4.38.19086")
+            && !minimumFirmwareSupported("serial,kernel,4.37.21586")
+            && !minimumFirmwareSupported("serial,kernel,3.19.5761")
+            && !minimumFirmwareSupported("4.38.21908")
+            && !minimumFirmwareSupported("")
+            && !minimumFirmwareSupported("invalid")
+            && !minimumFirmwareSupported("00000000000,4.37.0,4.37.21586,4.37.0,4.37.0,00000000-0000-0000-0000-000000000384\n"),
+            "older or malformed firmware rejected");
+
+    const QString fwRoot = tmp.path() + "/fw-check";
+    require(QDir().mkpath(fwRoot + "/.adds/kobrowse") && QDir().mkpath(fwRoot + "/.adds/nm")
+            && QDir().mkpath(fwRoot + "/.kobo"), "firmware check fixture");
+    writeFile(fwRoot + "/.adds/kobrowse/uninstall", "marker");
+    writeFile(fwRoot + "/.adds/kobrowse/kobrowse.json", "{\"kobrowse\":{}}\n");
+    writeFile(fwRoot + "/.adds/nm/kobrowse", "menu");
+    writeFile(fwRoot + "/libkobrowse.so", "plugin");
+    require(checkOnboardFirmware(fwRoot) == FirmwareUnavailable, "missing version file is unavailable, not unsupported");
+    writeFile(fwRoot + "/outside-version", "00000000000,4.37.0,4.37.21586,4.37.0,4.37.0,id\n");
+    require(::symlink((fwRoot + "/outside-version").toLocal8Bit().constData(),
+                      (fwRoot + "/.kobo/version").toLocal8Bit().constData()) == 0, "version symlink fixture");
+    require(checkOnboardFirmware(fwRoot) == FirmwareUnavailable, "symlinked version file is treated as unavailable");
+    require(QFile::remove(fwRoot + "/.kobo/version"), "remove symlinked version");
+    writeFile(fwRoot + "/.kobo/version", "truncated-or-corrupt\n");
+    require(checkOnboardFirmware(fwRoot) == FirmwareUnavailable, "malformed version file does not force auto-uninstall");
+    writeFile(fwRoot + "/.kobo/version", "00000000000,4.38.0,4.38.21908,4.38.0,4.38.0,id\n");
+    require(checkOnboardFirmware(fwRoot) == FirmwareSupported, "supported onboard firmware detected");
+    writeFile(fwRoot + "/.kobo/version", "00000000000,4.37.0,4.37.21586,4.37.0,4.37.0,id\n");
+    QByteArray detectedVersion;
+    require(checkOnboardFirmware(fwRoot, &detectedVersion) == FirmwareUnsupported
+            && detectedVersion.contains("4.37.21586"), "unsupported onboard firmware detected");
+    require(requestAppUninstall(fwRoot, &uninstallError) && uninstallRequested(fwRoot),
+            "automatic uninstall removes uninstall marker");
+    require(cleanupAppInstall(fwRoot, fwRoot + "/libkobrowse.so", uninstallError)
+            && !QFileInfo(fwRoot + "/libkobrowse.so").exists()
+            && !QFileInfo(fwRoot + "/.adds/kobrowse").exists()
+            && !QFileInfo(fwRoot + "/.adds/nm/kobrowse").exists(),
+            "auto-uninstall cleans up plugin, menu and moves app dir to trash");
     QTextStream(stdout) << "Filesystem tests passed\n";
     return 0;
 }

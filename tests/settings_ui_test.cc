@@ -336,34 +336,37 @@ class SettingsUiTest {
         w.clearSelection(); require(QFile::remove(file) && QDir().rmdir(folder), "clean date fixtures"); w.load();
     }
     static void testBookOpening(KobrowseWindow &w) {
-        require(bookOpenAllowedFor("0", "x,x,4.38.23828") == false
-                && bookOpenAllowedFor("1", "")
-                && bookOpenAllowedFor("auto", "x,x,4.38.23828")
-                && !bookOpenAllowedFor("auto", "x,x,4.39.0")
-                && !bookOpenAllowedFor("auto", "") && !bookOpenAllowedFor("bogus", "x,x,4.38.23828"),
-                "never, always, auto and invalid policies are fail-safe");
+        require(!bookOpenEnabledFor(QString::fromLatin1("0"))
+                && !bookOpenEnabledFor(QString::fromLatin1("false"))
+                && !bookOpenEnabledFor(QVariant(false))
+                && !bookOpenEnabledFor(QString::fromLatin1("bogus"))
+                && bookOpenEnabledFor(QString::fromLatin1("1"))
+                && bookOpenEnabledFor(QString::fromLatin1("true"))
+                && bookOpenEnabledFor(QVariant(true))
+                && bookOpenEnabledFor(QString::fromLatin1("auto")),
+                "two-state open_books policy parses booleans, legacy auto and invalid values safely");
         const QString filePath = w.m_root + "/book-policy-fixture.epub";
         QFile file(filePath); require(file.open(QIODevice::WriteOnly), "book policy fixture"); file.close();
         int calls = 0;
         testBookOpener = [&calls](const QString &, bool, QString &err) { ++calls; err = QString::fromUtf8("Тестовая ошибка"); return false; };
         w.showSettings(false); QApplication::processEvents(); loadConfig();
-        require(OPEN_BOOKS == "0", "never mode persists after leaving settings and reload");
+        require(!OPEN_BOOKS, "disabled book opening persists after leaving settings and reload");
         QTreeWidgetItem item; item.setData(0, ROLE_PATH, filePath); item.setData(0, ROLE_DIR, false);
         w.onItem(&item);
         require(calls == 0 && w.isVisible() && w.m_footerNotice->text().contains(QString::fromUtf8("выключено")),
-                "never blocks direct file click before opening backend");
+                "disabled open_books blocks direct file click before opening backend");
         QString error;
         require(!openBook(filePath, true, error) && calls == 0 && error.contains(QString::fromUtf8("выключено")),
-                "central open gateway cannot bypass never");
+                "central open gateway cannot bypass disabled open_books");
         SearchWindow *search = new SearchWindow(&w); search->resize(768, 1024); search->show(); QApplication::processEvents();
         search->m_paths << filePath;
         QTreeWidgetItem *result = new QTreeWidgetItem(search->m_list, QStringList() << "book-policy-fixture");
         search->openResult(result);
         require(calls == 0 && search->isVisible() && search->m_msg->text().contains(QString::fromUtf8("выключено")),
-                "never blocks search result before opening backend");
-        OPEN_BOOKS = "1";
-        w.onItem(&item); require(calls == 1 && w.isVisible(), "always reaches direct opening backend");
-        search->openResult(result); require(calls == 2 && search->isVisible(), "always reaches search opening backend");
+                "disabled open_books blocks search result before opening backend");
+        OPEN_BOOKS = true;
+        w.onItem(&item); require(calls == 1 && w.isVisible() && !w.m_actions->isVisible(), "enabled open_books reaches direct opening backend");
+        search->openResult(result); require(calls == 2 && search->isVisible() && !search->m_actions->isVisible(), "enabled open_books reaches search opening backend");
         delete search; testBookOpener = std::function<bool(const QString &, bool, QString &)>();
         QFile::remove(filePath); loadConfig(); w.showSettings(true); QApplication::processEvents();
     }
@@ -371,7 +374,7 @@ class SettingsUiTest {
         QWidget host; host.resize(768, 1024); host.show();
         const QString path = QString::fromUtf8(KOBROWSE_ROOT) + "/handoff.epub";
         QFile book(path); require(book.open(QIODevice::WriteOnly), "book handoff fixture"); book.close();
-        const QString savedMode = OPEN_BOOKS; OPEN_BOOKS = "1";
+        const bool savedMode = OPEN_BOOKS; OPEN_BOOKS = true;
         testBookOpener = [](const QString &, bool, QString &) { return true; };
         KobrowseWindow *browser = new KobrowseWindow(&host); g_win = browser; browser->show();
         SearchWindow *search = new SearchWindow(&host); g_search = search; search->show();
@@ -391,6 +394,159 @@ class SettingsUiTest {
         require(directGuard.isNull(), "direct browser destroyed after handoff");
         g_win.clear(); testBookOpener = std::function<bool(const QString &, bool, QString &)>();
         OPEN_BOOKS = savedMode; QFile::remove(path);
+    }
+    static void testLibraryRescanAndOpenBook() {
+        QWidget host; host.resize(768, 1024); host.show();
+        const QString path = QString::fromUtf8(KOBROWSE_ROOT) + "/unindexed-book.epub";
+        QFile book(path); require(book.open(QIODevice::WriteOnly), "unindexed book fixture"); book.close();
+        const bool savedMode = OPEN_BOOKS; OPEN_BOOKS = true;
+
+        bool indexed = false;
+        std::function<void()> pendingDone;
+        int rescanCount = 0;
+        testBookOpener = [&indexed](const QString &, bool, QString &err) {
+            if (indexed) return true;
+            err = bookNotInLibraryMessage();
+            return false;
+        };
+        testLibraryRescanner = [&pendingDone, &rescanCount](const std::function<void()> &done, QString &) {
+            ++rescanCount;
+            pendingDone = done;
+            return true;
+        };
+
+        // 1. Direct file list: missing book shows notice + single-book rescan menu.
+        KobrowseWindow *browser = new KobrowseWindow(&host);
+        g_win = browser; browser->resize(768, 1024); browser->show(); QApplication::processEvents();
+        QPointer<KobrowseWindow> browserGuard(browser);
+        QTreeWidgetItem *bookRow = nullptr;
+        for (int i = 0; i < browser->m_list->topLevelItemCount(); ++i) {
+            if (browser->m_list->topLevelItem(i)->data(0, ROLE_PATH).toString() == path) {
+                bookRow = browser->m_list->topLevelItem(i);
+                break;
+            }
+        }
+        require(bookRow != nullptr, "unindexed book visible in browser list");
+        browser->onItem(bookRow);
+        require(browser->isVisible()
+                && browser->m_marked.isEmpty()
+                && browser->m_footerNotice->text() == bookNotInLibraryMessage()
+                && browser->m_actions->isVisible()
+                && browser->m_actions->topLevelItemCount() == 3
+                && browser->m_actions->topLevelItem(0)->text(0) == QString::fromUtf8("Обновить библиотеку и открыть")
+                && browser->m_actions->topLevelItem(2)->text(0) == QString::fromUtf8("Закрыть меню"),
+                "browser shows rescan context menu without marking items when book is missing in library");
+
+        // Outside tap dismisses rescan menu without marking or re-triggering rows.
+        const QPoint outsideBrowser(20, browser->height() / 2);
+        touch(*browser, QEvent::TouchBegin, outsideBrowser);
+        touch(*browser, QEvent::TouchEnd, outsideBrowser);
+        require(!browser->m_actions->isVisible() && browser->m_marked.isEmpty() && browser->m_pendingRescanBook.isEmpty(),
+                "outside tap dismisses browser rescan menu cleanly");
+
+        // Reopen menu, run rescan when book is still unindexed -> browser restores with error, menu stays closed.
+        browser->onItem(bookRow);
+        require(browser->m_actions->isVisible(), "browser rescan menu reopens on second tap");
+        browser->runMenuAction(KobrowseWindow::ActRescanOpen);
+        require(rescanCount == 1 && !browser->isVisible() && static_cast<bool>(pendingDone),
+                "browser hides while Nickel library rescan is running");
+        pendingDone(); pendingDone = std::function<void()>();
+        require(browser->isVisible() && !browser->m_actions->isVisible()
+                && browser->m_footerNotice->text() == bookNotInLibraryMessage(),
+                "failed reopen after rescan restores browser with notice and without reopening menu");
+
+        // Reopen menu, index book during rescan -> browser closes and deletes after rescan finishes.
+        browser->onItem(bookRow);
+        const QRect browserRescanItem = browser->m_actions->visualItemRect(browser->m_actions->topLevelItem(0));
+        const QPoint browserRescanTap = browser->m_actions->viewport()->mapTo(browser, browserRescanItem.center());
+        touch(*browser, QEvent::TouchBegin, browserRescanTap);
+        touch(*browser, QEvent::TouchEnd, browserRescanTap);
+        require(rescanCount == 2 && !browser->isVisible() && static_cast<bool>(pendingDone),
+                "touching rescan menu action starts library rescan");
+        indexed = true;
+        pendingDone(); pendingDone = std::function<void()>();
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        require(browserGuard.isNull() && !g_win, "successful reopen after rescan closes browser");
+
+        // 2. SearchWindow stacked above KobrowseWindow: hides both during rescan, restores or closes both.
+        indexed = false;
+        browser = new KobrowseWindow(&host); g_win = browser; browser->resize(768, 1024); browser->show();
+        SearchWindow *search = new SearchWindow(&host); g_search = search; search->resize(768, 1024); search->show();
+        QApplication::processEvents();
+        browserGuard = browser;
+        QPointer<SearchWindow> searchGuard(search);
+        search->m_paths << path;
+        QTreeWidgetItem *searchRow = new QTreeWidgetItem(search->m_list, QStringList() << "unindexed-book.epub");
+        search->openResult(searchRow);
+        require(search->isVisible() && browser->isVisible()
+                && search->m_msg->text() == bookNotInLibraryMessage()
+                && search->m_actions->isVisible()
+                && search->m_actions->topLevelItemCount() == 3
+                && search->m_actions->topLevelItem(0)->text(0) == QString::fromUtf8("Обновить библиотеку и открыть")
+                && search->m_actions->geometry().bottom() < search->m_msg->mapTo(search, QPoint(0, 0)).y(),
+                "search shows rescan menu above footer and keyboard when book is missing in library");
+
+        // Failed reopen after rescan restores both browser and search in z-order.
+        const QRect searchRescanItem = search->m_actions->visualItemRect(search->m_actions->topLevelItem(0));
+        const QPoint searchRescanTap = search->m_actions->viewport()->mapTo(search, searchRescanItem.center());
+        touch(*search, QEvent::TouchBegin, searchRescanTap);
+        touch(*search, QEvent::TouchEnd, searchRescanTap);
+        require(rescanCount == 3 && !search->isVisible() && !browser->isVisible() && static_cast<bool>(pendingDone),
+                "search rescan hides both SearchWindow and underlying KobrowseWindow");
+        pendingDone(); pendingDone = std::function<void()>();
+        require(browser->isVisible() && search->isVisible() && !search->m_actions->isVisible()
+                && search->m_msg->text() == bookNotInLibraryMessage(),
+                "failed search rescan restores both windows and displays error");
+
+        // Successful reopen after rescan closes both SearchWindow and KobrowseWindow.
+        search->openResult(searchRow);
+        require(search->m_actions->isVisible(), "search rescan menu reopens");
+        search->runRescanMenuAction(SearchWindow::SearchActRescanOpen);
+        require(rescanCount == 4 && !search->isVisible() && !browser->isVisible() && static_cast<bool>(pendingDone),
+                "search rescan hides both windows again");
+        indexed = true;
+        pendingDone(); pendingDone = std::function<void()>();
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        require(browserGuard.isNull() && searchGuard.isNull() && !g_win && !g_search,
+                "successful search rescan closes and deletes both SearchWindow and KobrowseWindow");
+
+        testBookOpener = std::function<bool(const QString &, bool, QString &)>();
+        testLibraryRescanner = std::function<bool(const std::function<void()> &, QString &)>();
+        OPEN_BOOKS = savedMode;
+        QFile::remove(path);
+    }
+    static void testMinimumFirmwareEnforcement() {
+        const QString root = QString::fromUtf8(KOBROWSE_ROOT);
+        const QString koboDir = root + "/.kobo";
+        const QString versionPath = koboDir + "/version";
+        const QString markerPath = root + "/.adds/kobrowse/uninstall";
+        require(QDir().mkpath(koboDir) && QDir().mkpath(root + "/.adds/kobrowse"), "firmware enforcement dirs");
+        QFile marker(markerPath);
+        require(marker.open(QIODevice::WriteOnly), "create uninstall marker"); marker.write("marker"); marker.close();
+        QFile ver(versionPath);
+        require(ver.open(QIODevice::WriteOnly | QIODevice::Truncate), "write old firmware version");
+        ver.write("00000000000,4.37.0,4.37.21586,4.37.0,4.37.0,00000000-0000-0000-0000-000000000384\n");
+        ver.close();
+        QWidget host; host.resize(768, 1024); host.show();
+        require(!enforceMinimumFirmware() && uninstallRequested(root),
+                "unsupported firmware schedules automatic uninstall by removing marker");
+        if (g_uninstallTimer) g_uninstallTimer->stop();
+        QFile errFile(QString::fromUtf8(KOBROWSE_ERROR_LOG));
+        require(errFile.open(QIODevice::ReadOnly) && errFile.readAll().contains("4.38.21908"),
+                "unsupported firmware records reason in error log");
+        errFile.close();
+        kobrowse_open();
+        ksearch_open();
+        require(!g_win && !g_search, "kobrowse_open and ksearch_open refuse to open on unsupported firmware");
+
+        require(marker.open(QIODevice::WriteOnly), "restore uninstall marker"); marker.write("marker"); marker.close();
+        require(ver.open(QIODevice::WriteOnly | QIODevice::Truncate), "write supported firmware version");
+        ver.write("00000000000,4.38.0,4.38.21908,4.38.0,4.38.0,00000000-0000-0000-0000-000000000386\n");
+        ver.close();
+        require(enforceMinimumFirmware() && !uninstallRequested(root),
+                "supported firmware 4.38.21908 keeps uninstall marker intact");
+        QFile::remove(versionPath);
+        QFile::remove(markerPath);
     }
     static void testExitCleanup() {
         QWidget host; host.resize(768, 1024); host.show();
@@ -2134,18 +2290,12 @@ public:
         no->click(); require(!ALLOW_ADDS, "declining leaves adds protected");
         w.stepSetting(adds, 1); yes->click(); require(ALLOW_ADDS, "confirmation persists adds");
         require(!w.findChild<QWidget *>("pickerDialog"), "settings have no choice popup");
-        require(w.m_bookModes.size() == 3 && w.m_bookModes[0]->isSelected(), "auto book mode selected");
-        for (int n = 0; n < 3; ++n) {
-            require(w.m_bookModes[n]->parentWidget() == w.m_settingRows[books], "book modes share setting row");
-            if (n) require(w.m_bookModes[n-1]->geometry().right() + 1 == w.m_bookModes[n]->geometry().left(),
-                           "book modes form adjacent segments");
-        }
-        const char *modes[] = {"auto", "1", "0"};
-        for (int n = 1; n < 3; ++n) {
-            w.m_bookModes[n]->click();
-            require(OPEN_BOOKS == modes[n] && w.m_bookModes[n]->isSelected(), "book mode applies immediately");
-            require(!w.m_pickerShade->isVisible() && !w.m_confirm->isVisible(), "book choice opens no popup");
-        }
+        require(w.m_switches[books] != nullptr && w.m_switches[books]->isChecked() && OPEN_BOOKS,
+                "open_books switch enabled by default");
+        w.m_switches[books]->click();
+        require(!OPEN_BOOKS && !w.m_switches[books]->isChecked() && w.m_setVals[books] == "0",
+                "open_books two-state switch applies immediately");
+        require(!w.m_pickerShade->isVisible() && !w.m_confirm->isVisible(), "open_books switch opens no popup");
         testBookOpening(w);
         w.setSettingsTab(1); QApplication::processEvents();
         require(w.m_settingsScroll->horizontalScrollBar()->maximum() == 0, "font tab fits screen");
@@ -2212,18 +2362,19 @@ public:
         close->click(); QApplication::processEvents();
         require(w.isVisible() && !w.m_settings->isVisible() && w.m_path == path && w.m_clip.size() == 1, "close retains folder and clipboard");
         w.showSettings(true); require(w.m_setVals[adds] == "1" && w.m_setVals[hidden] == "0" && w.m_setVals[books] == "0"
-                && w.m_bookModes[2]->isSelected(), "saved values and selected book mode persist");
+                && !w.m_switches[books]->isChecked(), "saved values and open_books switch state persist");
         const char *savedIni = KOBROWSE_JSON; const QByteArray badIni = (w.m_root + "/.adds/no-such/config").toUtf8();
         KOBROWSE_JSON = badIni.constData(); w.stepSetting(hidden, 1);
         require(!SHOW_HIDDEN && w.m_setVals[hidden] == "0" && !w.m_settingsNotice->text().isEmpty(), "write error rolls back");
         KOBROWSE_JSON = savedIni;
         w.m_pendingDelete = 7; w.m_resetTabPending = 0; w.confirmDeletion();
-        require(!ALLOW_ADDS && SHOW_HIDDEN && !QFileInfo(homeFile).exists(), "general reset applied");
+        require(!ALLOW_ADDS && SHOW_HIDDEN && OPEN_BOOKS && !QFileInfo(homeFile).exists(), "general reset applied");
         w.stepSetting(kobo, 1); yes->click(); require(w.m_allowKobo, "permission enabled before exit");
         w.close(); require(!w.m_allowKobo, "exit immediately revokes permission");
         KobrowseWindow fresh(nullptr);
         require(!fresh.m_allowKobo, "new browser starts without kobo permission");
-        testSuccessfulBookHandoff(); testExitCleanup(); testPendingWorkLifecycle(); testRunningWorkLifecycleOrdering();
+        testSuccessfulBookHandoff(); testLibraryRescanAndOpenBook(); testMinimumFirmwareEnforcement();
+        testExitCleanup(); testPendingWorkLifecycle(); testRunningWorkLifecycleOrdering();
     }
 };
 
@@ -2246,45 +2397,58 @@ int main(int argc, char **argv) {
     require(battery.percent == 72 && battery.charging, "battery fixture read");
     require(readBatteryStatus(power + "/missing").percent == -1, "missing battery is unknown");
     const QByteArray root = (tmp.path() + "/onboard").toUtf8();
-    const QByteArray ini = root + "/.adds/kobrowse/kobrowse.ini";
     const QByteArray json = root + "/.adds/kobrowse/kobrowse.json";
     const QByteArray home = root + "/.adds/kobrowse/home_path";
     const QByteArray log = root + "/.adds/kobrowse/logs/kobrowse.log";
     const QByteArray sleepLog = root + "/.adds/kobrowse/logs/sleep.log";
     const QByteArray errorLog = root + "/.adds/kobrowse/logs/errors.log";
     const QByteArray trash = root + "/.kobrowse_trash";
-    KOBROWSE_ROOT = root.constData(); KOBROWSE_INI = ini.constData(); KOBROWSE_JSON = json.constData();
+    KOBROWSE_ROOT = root.constData(); KOBROWSE_JSON = json.constData();
     KOBROWSE_HOME = home.constData(); KOBROWSE_LOG = log.constData(); KOBROWSE_SLEEP_LOG = sleepLog.constData();
     KOBROWSE_ERROR_LOG = errorLog.constData();
     KOBROWSE_TRASH = trash.constData();
-    require(QDir().mkpath(QFileInfo(QString::fromUtf8(ini)).absolutePath()), "create application directory");
+    require(QDir().mkpath(QFileInfo(QString::fromUtf8(json)).absolutePath()), "create application directory");
     const QString archiveSource = QString::fromUtf8(root) + "/.adds/archive-source";
     QFile archiveFile(archiveSource); require(archiveFile.open(QIODevice::WriteOnly), "archive fixture"); archiveFile.write("data"); archiveFile.close();
     QString archiveError;
     const QString archive = QString::fromUtf8(root) + "/.adds/fixture.zip";
     require(!createZipArchive(QString::fromUtf8(root), archive, QStringList() << archiveSource, archiveError), "adds archive denied when disabled");
     require(createZipArchive(QString::fromUtf8(root), archive, QStringList() << archiveSource, archiveError, true), "adds archive allowed when enabled");
-    QFile file(QString::fromUtf8(ini));
-    require(file.open(QIODevice::WriteOnly), "create ini");
-    file.write("[other]\nscale_pct=777\n[kobrowse]\n; retain comment\n; долгое нажатие (выбор строки), мс\nlong_tap_ms=450\nscale_pct=125\nicon_pt=22\nbtn_radius_pt=19\nunknown=keep\n[after]\nshow_hidden=other\n"); file.close();
+    QFile jsonFile(QString::fromUtf8(json));
+    require(jsonFile.open(QIODevice::WriteOnly | QIODevice::Truncate), "create flat json fixture");
+    jsonFile.write("{\"other\":{\"scale_pct\":\"777\"},\"kobrowse\":{\"long_tap_ms\":\"450\",\"open_books\":\"auto\",\"scale_pct\":\"125\",\"icon_pt\":\"22\",\"btn_radius_pt\":\"19\",\"unknown\":\"keep\"}}\n");
+    jsonFile.close();
     QFile homeFile(QString::fromUtf8(home)); require(homeFile.open(QIODevice::WriteOnly), "create home");
     homeFile.write(root); homeFile.close();
     loadConfig();
-    QJsonObject migrated; require(configRead(migrated, false), "legacy INI migrated to JSON");
+    QJsonObject migrated; require(configRead(migrated, false), "flat JSON migrated to grouped JSON");
+    const QJsonObject groupedKobrowse = migrated.value("kobrowse").toObject();
+    require(groupedKobrowse.value("files").isObject()
+            && groupedKobrowse.value("trash").isObject()
+            && groupedKobrowse.value("behavior").isObject()
+            && groupedKobrowse.value("books").isObject()
+            && groupedKobrowse.value("logging").isObject()
+            && groupedKobrowse.value("fonts").isObject(),
+            "kobrowse.json organized into structured setting groups");
+    require(groupedKobrowse.value("behavior").toObject().value("long_tap_ms").toString() == "450"
+            && groupedKobrowse.value("books").toObject().value("open_books").toString() == "1"
+            && !groupedKobrowse.contains("scale_pct")
+            && groupedKobrowse.value("unknown").toString() == "keep",
+            "flat JSON values migrated into groups, auto open_books converted to 1, obsolete keys dropped and unknown preserved");
     require(configValue(migrated, "logging_enabled").toString() == "0"
             && configValue(migrated, "sleep_logging_enabled").toString() == "0",
             "general and sleep logging default off");
     require(settingGroup(QString::fromLatin1("logging_enabled")) == GroupLogging
             && settingGroup(QString::fromLatin1("sleep_logging_enabled")) == GroupLogging,
             "both logging controls belong to the logging settings group");
-    require(configValue(migrated, "long_tap_ms").toString() == "450" && configValue(migrated, "unknown").toString() == "keep", "legacy values preserved");
-    require(migrated.value("other").toObject().value("scale_pct").toString() == "777", "other legacy sections preserved");
-    QFile original(QString::fromUtf8(ini)); require(original.open(QIODevice::ReadOnly), "read legacy INI");
-    const QByteArray initial = original.readAll(); original.close();
-    require(initial.contains("; retain comment") && initial.contains("scale_pct=125"), "legacy INI left unchanged");
-    QFile jsonFile(QString::fromUtf8(json)); require(jsonFile.open(QIODevice::ReadOnly), "read generated JSON");
+    require(configValue(migrated, "long_tap_ms").toString() == "450" && configValue(migrated, "unknown").toString() == "keep", "migrated values readable via configValue");
+    require(migrated.value("other").toObject().value("scale_pct").toString() == "777", "other top-level JSON objects preserved");
+    require(jsonFile.open(QIODevice::ReadOnly), "read migrated JSON");
     const QByteArray encoded = jsonFile.readAll(); jsonFile.close();
-    require(!encoded.contains("; retain comment") && QJsonDocument::fromJson(encoded).isObject(), "JSON contains no INI comments");
+    const QJsonObject persistedKobrowse = QJsonDocument::fromJson(encoded).object().value("kobrowse").toObject();
+    require(persistedKobrowse.value("behavior").toObject().value("long_tap_ms").toString() == "450"
+            && persistedKobrowse.value("books").toObject().value("open_books").toString() == "1",
+            "grouped JSON persisted on disk");
     g_testLogConfigReads = 0;
     g_testSlotScans = 0;
     initSleepLifecycle();
@@ -2332,44 +2496,43 @@ int main(int argc, char **argv) {
     require(saveConfig(QStringList() << "logging_enabled" << "sleep_logging_enabled",
                        QStringList() << "1" << "0"), "restore general logging defaults for remaining UI tests");
     require(qAbs(SCREEN_DPI - 300) < 0.01 && FONT_BTN == 32 && ICON_PX == 32, "legacy scale ignored");
+    require(configRead(migrated, false), "reload grouped JSON before typed boolean test");
     QJsonObject typed = migrated.value("kobrowse").toObject();
-    typed.insert("show_hidden", false); typed.insert("allow_adds_edit", true);
+    QJsonObject typedFiles = typed.value("files").toObject();
+    typedFiles.insert("show_hidden", false); typedFiles.insert("allow_adds_edit", true);
+    typed.insert("files", typedFiles);
+    QJsonObject typedBooks = typed.value("books").toObject();
+    typedBooks.insert("open_books", false);
+    typed.insert("books", typedBooks);
     migrated.insert("kobrowse", typed);
     require(jsonFile.open(QIODevice::WriteOnly | QIODevice::Truncate), "open typed JSON fixture");
     require(jsonFile.write(QJsonDocument(migrated).toJson()) > 0, "write typed JSON fixture"); jsonFile.close();
-    loadConfig(); require(!SHOW_HIDDEN && ALLOW_ADDS, "JSON boolean settings are supported");
-    require(saveConfig(QStringList() << "show_hidden" << "allow_adds_edit" << "logging_enabled", QStringList() << "1" << "0" << "1"), "save json config");
+    loadConfig(); require(!SHOW_HIDDEN && ALLOW_ADDS && !OPEN_BOOKS, "grouped JSON boolean settings are supported");
+    require(saveConfig(QStringList() << "show_hidden" << "allow_adds_edit" << "open_books" << "logging_enabled",
+                       QStringList() << "1" << "0" << "1" << "1"), "save json config");
     loadConfig();
-    require(configRead(migrated, false) && configValue(migrated, "unknown").toString() == "keep", "save preserves unknown json keys");
+    require(configRead(migrated, false) && configValue(migrated, "unknown").toString() == "keep" && OPEN_BOOKS,
+            "save preserves unknown json keys and updates grouped settings");
     const QByteArray outside = (tmp.path() + "/outside.json").toUtf8();
     QFile external(QString::fromUtf8(outside)); require(external.open(QIODevice::WriteOnly), "create external fixture");
-    const QByteArray outsideData("{\"kobrowse\":{\"allow_adds_edit\":1}}\n");
+    const QByteArray outsideData("{\"kobrowse\":{\"files\":{\"allow_adds_edit\":1}}}\n");
     external.write(outsideData); external.close();
     const QByteArray link = root + "/.adds/kobrowse/config-link";
     require(::symlink(outside.constData(), link.constData()) == 0, "create config symlink");
     KOBROWSE_JSON = link.constData();
     require(!saveConfig(QStringList() << "show_hidden", QStringList() << "0"), "symlink json save rejected");
-    loadConfig(); require(!ALLOW_ADDS && SHOW_HIDDEN, "unsafe config uses safe defaults");
+    loadConfig(); require(!ALLOW_ADDS && SHOW_HIDDEN && OPEN_BOOKS, "unsafe config uses safe defaults");
     require(external.open(QIODevice::ReadOnly) && external.readAll() == outsideData, "symlink target untouched"); external.close();
     const QByteArray invalidPath = root + "/.adds/kobrowse/invalid.json";
     const QByteArray invalidData("{broken json");
     QFile invalid(QString::fromUtf8(invalidPath));
     require(invalid.open(QIODevice::WriteOnly) && invalid.write(invalidData) == invalidData.size(), "invalid json fixture");
     invalid.close(); KOBROWSE_JSON = invalidPath.constData();
-    loadConfig(); require(SHOW_HIDDEN && !ALLOW_ADDS, "invalid json uses safe defaults");
+    loadConfig(); require(SHOW_HIDDEN && !ALLOW_ADDS && OPEN_BOOKS, "invalid json uses safe defaults");
     require(!saveConfig(QStringList() << "show_hidden", QStringList() << "1"), "invalid json not overwritten");
     require(invalid.open(QIODevice::ReadOnly) && invalid.readAll() == invalidData, "invalid json bytes preserved");
     invalid.close();
-    const QByteArray invalidLegacyPath = root + "/.adds/kobrowse/invalid.ini";
-    const QByteArray newJsonPath = root + "/.adds/kobrowse/migrated-invalid.json";
-    const QByteArray invalidLegacy = QByteArray("[kobrowse]\nlist_font=") + QByteArray("\xff", 1);
-    QFile invalidIni(QString::fromUtf8(invalidLegacyPath));
-    require(invalidIni.open(QIODevice::WriteOnly) && invalidIni.write(invalidLegacy) == invalidLegacy.size(), "invalid INI fixture"); invalidIni.close();
-    KOBROWSE_INI = invalidLegacyPath.constData(); KOBROWSE_JSON = newJsonPath.constData();
-    loadConfig(); require(!QFileInfo(QString::fromUtf8(newJsonPath)).exists(), "invalid INI cannot produce JSON");
-    require(!saveConfig(QStringList() << "show_hidden", QStringList() << "1"), "invalid INI prevents migration save");
-    require(invalidIni.open(QIODevice::ReadOnly) && invalidIni.readAll() == invalidLegacy, "invalid INI untouched"); invalidIni.close();
-    KOBROWSE_INI = ini.constData(); KOBROWSE_JSON = json.constData();
+    KOBROWSE_JSON = json.constData();
     loadConfig();
     KobrowseWindow *window = new KobrowseWindow(nullptr);
     SettingsUiTest::run(*window, QString::fromUtf8(home));

@@ -1,6 +1,7 @@
 #ifndef KOBROWSE_FILE_MUTATIONS_H
 #define KOBROWSE_FILE_MUTATIONS_H
 #include "file_policy.h"
+#include "firmware_version.h"
 #include "atomic_file_ops.h"
 #include "trash_metadata.h"
 #include <QTemporaryDir>
@@ -394,6 +395,26 @@ inline bool restoreTrashEntry(const QString &root, const QString &trash, const Q
     return false;
 }
 
+enum FirmwareStatus { FirmwareUnavailable, FirmwareSupported, FirmwareUnsupported };
+
+// Check /.kobo/version inside root without following symlinks. Missing or
+// unreadable version metadata returns FirmwareUnavailable rather than forcing removal.
+inline FirmwareStatus checkOnboardFirmware(const QString &root, QByteArray *rawVersion = nullptr) {
+    if (rawVersion) rawVersion->clear();
+    const QString versionPath = root + QLatin1String("/.kobo/version");
+    const QFileInfo info(versionPath);
+    if (!info.exists() || info.isSymLink() || !info.isFile() || !safeLocalPath(root, versionPath))
+        return FirmwareUnavailable;
+    QFile file(versionPath);
+    if (!file.open(QIODevice::ReadOnly)) return FirmwareUnavailable;
+    const QByteArray data = file.readAll();
+    qulonglong parsed[3] = { 0, 0, 0 };
+    if (file.error() != QFile::NoError || !parseKoboFirmwareVersion(data, parsed))
+        return FirmwareUnavailable;
+    if (rawVersion) *rawVersion = data;
+    return minimumFirmwareSupported(data) ? FirmwareSupported : FirmwareUnsupported;
+}
+
 // Missing marker only requests removal if the app directory is actually present.
 // An unavailable onboard mount or a symlink is not a request to uninstall.
 inline bool uninstallRequested(const QString &root) {
@@ -403,6 +424,28 @@ inline bool uninstallRequested(const QString &root) {
     struct stat info;
     errno = 0;
     return ::lstat(QFile::encodeName(marker).constData(), &info) != 0 && errno == ENOENT;
+}
+
+// Mark the installed application for automatic uninstallation without following links.
+inline bool requestAppUninstall(const QString &root, QString *error = nullptr) {
+    if (error) error->clear();
+    if (uninstallRequested(root)) return true;
+    const QString app = root + QLatin1String("/.adds/kobrowse");
+    const QString marker = app + QLatin1String("/uninstall");
+    if (!safeLocalPath(root, app) || !QFileInfo(app).isDir()) {
+        if (error) *error = QLatin1String("application directory unavailable");
+        return false;
+    }
+    const QFileInfo markerInfo(marker);
+    if (markerInfo.isSymLink() || !markerInfo.isFile() || !safeLocalPath(root, marker)) {
+        if (error) *error = QLatin1String("uninstall marker is not a safe regular file");
+        return false;
+    }
+    if (!QFile::remove(marker) || !uninstallRequested(root)) {
+        if (error) *error = QLatin1String("failed to remove uninstall marker");
+        return false;
+    }
+    return true;
 }
 
 // Preserve the complete app data directory, not just known settings and logs.

@@ -68,6 +68,11 @@ the same change.
   on their computer; the GitHub runner uses Docker. Do not promise a successful
   build before verifying the specific run. The artifact is a test build, not a
   published release.
+- Whenever a CI build is run during a task, query the run's artifacts (for
+  example via `gh api repos/Mutaracha/Kobrowse/actions/runs/<run_id>/artifacts`)
+  after the workflow succeeds and include the direct artifact link
+  (`https://github.com/Mutaracha/Kobrowse/actions/runs/<run_id>/artifacts/<artifact_id>`)
+  in the reply to the user.
 - The test `build/KoboRoot.tgz` must contain the library, menu entry and
   `.adds/kobrowse/uninstall` (whose removal triggers uninstallation);
   `scripts/check-package.py` checks contents, ownership, modes, and ELF type.
@@ -82,7 +87,7 @@ the same change.
 ## Data safety
 
 - Preserve user files, settings, and other modifications. Do not overwrite a
-  user's `KoboRoot.tgz` or `kobrowse.ini` without permission;
+  user's `KoboRoot.tgz` or `kobrowse.json` without permission;
   `build/KoboRoot.tgz` is an overwriteable build output. Do not treat
   `/mnt/onboard` as a protected sandbox: symbolic links, archives, and file
   operations require separate checks. File-operation tests must use isolated

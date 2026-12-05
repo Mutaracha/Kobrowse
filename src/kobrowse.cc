@@ -1,7 +1,5 @@
 // kobrowse — файловый менеджер для Kobo (плагин Nickel на NickelHook)
-// Этапы 1–2: просмотр папок /mnt/onboard, выбор, копирование/перенос/корзина. Окно открывается по файлу-сигналу
-// /tmp/kobrowse.open, который создаёт пункт NickelMenu.
-// Ограничения NickelTC: GCC 4.9, Qt 5.2.1, C++11 — без QTimer::singleShot(лямбда).
+// Окно открывается по файлу-сигналу /tmp/kobrowse.open, который создаёт пункт NickelMenu.
 
 #include <QAction>
 #include <QApplication>
@@ -44,13 +42,11 @@
 #include <QScrollBar>
 #include <QScrollArea>
 #include <QSet>
-#include <QSettings>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonParseError>
 #include <QShowEvent>
 #include <QSizePolicy>
-#include <QTextCodec>
 #include <QStyledItemDelegate>
 #include <QTimer>
 #include <QTouchEvent>
@@ -67,12 +63,14 @@
 #include "can_suspend_elf.h"
 #include "hook_chain.h"
 #include <functional>
+#include <memory>
 
 #include <NickelHook.h>
 
 #include "path_label.h"
 #include "sleep_policy.h"
 #include "sleep_lifecycle.h"
+#include "firmware_version.h"
 #include "file_policy.h"
 #include "file_dates.h"
 #include "file_mutations.h"
@@ -101,10 +99,9 @@
 static const char *KOBROWSE_ROOT    = "/mnt/onboard";   // выше этой папки не поднимаемся
 static const char *KOBROWSE_TRIGGER = "/tmp/kobrowse.open"; // файл-сигнал от NickelMenu
 static const char *KOBROWSE_DIAG    = "/tmp/kobrowse.diag"; // сигнал: диагностика шрифтов интерфейса Nickel
-static double SCREEN_DPI = 300;        // плотность экрана; уточняется по устройству в loadConfig (Clara HD — 300)
-static const char *KOBROWSE_HOME = "/mnt/onboard/.adds/kobrowse/home_path";
+static double SCREEN_DPI = 300;        // плотность экрана; уточняется по устройству в loadConfig
+static const char *KOBROWSE_HOME    = "/mnt/onboard/.adds/kobrowse/home_path";
 static const char *KOBROWSE_JSON    = "/mnt/onboard/.adds/kobrowse/kobrowse.json";
-static const char *KOBROWSE_INI     = "/mnt/onboard/.adds/kobrowse/kobrowse.ini"; // настройки, читаются при каждом открытии
 static const int   LOG_TAPS     = 30;  // отладка: сколько касаний записать в лог
 static const int   SWIPE_PX     = 40;  // сдвиг пальца больше этого — перетаскивание, а не нажатие
 static const char *KOBROWSE_TRASH   = "/mnt/onboard/.kobrowse_trash"; // корзина (папка с точкой — Nickel её не индексирует)
@@ -120,36 +117,34 @@ static QWidget *(*MWC_currentView)(MainWindowController *) = nullptr;
 
 static QString u8(const char *s) { return QString::fromUtf8(s); }
 
-// ---------- внешний вид: значения из kobrowse.ini (пересчитаны в пиксели) ----------
+// ---------- внешний вид: значения настроек (пересчитаны в пиксели) ----------
 // Заполняются loadConfig() при каждом открытии менеджера.
 static int     LIST_PX, LIST_DETAIL_PX, FONT_BTN, FONT_MSG, GAP, BTN_MARGIN, BTN_HEIGHT, ICON_PX, LONG_TAP_MS;
 static qreal   BTN_RADIUS, BTN_PEN;
 static QString LIST_FONT, BTN_FONT;
-// Клавиатура поиска (перенесена из ksearch): 0 — кегль считается от высоты клавиши.
+// Резервная клавиатура поиска: 0 — кегль считается от высоты клавиши.
 static int     KEY_FONT_PX = 0, FUNC_PX = 0;
 static bool    KEY_FONT_SET = false, FUNC_FONT_SET = false;
 static int     KEY_PX = 34;             // кегль поля запроса; уточняется в buildKeyboard()
 // Список результатов поиска — свои кегль и гарнитура, чтобы не менять вид списка файлов.
 static int     SEARCH_LIST_PX = 42;
 static QString SEARCH_LIST_FONT;
-static bool    SHOW_HIDDEN = true, TRASH_ENABLED = true, ALLOW_ADDS = false;
-static QString OPEN_BOOKS;   // auto / 1 / 0 — см. open_books в kobrowse.ini
+static bool    SHOW_HIDDEN = true, TRASH_ENABLED = true, ALLOW_ADDS = false, OPEN_BOOKS = true;
 
-// Ключи kobrowse.ini: имя, значение по умолчанию, пояснение
+// Ключи настроек kobrowse.json: имя, значение по умолчанию, пояснение
 struct CfgKey { const char *key, *def, *comment; };
 static const CfgKey CFG_KEYS[] = {
     { "list_pt",       "8.5",           "Размер шрифта списка, пт: от 7 до 14; шаг 0.5." },
-    { "list_font",     "Avenir",      "Шрифт списка: пустое значение — системный; по умолчанию Avenir или Avenir Next, если доступен." },
-    { "long_tap_ms",   "450",         "Длительность долгого нажатия, мс: от 350 до 700; шаг 50." },
-    { "allow_adds_edit", "0",       "Разрешить изменение содержимого .adds: 1 — да, 0 — нет. Корень .adds защищён." },
-    { "trash_enabled", "1",           "Корзина: 1 — перемещать в корзину, 0 — удалять после подтверждения." },
-    { "logging_enabled", "0",          "Журнал отладки: 1 — включён, 0 — выключен. Старые записи могут содержать личные данные." },
-    { "sleep_logging_enabled", "0",    "Отдельный журнал сна и standby; записи могут содержать сведения о модулях." },
-    { "show_hidden",   "1",           "Скрытые файлы и папки: 1 — показывать, 0 — скрывать." },
-    { "open_books",    "auto",        "Открытие книг: auto — только прошивки 4.38.x; 1 — всегда на свой риск; 0 — никогда." },
+    { "list_font",     "Avenir",        "Шрифт списка: пустое значение — системный; по умолчанию Avenir или Avenir Next, если доступен." },
+    { "long_tap_ms",   "450",           "Длительность долгого нажатия, мс: от 350 до 700; шаг 50." },
+    { "allow_adds_edit", "0",           "Разрешить изменение содержимого .adds: 1 — да, 0 — нет. Корень .adds защищён." },
+    { "trash_enabled", "1",             "Корзина: 1 — перемещать в корзину, 0 — удалять после подтверждения." },
+    { "logging_enabled", "0",           "Журнал отладки: 1 — включён, 0 — выключен. Старые записи могут содержать личные данные." },
+    { "sleep_logging_enabled", "0",     "Отдельный журнал сна и standby; записи могут содержать сведения о модулях." },
+    { "show_hidden",   "1",             "Скрытые файлы и папки: 1 — показывать, 0 — скрывать." },
+    { "open_books",    "1",             "Открытие книг: 1 — открывать в читалке, 0 — не открывать." },
 };
 
-// Значение по умолчанию для ключа kobrowse.ini
 static QString defaultListFont() {
     const QStringList available = QFontDatabase().families();
     const char *preferred[] = { "Avenir Next", "Avenir" };
@@ -255,9 +250,74 @@ static void detectDpi() {
     SCREEN_DPI = dpi >= 150 && dpi <= 400 ? dpi : 300;
 }
 
-// The old INI is retained untouched. An existing invalid JSON is never replaced.
+static bool bookOpenEnabledFor(const QVariant &value) {
+    if (value.type() == QVariant::Bool) return value.toBool();
+    const QString mode = value.toString().trimmed().toLower();
+    if (mode == u8("1") || mode == u8("true") || mode == u8("auto")) return true;
+    if (mode == u8("0") || mode == u8("false")) return false;
+    return false;
+}
+
+static bool validKobrowseConfigObject(const QJsonObject &root) {
+    if (!root.contains(u8("kobrowse"))) return true;
+    if (!root.value(u8("kobrowse")).isObject()) return false;
+    const QJsonObject kb = root.value(u8("kobrowse")).toObject();
+    for (int g = 0; g < GroupCount; ++g) {
+        const char *gName = settingGroupJsonName(static_cast<SettingGroup>(g));
+        if (!gName) continue;
+        const QString gKey = QString::fromLatin1(gName);
+        if (kb.contains(gKey) && !kb.value(gKey).isObject()) return false;
+    }
+    return true;
+}
+
+// Organize known keys into logical group sub-objects while preserving unknown keys.
+static bool normalizeGroupedKobrowseSettings(QJsonObject &kb) {
+    bool changed = false;
+    for (const CfgKey &entry : CFG_KEYS) {
+        const QString k = u8(entry.key);
+        const char *gName = settingGroupJsonName(settingGroup(k));
+        if (!gName) continue;
+        const QString gKey = QString::fromLatin1(gName);
+        QJsonObject gObj = kb.value(gKey).toObject();
+        if (!gObj.contains(k)) {
+            if (kb.contains(k) && !kb.value(k).isObject()) {
+                QJsonValue migratedVal = kb.value(k);
+                if (k == u8("open_books") && migratedVal.isString()
+                    && migratedVal.toString().trimmed().toLower() == u8("auto"))
+                    migratedVal = u8("1");
+                gObj.insert(k, migratedVal);
+            } else {
+                gObj.insert(k, cfgDefault(k));
+            }
+            changed = true;
+        } else if (k == u8("open_books") && gObj.value(k).isString()
+                   && gObj.value(k).toString().trimmed().toLower() == u8("auto")) {
+            gObj.insert(k, u8("1"));
+            changed = true;
+        }
+        if (kb.contains(k) && !kb.value(k).isObject()) {
+            kb.remove(k);
+            changed = true;
+        }
+        if (kb.value(gKey).toObject() != gObj) {
+            kb.insert(gKey, gObj);
+            changed = true;
+        }
+    }
+    return changed;
+}
+
+static bool writeConfigDocument(const QString &jsonPath, const QJsonObject &config) {
+    QSaveFile output(jsonPath);
+    if (!output.open(QIODevice::WriteOnly)) return false;
+    const QByteArray bytes = QJsonDocument(config).toJson(QJsonDocument::Indented);
+    return output.write(bytes) == bytes.size() && output.commit();
+}
+
+// Existing invalid JSON is never replaced.
 static bool configRead(QJsonObject &out, bool initialize) {
-    const QString root = u8(KOBROWSE_ROOT), json = u8(KOBROWSE_JSON), ini = u8(KOBROWSE_INI);
+    const QString root = u8(KOBROWSE_ROOT), json = u8(KOBROWSE_JSON);
     if (!safeLocalPath(root, json, true)) return false;
     QFile f(json);
     if (f.open(QIODevice::ReadOnly)) {
@@ -266,45 +326,29 @@ static bool configRead(QJsonObject &out, bool initialize) {
         const QJsonDocument doc = QJsonDocument::fromJson(data, &error);
         if (f.error() != QFile::NoError || error.error != QJsonParseError::NoError || !doc.isObject()) return false;
         out = doc.object();
-        return !out.contains(u8("kobrowse")) || out.value(u8("kobrowse")).isObject();
-    }
-    if (QFileInfo(json).exists() || QFileInfo(json).isSymLink() || !initialize) return false;
-    if (!safeLocalPath(root, ini, true)) return false;
-    QFile old(ini);
-    if (old.open(QIODevice::ReadOnly)) {
-        const QByteArray bytes = old.readAll();
-        if (old.error() != QFile::NoError || QString::fromUtf8(bytes).toUtf8() != bytes) return false;
-        old.close();
-        QSettings legacy(ini, QSettings::IniFormat);
-        legacy.setIniCodec(QTextCodec::codecForName("UTF-8"));
-        const QStringList keys = legacy.allKeys();
-        if (legacy.status() != QSettings::NoError) return false;
-        // Preserve all sections and unknown keys; slash-delimited nested keys remain
-        // grouped by their first section, avoiding destructive INI edits.
-        for (const QString &key : keys) {
-            const int slash = key.indexOf(QLatin1Char('/'));
-            if (slash < 0) out.insert(key, QJsonValue::fromVariant(legacy.value(key)));
-            else {
-                const QString section = key.left(slash), subkey = key.mid(slash + 1);
-                if (out.contains(section) && !out.value(section).isObject()) return false;
-                QJsonObject group = out.value(section).toObject();
-                group.insert(subkey, QJsonValue::fromVariant(legacy.value(key)));
-                out.insert(section, group);
+        if (!validKobrowseConfigObject(out)) return false;
+        if (initialize) {
+            QJsonObject kb = out.value(u8("kobrowse")).toObject();
+            if (!out.contains(u8("kobrowse")) || normalizeGroupedKobrowseSettings(kb)) {
+                out.insert(u8("kobrowse"), kb);
+                writeConfigDocument(json, out);
             }
         }
-    } else if (QFileInfo(ini).exists() || QFileInfo(ini).isSymLink()) return false;
-    QJsonObject settings = out.value(u8("kobrowse")).toObject();
-    for (const CfgKey &key : CFG_KEYS)
-        if (!settings.contains(u8(key.key))) settings.insert(u8(key.key), cfgDefault(u8(key.key)));
+        return true;
+    }
+    if (QFileInfo(json).exists() || QFileInfo(json).isSymLink() || !initialize) return false;
+    QJsonObject settings;
+    normalizeGroupedKobrowseSettings(settings);
     out.insert(u8("kobrowse"), settings);
-    QSaveFile output(json);
-    if (!output.open(QIODevice::WriteOnly)) return false;
-    const QByteArray bytes = QJsonDocument(out).toJson(QJsonDocument::Indented);
-    return output.write(bytes) == bytes.size() && output.commit();
+    return writeConfigDocument(json, out);
 }
 static QVariant configValue(const QJsonObject &config, const QString &key, const QVariant &fallback = QVariant()) {
-    const QJsonObject values = config.value(u8("kobrowse")).toObject();
-    return values.contains(key) ? values.value(key).toVariant() : fallback;
+    const QJsonObject kb = config.value(u8("kobrowse")).toObject();
+    if (const char *gName = settingGroupJsonName(settingGroup(key))) {
+        const QJsonObject gObj = kb.value(QString::fromLatin1(gName)).toObject();
+        if (gObj.contains(key)) return gObj.value(key).toVariant();
+    }
+    return (kb.contains(key) && !kb.value(key).isObject()) ? kb.value(key).toVariant() : fallback;
 }
 
 static std::atomic<bool> g_loggingEnabled(false);
@@ -337,9 +381,8 @@ static void refreshCachedLogFlagsFromDisk() {
         g_sleepLoggingEnabled.store(false);
         return; // onboard storage may not be mounted yet; retry once available
     }
-    const QString json = u8(KOBROWSE_JSON), ini = u8(KOBROWSE_INI);
-    if (!QFileInfo(json).exists() && !QFileInfo(json).isSymLink()
-        && !QFileInfo(ini).exists() && !QFileInfo(ini).isSymLink()) {
+    const QString json = u8(KOBROWSE_JSON);
+    if (!QFileInfo(json).exists() && !QFileInfo(json).isSymLink()) {
         syncCachedLogFlags(QJsonObject(), false);
         return;
     }
@@ -365,15 +408,24 @@ static bool saveConfig(const QStringList &keys, const QStringList &vals) {
     if (keys.size() != vals.size()) return false;
     QJsonObject config;
     if (!configRead(config, true)) return false;
-    QJsonObject values = config.value(u8("kobrowse")).toObject();
-    for (int i = 0; i < keys.size(); ++i) values.insert(keys.at(i), vals.at(i));
-    config.insert(u8("kobrowse"), values);
+    QJsonObject kb = config.value(u8("kobrowse")).toObject();
+    normalizeGroupedKobrowseSettings(kb);
+    for (int i = 0; i < keys.size(); ++i) {
+        const QString &key = keys.at(i);
+        if (const char *gName = settingGroupJsonName(settingGroup(key))) {
+            const QString gKey = QString::fromLatin1(gName);
+            QJsonObject gObj = kb.value(gKey).toObject();
+            gObj.insert(key, vals.at(i));
+            kb.remove(key);
+            kb.insert(gKey, gObj);
+        } else {
+            kb.insert(key, vals.at(i));
+        }
+    }
+    config.insert(u8("kobrowse"), kb);
     const QString path = u8(KOBROWSE_JSON);
     if (!safeLocalPath(u8(KOBROWSE_ROOT), path, true)) return false;
-    QSaveFile output(path);
-    if (!output.open(QIODevice::WriteOnly)) return false;
-    const QByteArray bytes = QJsonDocument(config).toJson(QJsonDocument::Indented);
-    if (output.write(bytes) != bytes.size() || !output.commit()) return false;
+    if (!writeConfigDocument(path, config)) return false;
     syncCachedLogFlags(config, true);
     return true;
 }
@@ -392,10 +444,9 @@ static void loadConfig() {
             : value.toString().replace(QLatin1Char(','), QLatin1Char('.')).toDouble(&ok);
         return (ok && v >= lo && v <= hi) ? v : def;
     };
-    OPEN_BOOKS = canUpdate ? configValue(st, u8("open_books"), u8("auto")).toString().trimmed().toLower() : QString();
+    OPEN_BOOKS = canUpdate ? bookOpenEnabledFor(configValue(st, u8("open_books"), u8("1"))) : true;
     const double listPt = qBound(7.0, num("list_pt", 8.5, 4, 24), 14.0);
     LIST_PX = ptToPx(listPt);
-    // The earlier detail font was 3/4 of the list size; reduce it by 0.5 pt.
     LIST_DETAIL_PX = ptToPx(listPt * 0.75 - 0.5);
     // Fixed Kobo-proportional chrome; legacy appearance keys are preserved but ignored.
     const double uiScale = SCREEN_DPI / 300.0;
@@ -1080,55 +1131,49 @@ protected:
     }
 };
 
-// ---------- открытие книги через Nickel ----------
-// Функции libnickel вызываются по адресам из dlsym. Сигнатуры восстановлены по дизассемблеру
-// (прошивка 4.38): все методы — с this в r0; возврат объекта по значению — скрытый указатель в r0.
+// ---------- открытие книги и обновление библиотеки через Nickel ----------
+// Функции libnickel вызываются по адресам из dlsym (все методы — с this в r0;
+// возврат объекта по значению — скрытый указатель в r0):
 //   VolumeManager::getById(id, db)          — статический, Volume по значению
 //   Device::getCurrentDevice()              — статический, Device*
 //   Device::getDbName() const               — QString const&
 //   AbstractReadingViewMixin::showReader(this, Volume, QVector<ContentKey>, ctrl, Bookmark)
-//       — 4 аргумента; Kobalt перехватывает ВЫЗОВЫ этой функции изнутри libnickel (через PLT),
+//       — 4 аргумента; Kobalt перехватывает вызовы этой функции изнутри libnickel (через PLT),
 //         прямой вызов по адресу из dlsym идёт мимо перехвата → штатная читалка Nickel
 //   ReadingViewMixin::showReaderOrInfo(this, Volume, Bookmark)
 //       — тот же путь, что и тап в библиотеке Nickel → проходит через Kobalt
+//   PlugWorkflowManager::sharedInstance() / PlugWorkflowManager::sync()
+//       — запуск штатной индексации книг с сигналом завершения doneProcessing()
 // this — «пустой» ReadingViewMixin: только указатель на его vtable (_ZTV16ReadingViewMixin + 8).
 template <typename T> static T nsym(const char *n) { return reinterpret_cast<T>(dlsym(RTLD_DEFAULT, n)); }
 
-// Можно ли открывать книги на этой прошивке. Вызовы libnickel проверены только на 4.38: на другой версии
-// функции с теми же именами могут вести себя иначе, поэтому по умолчанию (auto) там открытие выключено.
-static bool bookOpenAllowedFor(const QString &mode, const QString &version) {
-    if (mode == u8("1")) return true;
-    if (mode == u8("0")) return false;
-    if (mode != u8("auto") && !mode.isEmpty()) return false;
-    const QStringList parts = version.trimmed().split(QLatin1Char(','));
-    return parts.size() > 2 && parts.at(2).startsWith(u8("4.38."));
-}
-static bool bookOpenAllowed() {
-    if (OPEN_BOOKS == u8("1") || OPEN_BOOKS == u8("0")) return bookOpenAllowedFor(OPEN_BOOKS, QString());
-    QFile f(u8("/mnt/onboard/.kobo/version"));
-    if (!f.open(QIODevice::ReadOnly)) return false;
-    return bookOpenAllowedFor(OPEN_BOOKS, QString::fromLatin1(f.readAll()));
-}
+static bool bookOpenAllowed() { return OPEN_BOOKS; }
 static QString bookOpenDenial() {
-    if (bookOpenAllowed()) return QString();
-    return OPEN_BOOKS == u8("0")
-        ? u8("Открытие книг выключено в настройках")
-        : u8("Открытие книг проверено только на прошивке 4.38. Его можно включить в настройках на свой риск.");
+    return bookOpenAllowed() ? QString() : u8("Открытие книг выключено в настройках");
+}
+static QString bookNotInLibraryMessage() {
+    return u8("Книги нет в библиотеке Nickel. Обновите библиотеку устройства.");
 }
 #ifdef KOBROWSE_SETTINGS_TEST
 static std::function<bool(const QString &, bool, QString &)> testBookOpener;
+static std::function<bool(const std::function<void()> &, QString &)> testLibraryRescanner;
 #endif
-static bool openBook(const QString &path, bool viaKobalt, QString &err) {
+static bool openBook(const QString &path, bool viaKobalt, QString &err, bool *missingInLibrary = nullptr) {
+    if (missingInLibrary) *missingInLibrary = false;
     // Enforce policy at the single gateway too, before looking up any private API.
     err = bookOpenDenial();
-    if (!err.isEmpty()) { klog(u8("nickel-book: open refused by settings or firmware policy")); return false; }
+    if (!err.isEmpty()) { klog(u8("nickel-book: open refused by settings")); return false; }
     if (!safeLocalPath(u8(KOBROWSE_ROOT), path) || !QFileInfo(path).isFile()) {
         err = u8("Ссылка или файл вне накопителя недоступен");
         klog(u8("nickel-book: open refused; path is not a regular local file"));
         return false;
     }
 #ifdef KOBROWSE_SETTINGS_TEST
-    if (testBookOpener) return testBookOpener(path, viaKobalt, err);
+    if (testBookOpener) {
+        const bool ok = testBookOpener(path, viaKobalt, err);
+        if (!ok && missingInLibrary && err == bookNotInLibraryMessage()) *missingInLibrary = true;
+        return ok;
+    }
 #endif
     auto getCur  = nsym<void *(*)()>("_ZN6Device16getCurrentDeviceEv");
     auto getDb   = nsym<const QString &(*)(void *)>("_ZNK6Device9getDbNameEv");
@@ -1185,7 +1230,8 @@ static bool openBook(const QString &path, bool viaKobalt, QString &err) {
     if (!validVolume) {
         volDtor(vol);
         klog(u8("nickel-book: Volume destructor returned after invalid lookup"));
-        err = u8("Книги нет в библиотеке Nickel. Обновите библиотеку устройства.");
+        if (missingInLibrary) *missingInLibrary = true;
+        err = bookNotInLibraryMessage();
         return false;
     }
     alignas(8) char bm[256];
@@ -1210,13 +1256,86 @@ static bool openBook(const QString &path, bool viaKobalt, QString &err) {
     return true;
 }
 
-static QWidget *koboHostWindow();
+static int g_rescanSettleMs = 50;
+static int g_rescanTimeoutMs = 120000;
 
-// ================= ПОИСК КНИГ (встроен в kobrowse) =================
+static void rescanLibraryAndOpenBook(const QString &path,
+                                     const std::function<void()> &onSuccess,
+                                     const std::function<void(const QString &)> &onFailure) {
+    auto finishAfterRescan = [path, onSuccess, onFailure]() {
+        if (g_usbClosingWindows.load()) return;
+        QString err;
+        if (openBook(path, true, err)) {
+            if (onSuccess) onSuccess();
+        } else {
+            if (onFailure) onFailure(err);
+        }
+    };
+#ifdef KOBROWSE_SETTINGS_TEST
+    if (testLibraryRescanner) {
+        QString rescanErr;
+        if (!testLibraryRescanner(finishAfterRescan, rescanErr)) {
+            if (onFailure) onFailure(rescanErr.isEmpty() ? u8("Не удалось обновить библиотеку устройства.") : rescanErr);
+        }
+        return;
+    }
+#endif
+    auto getWf = nsym<QObject *(*)()>("_ZN19PlugWorkflowManager14sharedInstanceEv");
+    auto syncFn = nsym<void (*)(QObject *)>("_ZN19PlugWorkflowManager4syncEv");
+    if (!getWf || !syncFn) {
+        klog(u8("nickel-rescan: PlugWorkflowManager symbols missing"));
+        if (onFailure) onFailure(u8("Эта прошивка не поддерживает обновление библиотеки из Kobrowse."));
+        return;
+    }
+    QObject *wf = getWf();
+    if (!wf) {
+        klog(u8("nickel-rescan: PlugWorkflowManager::sharedInstance -> null"));
+        if (onFailure) onFailure(u8("Не удалось запустить обновление библиотеки устройства."));
+        return;
+    }
+    QObject *guard = new QObject(QCoreApplication::instance());
+    QAction *doneAction = new QAction(guard);
+    QTimer *timeout = new QTimer(guard);
+    timeout->setSingleShot(true);
+    timeout->setInterval(g_rescanTimeoutMs);
+    std::shared_ptr<bool> complete = std::make_shared<bool>(false);
+    QObject::connect(doneAction, &QAction::triggered, guard, [guard, complete, finishAfterRescan]() {
+        if (*complete) return;
+        *complete = true;
+        klog(u8("nickel-rescan: doneProcessing received"));
+        QTimer *settle = new QTimer(guard);
+        settle->setSingleShot(true);
+        settle->setInterval(g_rescanSettleMs);
+        QObject::connect(settle, &QTimer::timeout, guard, [guard, finishAfterRescan]() {
+            guard->deleteLater();
+            finishAfterRescan();
+        });
+        settle->start();
+    });
+    QObject::connect(timeout, &QTimer::timeout, guard, [guard, complete, onFailure]() {
+        if (*complete) return;
+        *complete = true;
+        klog(u8("nickel-rescan: timed out waiting for doneProcessing"));
+        guard->deleteLater();
+        if (!g_usbClosingWindows.load() && onFailure)
+            onFailure(u8("Превышено время ожидания обновления библиотеки."));
+    });
+    if (!QObject::connect(wf, SIGNAL(doneProcessing()), doneAction, SLOT(trigger()), Qt::QueuedConnection)) {
+        klog(u8("nickel-rescan: failed to connect doneProcessing signal"));
+        delete guard;
+        if (onFailure) onFailure(u8("Не удалось подписаться на завершение обновления библиотеки."));
+        return;
+    }
+    timeout->start();
+    klog(u8("nickel-rescan: calling PlugWorkflowManager::sync()"));
+    syncFn(wf);
+}
+
+static QWidget *koboHostWindow();
+static bool enforceMinimumFirmware();
+
+// ================= ПОИСК КНИГ =================
 // Открывается кнопкой «Поиск» в окне kobrowse (и по сигналу /tmp/ksearch.open).
-// Клавиатура в стиле Plato, поле запроса и список результатов перенесены из
-// отдельного плагина ksearch (ksearch/src/ksearch.cc) — там история правок.
-// layoutText() уже есть выше в этом файле, дубликат не нужен.
 static const char *KSEARCH_TRIGGER = "/tmp/ksearch.open";
 
 // ---- раскладки в стиле Plato: 2 языка × 4 уровня (обычный, Shift, Alt, Shift+Alt) ----
@@ -1492,7 +1611,7 @@ private:
     QFont m_f; QString m_text; int m_cursor;
 };
 
-// ---- список результатов (тот же вид, что в отдельном плагине ksearch) ----
+// ---- список результатов поиска ----
 
 // Строка результата: имя целиком в 1–3+ строки, отступы сверху/снизу PAD_V,
 // снизу чёрная разделительная линия. Только #FFFFFF / #000000, без выключки.
@@ -1542,7 +1661,7 @@ protected:
     }
 };
 
-// Шрифт списка: гарнитура из search_list_font (kobrowse.ini), иначе шрифт виджета; кегль SEARCH_LIST_PX.
+// Шрифт списка результатов поиска: кегль SEARCH_LIST_PX.
 // Трекинг, межсловный интервал и растяжение сброшены явно: буквы и слова не раздвигаются.
 static QFont makeListFont(const QFont &base) {
     QFont f = SEARCH_LIST_FONT.isEmpty() ? base : QFont(SEARCH_LIST_FONT);
@@ -1600,6 +1719,8 @@ class SearchWindow;
 static SearchWindow *g_search = nullptr;
 static void attachSleepWindow(QWidget *window);
 static void closeBrowserAfterBookOpen();
+static bool hideBrowserForBookRescan();
+static void restoreBrowserAfterBookRescan(bool wasVisible);
 static void browserClosed(QWidget *window);
 
 class SearchWindow : public QWidget {
@@ -1728,6 +1849,26 @@ public:
         setupResultList(m_list, fList);
         lay->addWidget(m_list, 1);
 
+        m_actions = new QTreeWidget(this);
+        m_actions->setColumnCount(1);
+        m_actions->setHeaderHidden(true);
+        m_actions->setRootIsDecorated(false);
+        m_actions->setIndentation(0);
+        QFont actionFont = fList; actionFont.setPixelSize(ptToPx(12));
+        m_actions->setFont(actionFont);
+        m_actions->setFocusPolicy(Qt::NoFocus);
+        m_actions->setSelectionMode(QAbstractItemView::NoSelection);
+        m_actions->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        m_actions->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        m_actions->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
+        m_actions->setStyleSheet(u8("QTreeWidget{background:white;color:black;border:2px solid black;}"
+                                   "QTreeWidget::item{padding-left:12px;padding-right:12px;}"));
+        m_actions->setItemDelegate(new ActionMenuDelegate(m_actions));
+        m_actions->hide();
+        connect(m_actions, &QTreeWidget::itemClicked, this, [this](QTreeWidgetItem *it, int) {
+            if (it && (it->flags() & Qt::ItemIsEnabled)) runRescanMenuAction(it->data(0, Qt::UserRole).toInt());
+        });
+
         m_msg = new FooterNotice(this); QFont messageFont(face); messageFont.setPixelSize(FONT_MSG); m_msg->setFont(messageFont);
         m_msg->setFixedHeight(QFontMetrics(f).lineSpacing() * 2 + 4);
         lay->addWidget(m_msg);
@@ -1743,6 +1884,7 @@ public:
             if (!m_nativeActive) return;
             if (h <= 0) { m_nativeActive = false; useFallbackInput(); return; }
             m_nativeSpace->setFixedHeight(qMin(h, height())); m_nativeSpace->show();
+            placeRescanMenu();
         };
         m_submitTimer.setSingleShot(true);
         connect(&m_submitTimer, &QTimer::timeout, [this]() { m_submitting = false; });
@@ -1824,6 +1966,7 @@ protected:
     }
     void hideEvent(QHideEvent *e) override {
         m_inputTimer.stop();
+        hideRescanMenu();
         if ((m_inputPending || m_systemInput) && QGuiApplication::inputMethod()) QGuiApplication::inputMethod()->hide();
         if (m_nativeKeyboard) m_nativeKeyboard->hideKeyboard();
         m_nativeActive = false; m_inputPending = false; m_systemInput = false;
@@ -1834,6 +1977,7 @@ protected:
         const int w = qMax(240, this->width() - 24);
         if (m_kbBox && m_kbLay->count() && w != m_lastKbWidth) buildKeyboard();
         if (m_nativeActive && m_nativeKeyboard) m_nativeKeyboard->place();
+        placeRescanMenu();
     }
     bool event(QEvent *e) override { if (handleTouch(e)) return true; return QWidget::event(e); }
     bool eventFilter(QObject *obj, QEvent *e) override {
@@ -2021,7 +2165,7 @@ private:
         m_lastKbWidth = availW;
         m_kh = kh;
 
-        // Шрифты: от высоты клавиши, если в kobrowse.ini явно не задан кегль.
+        // Шрифты клавиш рассчитываются от высоты клавиши.
         const int symPx = KEY_FONT_SET ? KEY_FONT_PX : qMax(10, qRound(kh * 0.52));
         const int funcPx = FUNC_FONT_SET ? FUNC_PX : qMax(8, qRound(kh * 0.34));
         m_fKey.setPixelSize(symPx);   m_fKey.setBold(false);
@@ -2160,6 +2304,7 @@ private:
         return false;
     }
     void doSearch() {
+        hideRescanMenu();
         const QString q = m_field->text().trimmed();
         if (q.isEmpty()) { showMsg(u8("Введите часть названия")); return; }
         const QStringList tokens = q.split(QRegExp(u8("\\s+")), QString::SkipEmptyParts);
@@ -2182,16 +2327,100 @@ private:
         else showMsg(u8("Найдено: %1").arg(m_paths.size()));
         klog(u8("ksearch results: %1").arg(m_paths.size()));
     }
+    enum SearchMenuAction { SearchActClose = 0, SearchActRescanOpen = 1 };
+    void placeRescanMenu() {
+        if (!m_actions || !m_actions->isVisible()) return;
+        const QFontMetrics fm(m_actions->font());
+        int widthNeeded = 0, heightNeeded = 6;
+        for (int i = 0; i < m_actions->topLevelItemCount(); ++i) {
+            QTreeWidgetItem *item = m_actions->topLevelItem(i);
+            const QString label = item->text(0);
+            if (!label.isEmpty()) widthNeeded = qMax(widthNeeded, fm.width(label));
+            heightNeeded += item->sizeHint(0).height();
+        }
+        if (widthNeeded <= 0) widthNeeded = fm.width(u8("Закрыть меню"));
+        const int sidePad = qMax(36, qRound(40 * SCREEN_DPI / 300.0));
+        const int w = qBound(1, widthNeeded + sidePad, qMax(1, width() - 24));
+        const int top = m_list->isVisible()
+            ? qBound(8, m_list->mapTo(this, QPoint(0, 0)).y(), qMax(8, height() - 16))
+            : 8;
+        int bottomLimit = height() - 12;
+        if (m_msg && m_msg->isVisible())
+            bottomLimit = qMin(bottomLimit, m_msg->mapTo(this, QPoint(0, 0)).y() - 4);
+        if (m_nativeSpace && m_nativeSpace->isVisible())
+            bottomLimit = qMin(bottomLimit, m_nativeSpace->mapTo(this, QPoint(0, 0)).y() - 4);
+        if (m_kbBox && m_kbBox->isVisible() && m_kbLay && m_kbLay->count() > 0)
+            bottomLimit = qMin(bottomLimit, m_kbBox->mapTo(this, QPoint(0, 0)).y() - 4);
+        const int h = qMin(qMax(1, bottomLimit - top), heightNeeded);
+        const QRect geometry(width() - 12 - w, top, w, qMax(1, h));
+        if (m_actions->geometry() != geometry) m_actions->setGeometry(geometry);
+    }
+    void hideRescanMenu() {
+        m_pendingRescanBook.clear();
+        if (m_actions) m_actions->hide();
+    }
+    void showMissingBookMenu(const QString &path) {
+        if (!m_actions) return;
+        m_pendingRescanBook = path;
+        const int row = qMax(BTN_HEIGHT, QFontMetrics(m_actions->font()).height() + 24);
+        const int separator = qMax(5, GAP / 2);
+        QList<ActionMenuEntry> entries;
+        entries << ActionMenuEntry(u8("Обновить библиотеку и открыть"), SearchActRescanOpen, row)
+                << ActionMenuEntry(QString(), 0, separator, false)
+                << ActionMenuEntry(u8("Закрыть меню"), SearchActClose, row);
+        syncActionMenu(m_actions, entries);
+        m_actions->show();
+        placeRescanMenu();
+        m_actions->raise();
+    }
+    void runRescanMenuAction(int action) {
+        const QString bookPath = m_pendingRescanBook;
+        hideRescanMenu();
+        if (action == SearchActRescanOpen && !bookPath.isEmpty()) rescanAndOpenBook(bookPath);
+    }
+    void rescanAndOpenBook(const QString &path) {
+        if (!safeLocalPath(u8(KOBROWSE_ROOT), path) || !QFileInfo(path).isFile()) {
+            showMsg(u8("Ссылка или файл вне накопителя недоступен"));
+            return;
+        }
+        const QString denial = bookOpenDenial();
+        if (!denial.isEmpty()) { showMsg(denial); return; }
+        const bool browserWasVisible = hideBrowserForBookRescan();
+        hide();
+        QPointer<SearchWindow> self(this);
+        rescanLibraryAndOpenBook(path,
+            [self]() {
+                if (self) self->close();
+                closeBrowserAfterBookOpen();
+            },
+            [self, browserWasVisible](const QString &err) {
+                restoreBrowserAfterBookRescan(browserWasVisible);
+                if (!self) return;
+                self->show();
+                self->raise();
+                self->showMsg(err);
+            });
+    }
     void openResult(QTreeWidgetItem *it) {
+        hideRescanMenu();
         const int row = m_list->indexOfTopLevelItem(it);
         if (row < 0 || row >= m_paths.size()) return;
-        if (!safeLocalPath(u8(KOBROWSE_ROOT), m_paths.at(row))) { showMsg(u8("Ссылка недоступна")); return; }
+        const QString path = m_paths.at(row);
+        if (!safeLocalPath(u8(KOBROWSE_ROOT), path)) { showMsg(u8("Ссылка недоступна")); return; }
         const QString denial = bookOpenDenial();
         if (!denial.isEmpty()) { showMsg(denial); return; }
         hide();
         QString err;
-        if (openBook(m_paths.at(row), true, err)) { close(); closeBrowserAfterBookOpen(); }
-        else { show(); raise(); showMsg(err); }
+        bool missingInLibrary = false;
+        if (openBook(path, true, err, &missingInLibrary)) {
+            close();
+            closeBrowserAfterBookOpen();
+        } else {
+            show();
+            raise();
+            showMsg(err);
+            if (missingInLibrary) showMissingBookMenu(path);
+        }
     }
 
     bool handleTouch(QEvent *e) {
@@ -2241,6 +2470,20 @@ private:
         return w && (w == m_list->viewport() || m_list->viewport()->isAncestorOf(w));
     }
     void tapAt(const QPoint &p) {
+        if (m_actions && m_actions->isVisible()) {
+            const QPoint menuPoint = m_actions->viewport()->mapFrom(this, p);
+            if (m_actions->viewport()->rect().contains(menuPoint)) {
+                QTreeWidgetItem *item = m_actions->itemAt(menuPoint);
+                if (item && (item->flags() & Qt::ItemIsEnabled))
+                    runRescanMenuAction(item->data(0, Qt::UserRole).toInt());
+                return;
+            }
+            hideRescanMenu();
+            if (m_closeBtn && m_closeBtn->isVisible() && buttonAt(p) == m_closeBtn) {
+                m_closeBtn->click();
+            }
+            return;
+        }
         if (m_menu && m_menu->isVisible() && !m_menu->geometry().contains(p)) m_menu->hide();
         if (m_nativeField->isVisible()) {
             const QPoint nativePoint = m_nativeField->mapFrom(this, p);
@@ -2278,6 +2521,8 @@ private:
     QTimer m_inputTimer;
     bool m_inputPending = false, m_systemInput = false;
     QTreeWidget *m_list;
+    QTreeWidget *m_actions = nullptr;
+    QString m_pendingRescanBook;
     QPushButton *m_closeBtn = nullptr, *m_backspaceBtn = nullptr;
     QWidget *m_entryPanel = nullptr;
     QHBoxLayout *m_titleRow = nullptr, *m_inputRow = nullptr;
@@ -2310,6 +2555,7 @@ private:
 };
 
 static void ksearch_open() {
+    if (!enforceMinimumFirmware() || uninstallRequested(u8(KOBROWSE_ROOT))) return;
     if (g_search) { g_search->raise(); return; }
     loadConfig();
     setupLifecycleSignals();
@@ -2344,8 +2590,8 @@ static void krename_open(const QString &name, const std::function<QString(const 
 
 static void kobrowse_open();
 
-// Пункты экрана «Настройки»: ключ kobrowse.ini, подпись, тип, шаг, пределы, знаков после запятой
-enum SetType { S_NUM, S_FONT, S_BOOL, S_OPEN };
+// Пункты экрана «Настройки»: ключ kobrowse.json, подпись, тип, шаг, пределы, знаков после запятой
+enum SetType { S_NUM, S_FONT, S_BOOL };
 struct SetItem { const char *key, *label; SetType type; double step, lo, hi; int dec; };
 static const SetItem SET_ITEMS[] = {
     { "list_pt",       "Размер шрифта списка",    S_NUM,  0.5, 7,   14,   1 },
@@ -2357,7 +2603,7 @@ static const SetItem SET_ITEMS[] = {
     { "logging_enabled", "Записывать журнал отладки", S_BOOL, 0, 0, 1, 0 },
     { "sleep_logging_enabled", "Записывать журнал сна", S_BOOL, 0, 0, 1, 0 },
     { "show_hidden",   "Показывать скрытые файлы", S_BOOL, 0, 0, 1, 0 },
-    { "open_books",    "Открывать книги в читалке", S_OPEN, 0, 0, 0, 0 },
+    { "open_books",    "Открывать книги в читалке", S_BOOL, 0, 0, 1, 0 },
 };
 static const int SET_COUNT = int(sizeof(SET_ITEMS) / sizeof(SET_ITEMS[0]));
 static bool isFontSizeSetting(const QString &key) { return key == u8("list_pt") || key == u8("long_tap_ms"); }
@@ -2441,7 +2687,7 @@ public:
                          ));
 
         QFont fBtn = sansFont(); fBtn.setPixelSize(FONT_BTN); // подписи кнопок — рубленым
-        QFont fList = LIST_FONT.isEmpty() ? font() : QFont(LIST_FONT); // гарнитура и кегль из kobrowse.ini
+        QFont fList = LIST_FONT.isEmpty() ? font() : QFont(LIST_FONT); // гарнитура и кегль из kobrowse.json
         fList.setPixelSize(LIST_PX);
         QFont fMsg = avenirFont();  fMsg.setPixelSize(FONT_MSG);
         m_bold = fList;       m_bold.setBold(true);
@@ -2479,7 +2725,7 @@ public:
         home->setLargePlainIcon(true); home->setAccessibleName(u8("Домашняя папка")); home->setFixedSize(chromeHeight, chromeHeight);
         toolbar->addWidget(home);
         connect(home, &QPushButton::clicked, [this]() {
-            m_menuRequested = false; m_actions->hide(); m_info->hide();
+            m_pendingRescanBook.clear(); m_menuRequested = false; m_actions->hide(); m_info->hide();
             m_marked.clear(); m_selectionOrder.clear();
             m_path = readHomeFolder(m_root, u8(KOBROWSE_HOME)); load();
         });
@@ -2587,8 +2833,7 @@ public:
         m_operationInfo->setStyleSheet(u8("QTextEdit#operationInfo{border:2px solid black;padding:10px;background:white;color:black;}"));
         m_operationInfo->hide(); lay->addWidget(m_operationInfo);
 
-        // Экран «Настройки» (kobrowse.ini): строки «название — значение — [−] [+]», внизу
-        // Сохранить / По умолчанию / Отмена. Скрыт; на время показа прячутся список и кнопки.
+        // Экран «Настройки» (kobrowse.json): скрыт по умолчанию; на время показа прячутся список и панели.
         QFont settingsText = avenirFont();
         settingsText.setStyleHint(QFont::SansSerif);
         settingsText.setPixelSize(FONT_MSG + ptToPx(2));
@@ -2986,7 +3231,8 @@ protected:
                 m_twoCurrentY = m_twoStartY;
                 m_scrollStart = m_list->verticalScrollBar()->value();
             }
-            if (pts.size() == 1 && !m_menuTouch && !m_confirm->isVisible() && inList(p)) {
+            if (pts.size() == 1 && !m_menuTouch && !m_confirm->isVisible()
+                && m_pendingRescanBook.isEmpty() && inList(p)) {
                 m_swipeList = !m_actions->isVisible();
                 QTreeWidgetItem *item = m_list->itemAt(m_list->viewport()->mapFrom(this, p));
                 if (item && !item->data(0, ROLE_PARENT).toBool()) {
@@ -3204,6 +3450,10 @@ private:
                 if (item && (item->flags() & Qt::ItemIsEnabled)) runMenuAction(item->data(0, Qt::UserRole).toInt());
                 return;
             }
+            if (!m_pendingRescanBook.isEmpty()) {
+                runMenuAction(ActClose);
+                return;
+            }
             const QPoint listPoint = m_list->viewport()->mapFrom(this, p);
             if ((m_list->isVisible() && m_list->viewport()->rect().contains(listPoint) && !m_list->itemAt(listPoint))
                 || (m_nav->isVisible() && emptyFooterTap(m_nav, m_nav->mapFrom(this, p)))) {
@@ -3292,7 +3542,7 @@ private:
     // Служебные каталоги видимы, но изменения в них запрещены.
     bool isProtected(const QString &path) const { return protectedLocalPath(m_root, path, ALLOW_ADDS, m_allowKobo); }
 
-    // Отметка строки: флаг для MarkDelegate (он рисует инверсию)
+    // Отметка строки: флаг для RowDelegate (он рисует инверсию)
     void setMarkedLook(QTreeWidgetItem *it, bool on) {
         if (it->data(0, ROLE_MARK).toBool() != on) it->setData(0, ROLE_MARK, on);
         if (on) m_lastMarked = it->data(0, ROLE_PATH).toString();
@@ -3351,6 +3601,7 @@ private:
 
     void clearSelection() {
         m_marked.clear(); m_selectionOrder.clear();
+        m_pendingRescanBook.clear();
         m_menuRequested = false;
         if (m_deviceStatus) m_deviceStatus->setSelectionCount(0);
         if (m_actions) m_actions->hide();
@@ -3359,7 +3610,7 @@ private:
     }
 
     enum MenuAction { ActCopy, ActCut, ActDelete, ActZip, ActHome, ActRename, ActPaste, ActClose,
-                      ActMkdir, ActRestore, ActRestoreHere, ActCancelRestore };
+                      ActMkdir, ActRestore, ActRestoreHere, ActCancelRestore, ActRescanOpen };
 
     void placeActionMenu() {
         if (!m_actions) return;
@@ -3400,6 +3651,10 @@ private:
             entries << ActionMenuEntry(u8("Восстановить сюда"), ActRestoreHere, row, canRestoreHere)
                     << ActionMenuEntry(QString(), 0, separator, false)
                     << ActionMenuEntry(u8("Отменить восстановление"), ActCancelRestore, row);
+        } else if (!m_pendingRescanBook.isEmpty()) {
+            entries << ActionMenuEntry(u8("Обновить библиотеку и открыть"), ActRescanOpen, row)
+                    << ActionMenuEntry(QString(), 0, separator, false)
+                    << ActionMenuEntry(u8("Закрыть меню"), ActClose, row);
         } else if (inTrash) {
             if (selected) {
                 if (m_path == m_trash)
@@ -3437,6 +3692,8 @@ private:
         if (!m_actions->isVisible()) { m_actions->show(); m_actions->raise(); }
     }
     void runMenuAction(int action) {
+        const QString pendingBook = m_pendingRescanBook;
+        m_pendingRescanBook.clear();
         m_menuRequested = false;
         m_actions->hide();
         switch (action) {
@@ -3459,9 +3716,12 @@ private:
         case ActRestore: restoreSelectedFromTrash(); break;
         case ActRestoreHere: restorePendingToCurrentFolder(); break;
         case ActCancelRestore: cancelRestoreFolderSelection(); break;
+        case ActRescanOpen:
+            if (!pendingBook.isEmpty()) rescanAndOpenBook(pendingBook);
+            break;
         case ActClose:
             if (m_restoreFolderPicker) { m_menuRequested = true; updateActions(); }
-            else clearSelection();
+            else if (pendingBook.isEmpty()) clearSelection();
             break;
         default: break;
         }
@@ -3897,6 +4157,7 @@ private:
             showMessage(u8("Корзина недоступна")); return;
         }
         if (!pathWithin(m_path, m_trash)) m_trashReturn = m_path;
+        m_pendingRescanBook.clear();
         m_menuRequested = false; m_actions->hide();
         m_path = m_trash;
         m_marked.clear(); m_selectionOrder.clear();
@@ -4077,6 +4338,10 @@ private:
 
     // Прочитать текущую папку и заполнить список
     void load() {
+        if (!m_pendingRescanBook.isEmpty()) {
+            m_pendingRescanBook.clear();
+            m_menuRequested = false;
+        }
         const TrashViewState viewState = trashViewState(m_root, m_trash, m_path,
                                                         TRASH_ENABLED, m_restoreFolderPicker);
         m_trashButton->setVisible(viewState.showTrashButton);
@@ -4224,7 +4489,7 @@ private:
         m_countLabel->setCounts(m_fileCount, m_dirCount);
     }
 
-    // Нажатие на строку: папка — войти; файлы — открытие на следующем этапе
+    // Нажатие на строку: папка — войти; архив — распаковать; книга — открыть в читалке
     void onItem(QTreeWidgetItem *it) {
         if (!it) return;
         if (it->data(0, ROLE_PARENT).toBool()) { goUp(); return; }
@@ -4350,13 +4615,37 @@ private:
         if (!denial.isEmpty()) { showMessage(denial); return; }
         hide();
         QString err;
-        if (openBook(path, true, err)) {
+        bool missingInLibrary = false;
+        if (openBook(path, true, err, &missingInLibrary)) {
             close();
         } else {
             show();
             raise();
             showMessage(err);
+            if (missingInLibrary) {
+                m_pendingRescanBook = path;
+                m_menuRequested = true;
+                updateActions();
+            }
         }
+    }
+    void rescanAndOpenBook(const QString &path) {
+        if (inTrashView() || pathWithin(path, m_trash) || trashSubtreePath(m_root, path)) {
+            showMessage(u8("Открытие и распаковка файлов в корзине недоступны"));
+            return;
+        }
+        const QString denial = bookOpenDenial();
+        if (!denial.isEmpty()) { showMessage(denial); return; }
+        hide();
+        QPointer<KobrowseWindow> self(this);
+        rescanLibraryAndOpenBook(path,
+            [self]() { if (self) self->close(); },
+            [self](const QString &err) {
+                if (!self) return;
+                self->show();
+                self->raise();
+                self->showMessage(err);
+            });
     }
 
     // ----- экран «Настройки» -----
@@ -4486,7 +4775,7 @@ private:
                         : key == u8("allow_adds_edit") ? u8("Изменение файлов приложений может нарушить их работу.")
                         : key == u8("show_hidden") ? u8("Показывать имена, начинающиеся с точки.")
                         : key == u8("trash_enabled") ? u8("При выключенной корзине файлы удаляются безвозвратно после подтверждения.")
-                        : key == u8("open_books") ? u8("Авто: только прошивки 4.38.x; Всегда: на свой риск; Никогда: не открывать.")
+                        : key == u8("open_books") ? u8("Открывать книги по нажатию в списке файлов и поиске.")
                         : key == u8("logging_enabled") ? u8("Журнал операций; старые записи могут содержать личные данные.")
                         : key == u8("sleep_logging_enabled") ? u8("Отдельный журнал сна; может содержать имена модулей. Включается независимо.") : QString();
                     if (!hint.isEmpty()) {
@@ -4520,24 +4809,6 @@ private:
                     controls->addWidget(slider, 1);
                     m_plusBtns[i] = makeStepButton(controls, fBtn, "+", rowH, bw, i, +1);
                     val = name;
-                } else if (SET_ITEMS[i].type == S_OPEN) {
-                    QHBoxLayout *segments = new QHBoxLayout();
-                    segments->setContentsMargins(0, 0, 0, 0); segments->setSpacing(0);
-                    const char *labels[] = { "Авто", "Всегда", "Никогда" };
-                    const char *values[] = { "auto", "1", "0" };
-                    for (int n = 0; n < 3; ++n) {
-                        SettingChoiceButton *button = new SettingChoiceButton(u8(labels[n]), fBtn, false, line);
-                        button->setObjectName(u8("bookMode_%1").arg(n));
-                        button->setMinimumHeight(rowH);
-                        m_bookModes << button;
-                        segments->addWidget(button, 1);
-                        const QString value = u8(values[n]);
-                        connect(button, &QPushButton::clicked, [this, i, value]() {
-                            if (m_setVals[i] == value) return;
-                            m_setVals[i] = value; refreshSettings(); saveSettings();
-                        });
-                    }
-                    r->addLayout(segments, 2);
                 }
                 m_setLabels[i] = val; m_switches[i] = toggle;
                 items->addWidget(line);
@@ -4670,12 +4941,15 @@ private:
             const bool configSafe = configRead(st, true);
             m_setVals.clear();
             for (int i = 0; i < SET_COUNT; ++i) {
-                QString v = u8(SET_ITEMS[i].key) == u8("allow_kobo_session") ? (m_allowKobo ? u8("1") : u8("0")) : configSafe ? configValue(st, u8(SET_ITEMS[i].key), cfgDefault(u8(SET_ITEMS[i].key))).toString().trimmed()
-                                       : cfgDefault(u8(SET_ITEMS[i].key));
-                if (SET_ITEMS[i].type == S_BOOL && u8(SET_ITEMS[i].key) != u8("allow_kobo_session")
-                    && configSafe && configValue(st, u8(SET_ITEMS[i].key)).type() == QVariant::Bool)
-                    v = configValue(st, u8(SET_ITEMS[i].key)).toBool() ? u8("1") : u8("0");
-                // Числовое значение из старого ini могло выйти за новые пределы
+                const QString key = u8(SET_ITEMS[i].key);
+                QString v = key == u8("allow_kobo_session") ? (m_allowKobo ? u8("1") : u8("0")) : configSafe ? configValue(st, key, cfgDefault(key)).toString().trimmed()
+                                       : cfgDefault(key);
+                if (SET_ITEMS[i].type == S_BOOL && key != u8("allow_kobo_session")
+                    && configSafe && configValue(st, key).type() == QVariant::Bool)
+                    v = configValue(st, key).toBool() ? u8("1") : u8("0");
+                if (key == u8("open_books") && configSafe)
+                    v = bookOpenEnabledFor(configValue(st, key, cfgDefault(key))) ? u8("1") : u8("0");
+                // Привести числовое значение к допустимым пределам
                 if (SET_ITEMS[i].type == S_NUM) {
                     bool ok = false;
                     double x = QString(v).replace(QLatin1Char(','), QLatin1Char('.')).toDouble(&ok);
@@ -4707,6 +4981,7 @@ private:
                     setMarkedLook(m_list->topLevelItem(i), false);
                 m_list->viewport()->update();
             }
+            m_pendingRescanBook.clear();
             m_menuRequested = false; m_actions->hide(); m_setGeom.start();
         } else { updateActions(); m_pageTimer.start(0); }
     }
@@ -4740,11 +5015,11 @@ private:
                     ? (enabled ? u8("включена") : u8("отключена"))
                     : (key == u8("logging_enabled") || key == u8("sleep_logging_enabled"))
                         ? (enabled ? u8("включён") : u8("выключен"))
-                        : (enabled ? u8("показывать") : u8("скрывать"));
+                        : key == u8("open_books")
+                            ? (enabled ? u8("открывать") : u8("не открывать"))
+                            : (enabled ? u8("показывать") : u8("скрывать"));
             }
             if (SET_ITEMS[i].type == S_FONT && v.isEmpty()) shown = u8("Kobo");
-            if (SET_ITEMS[i].type == S_OPEN)
-                shown = v == u8("1") ? u8("Всегда") : v == u8("0") ? u8("Никогда") : u8("Авто");
             if (SET_ITEMS[i].type == S_NUM) {
                 const QString key = u8(SET_ITEMS[i].key);
                 const bool autoZero = key == u8("key_font_pt") || key == u8("func_pt");
@@ -4787,10 +5062,6 @@ private:
                         }
                     if (!anySelected) m_fontChoices[0]->setSelected(true);
                 }
-            } else if (SET_ITEMS[i].type == S_OPEN) {
-                const QString mode = v.toLower();
-                const int selected = mode == u8("1") ? 1 : mode == u8("0") ? 2 : 0;
-                for (int n = 0; n < m_bookModes.size(); ++n) m_bookModes[n]->setSelected(n == selected);
             }
             if (m_switches[i]) m_switches[i]->setChecked(v.toDouble() != 0);
         }
@@ -4875,7 +5146,7 @@ private:
         load();
     }
 
-    QString       m_root, m_trash, m_path, m_trashReturn, m_pendingZip;
+    QString       m_root, m_trash, m_path, m_trashReturn, m_pendingZip, m_pendingRescanBook;
     std::vector<int> m_pageStarts;
     int m_pageIndex = 0;
     RowDelegate *m_fileDelegate = nullptr;
@@ -4944,7 +5215,7 @@ private:
     QList<QPushButton *> m_stepBtns;    // кнопки «−»/«+» по строкам: 0,1 — строка 0; 2,3 — строка 1 …
     QStringList   m_setVals, m_initialSetVals; // черновик и значения при открытии
     QStringList   m_fonts;              // гарнитуры для выбора
-    QVector<SettingChoiceButton *> m_fontChoices, m_bookModes;
+    QVector<SettingChoiceButton *> m_fontChoices;
     QTreeWidget  *m_actions = nullptr;
     QWidget      *m_confirm = nullptr;
     QLabel       *m_confirmText = nullptr;
@@ -4979,6 +5250,14 @@ static void browserClosed(QWidget *window) {
     if (g_search) g_search->close();
 }
 static void closeBrowserAfterBookOpen() { if (g_win) g_win->close(); }
+static bool hideBrowserForBookRescan() {
+    if (!g_win || !g_win->isVisible()) return false;
+    g_win->hide();
+    return true;
+}
+static void restoreBrowserAfterBookRescan(bool wasVisible) {
+    if (wasVisible && g_win) { g_win->show(); g_win->raise(); }
+}
 static QFileSystemWatcher  *g_watch = nullptr;
 static QTimer              *g_poll = nullptr;  // страховка: inotify на /tmp иногда молчит
 
@@ -5154,13 +5433,14 @@ static QWidget *koboHostWindow() {
 }
 
 static void kobrowse_open() {
+    if (!enforceMinimumFirmware() || uninstallRequested(u8(KOBROWSE_ROOT))) return;
     if (g_win) { g_win->raise(); return; }
 
     // Главное окно Nickel: MWC → activeWindow → любой видимый виджет верхнего уровня
     QWidget *host = koboHostWindow();
     if (!host) { klog(u8("no host window")); return; }
 
-    loadConfig();                     // kobrowse.ini читается при каждом открытии
+    loadConfig();                     // kobrowse.json читается при каждом открытии
     setupLifecycleSignals();
     g_win = new KobrowseWindow(host);
     // Hide without destroying the window; restore only after Nickel's sleep,
@@ -5311,8 +5591,8 @@ static void kobrowse_font_diag() {
     klog(u8("font diag written"));
 }
 
-// Проверка файлов-сигналов. Вызывается и из inotify, и по таймеру-страховке:
-// на Clara inotify на /tmp иногда не приходит после долгого сна — пункт молчал.
+// Проверка файлов-сигналов: вызывается из inotify и по таймеру-страховке,
+// так как inotify на /tmp после долгого сна может не доставить событие.
 static int g_sleepBindTicks = 0;
 static void checkKobrowseTriggers() {
     if (g_win || g_search) setupLifecycleSignals();
@@ -5345,7 +5625,10 @@ static void checkUninstallRequest() {
         || ::stat("/mnt", &parent) != 0 || onboard.st_dev == parent.st_dev
         || !uninstallRequested(root)) return;
     if (QFileInfo(plugin + u8(".failsafe")).exists() || !QFileInfo(plugin).exists()) return;
-    g_uninstallTimer->stop();
+    if (g_uninstallTimer) g_uninstallTimer->stop();
+    if (g_poll) g_poll->stop();
+    if (g_watch) { delete g_watch; g_watch = nullptr; }
+    closeForLifecycle(false);
     QString error;
     if (!cleanupAppInstall(root, plugin, error)) {
         nh_log("uninstall failed: %s", QFile::encodeName(error).constData());
@@ -5356,10 +5639,44 @@ static void checkUninstallRequest() {
     }
 }
 
+static void ensureUninstallTimerStarted(int intervalMs) {
+    if (!QCoreApplication::instance()) return;
+    if (!g_uninstallTimer) {
+        g_uninstallTimer = new QTimer(QCoreApplication::instance());
+        QObject::connect(g_uninstallTimer, &QTimer::timeout, []() { checkUninstallRequest(); });
+    }
+    if (!g_uninstallTimer->isActive() || g_uninstallTimer->interval() > intervalMs) {
+        g_uninstallTimer->setInterval(intervalMs);
+        g_uninstallTimer->start();
+    }
+}
+
+static bool enforceMinimumFirmware() {
+    const QString root = u8(KOBROWSE_ROOT);
+    QByteArray rawVersion;
+    const FirmwareStatus status = checkOnboardFirmware(root, &rawVersion);
+    if (status != FirmwareUnsupported) return true;
+    errlog(u8("unsupported firmware (%1); minimum supported is 4.38.21908 — scheduling automatic uninstall")
+           .arg(QString::fromLatin1(rawVersion.trimmed())));
+    nh_log("unsupported firmware (%s); minimum 4.38.21908 required; scheduling uninstall",
+           rawVersion.trimmed().constData());
+    nh_dump_log();
+    QString reqErr;
+    if (!requestAppUninstall(root, &reqErr)) {
+        nh_log("failed to request auto-uninstall: %s", QFile::encodeName(reqErr).constData());
+        nh_dump_log();
+    }
+    if (g_poll) g_poll->stop();
+    if (g_watch) { delete g_watch; g_watch = nullptr; }
+    closeForLifecycle(false);
+    ensureUninstallTimerStarted(2000);
+    checkUninstallRequest();
+    return false;
+}
+
 // Вызывается один раз при загрузке плагина в Nickel
 static int kobrowse_init() {
     if (!usbPluggedInViewVisible()) refreshCachedLogFlagsFromDisk();
-    ensureStandbyHook();
     QFile::remove(u8(KOBROWSE_TRIGGER)); // убрать старый сигнал, если остался
     QFile::remove(u8(KSEARCH_TRIGGER));
     QFile::remove(u8(KOBROWSE_DIAG));
@@ -5367,14 +5684,15 @@ static int kobrowse_init() {
         nh_log("no QApplication at init, trigger disabled");
         return 0;
     }
+    if (!enforceMinimumFirmware()) {
+        return 0;
+    }
     if (uninstallRequested(u8(KOBROWSE_ROOT))) {
-        g_uninstallTimer = new QTimer(QCoreApplication::instance());
-        g_uninstallTimer->setInterval(15000);
-        QObject::connect(g_uninstallTimer, &QTimer::timeout, []() { checkUninstallRequest(); });
-        g_uninstallTimer->start();
+        ensureUninstallTimerStarted(15000);
         nh_log("uninstall requested; waiting for library failsafe");
         return 0;
     }
+    ensureStandbyHook();
     initSleepLifecycle();
     if (isSleepLoggingEnabled()) {
         sleeplog(u8("standby: plugin loaded; build=%1; slots=%2")
@@ -5391,6 +5709,7 @@ static int kobrowse_init() {
     startupBind->setInterval(1500);
     QObject::connect(startupBind, &QTimer::timeout, [startupBind]() {
         startupBind->deleteLater();
+        if (!enforceMinimumFirmware() || uninstallRequested(u8(KOBROWSE_ROOT))) return;
         setupLifecycleSignals();
         tryBindSleepLifecycle(true);
     });
@@ -5407,7 +5726,6 @@ static int kobrowse_init() {
     g_diagTimer->setSingleShot(true);
     g_diagTimer->setInterval(DIAG_DELAY_MS);
     QObject::connect(g_diagTimer, &QTimer::timeout, []() { kobrowse_font_diag(); });
-    // Таймер переоткрытия окна после «Сохранить» в настройках (старое окно успевает удалиться)
     nh_log("watching %s", KOBROWSE_TRIGGER);
     return 0;
 }

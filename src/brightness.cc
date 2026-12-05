@@ -1,4 +1,5 @@
 #include "brightness.h"
+#include "firmware_version.h"
 
 #include <QApplication>
 #include <QFile>
@@ -98,22 +99,7 @@ NativeBrightness::~NativeBrightness() {
 }
 
 bool NativeBrightness::firmwareSupported(const QByteArray &version) {
-    const QList<QByteArray> fields = version.trimmed().split(',');
-    if (fields.size() < 3) return false;
-    const QList<QByteArray> numbers = fields.at(2).trimmed().split('.');
-    if (numbers.size() != 3) return false;
-
-    qulonglong part[3];
-    for (int i = 0; i < 3; ++i) {
-        const QByteArray &text = numbers.at(i);
-        if (text.isEmpty()) return false;
-        for (char c : text) if (c < '0' || c > '9') return false;
-        bool ok = false;
-        part[i] = text.toULongLong(&ok);
-        if (!ok) return false;
-    }
-    return part[0] > 4 || (part[0] == 4
-        && (part[1] > 38 || (part[1] == 38 && part[2] >= 21908)));
+    return minimumFirmwareSupported(version);
 }
 
 bool NativeBrightness::knownSensorlessProduct(const QByteArray &product) {

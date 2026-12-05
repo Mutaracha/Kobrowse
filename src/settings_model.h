@@ -8,6 +8,17 @@ enum SettingGroup {
     GroupFiles, GroupTrash, GroupBehavior, GroupBooks, GroupLogging, GroupListFont,
     GroupCount, GroupUnknown = -1
 };
+inline const char *settingGroupJsonName(SettingGroup group) {
+    switch (group) {
+    case GroupFiles:    return "files";
+    case GroupTrash:    return "trash";
+    case GroupBehavior: return "behavior";
+    case GroupBooks:    return "books";
+    case GroupLogging:  return "logging";
+    case GroupListFont: return "fonts";
+    default:            return nullptr;
+    }
+}
 inline SettingGroup settingGroup(const QString &key) {
     struct Mapping { const char *key; SettingGroup group; };
     static const Mapping map[] = {
