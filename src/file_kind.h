@@ -13,12 +13,19 @@ inline QString fileKindBaseNameLower(const QString &name) {
 
 inline bool isTextFileName(const QString &name) {
     const QString lower = fileKindBaseNameLower(name);
-    const char *exts[] = { ".txt", ".log", ".md" };
+    const char *exts[] = { ".txt", ".log", ".md", ".json", ".ini" };
     for (const char *ext : exts) {
         const QLatin1String suffix(ext);
         if (lower.size() > suffix.size() && lower.endsWith(suffix)) return true;
     }
     return false;
+}
+
+inline bool hasNoFileExtension(const QString &name) {
+    const QString lower = fileKindBaseNameLower(name);
+    if (lower.isEmpty() || lower == QLatin1String(".") || lower == QLatin1String("..")) return false;
+    const int dot = lower.lastIndexOf(QLatin1Char('.'));
+    return dot <= 0 || dot == lower.size() - 1;
 }
 
 inline bool isBookFileName(const QString &name) {

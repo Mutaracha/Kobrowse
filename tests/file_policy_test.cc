@@ -137,11 +137,18 @@ int main(int argc, char **argv) {
     require(fileKind("picture.TIFF") == FileImage && fileKind("photo.JPEG") == FileImage, "image icons");
     require(fileKind("book.fb2.zip") == FileArchive && fileKind("comic.CBR") == FileArchive && fileKind("KoboRoot.TGZ") == FileTgz, "archive icons");
     require(fileKind("file.zip.txt") == FileText && fileKind("README.MD") == FileText
-            && fileKind("kobrowse.log") == FileText && fileKind("folder-epub") == FileGeneric,
+            && fileKind("kobrowse.log") == FileText && fileKind("kobrowse.json") == FileText
+            && fileKind("Kobo eReader.ini") == FileText && fileKind("folder-epub") == FileGeneric,
             "file extension boundaries");
     require(isTextFileName("note.txt") && isTextFileName("README.MD") && isTextFileName("errors.log")
-            && !isTextFileName("book.epub") && !isTextFileName(".txt"),
+            && isTextFileName("kobrowse.JSON") && isTextFileName("settings.INI")
+            && !isTextFileName("book.epub") && !isTextFileName(".txt") && !isTextFileName(".json"),
             "text file name classification");
+    require(hasNoFileExtension("kobrowse") && hasNoFileExtension("/mnt/onboard/.adds/nm/kobrowse")
+            && hasNoFileExtension("uninstall")
+            && !hasNoFileExtension("note.txt") && !hasNoFileExtension(".hidden")
+            && !hasNoFileExtension("archive.tar.gz") && !hasNoFileExtension(""),
+            "extensionless file detection");
     require(isBookFileName("book.epub") && isBookFileName("book.KEPUB.EPUB") && isBookFileName("novel.fb2")
             && isBookFileName("novel.FB2.ZIP") && isBookFileName("scan.pdf") && isBookFileName("comic.cbz")
             && !isBookFileName("archive.zip") && !isBookFileName("note.txt")
@@ -907,6 +914,13 @@ int main(int argc, char **argv) {
                                     createdPath, err, false, false)
                 && createdPath.endsWith(QString::fromUtf8("/описание.md")),
                 "createLocalTextFile preserves .md extension");
+        require(createLocalTextFile(textRoot, textRoot + "/Notes", QString::fromUtf8("cfg.json"),
+                                    createdPath, err, false, false)
+                && createdPath.endsWith(QString::fromUtf8("/cfg.json"))
+                && createLocalTextFile(textRoot, textRoot + "/Notes", QString::fromUtf8("reader.ini"),
+                                       createdPath, err, false, false)
+                && createdPath.endsWith(QString::fromUtf8("/reader.ini")),
+                "createLocalTextFile preserves .json and .ini extensions");
         require(!createLocalTextFile(textRoot, textRoot + "/Notes", QString::fromUtf8("книга.epub"),
                                      createdPath, err, false, false)
                 && !createLocalTextFile(textRoot, textRoot + "/Notes", QString::fromUtf8("../escape.txt"),

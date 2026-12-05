@@ -120,7 +120,7 @@ static QString u8(const char *s) { return QString::fromUtf8(s); }
 
 // ---------- внешний вид: значения настроек (пересчитаны в пиксели) ----------
 // Заполняются loadConfig() при каждом открытии менеджера.
-static int     LIST_PX, LIST_DETAIL_PX, FONT_BTN, FONT_MSG, GAP, BTN_MARGIN, BTN_HEIGHT, ICON_PX, LONG_TAP_MS;
+static int     LIST_PX, LIST_DETAIL_PX, TEXT_PX, FONT_BTN, FONT_MSG, GAP, BTN_MARGIN, BTN_HEIGHT, ICON_PX, LONG_TAP_MS;
 static qreal   BTN_RADIUS, BTN_PEN;
 static QString LIST_FONT, BTN_FONT;
 // Резервная клавиатура поиска: 0 — кегль считается от высоты клавиши.
@@ -136,6 +136,7 @@ static bool    SHOW_HIDDEN = true, TRASH_ENABLED = true, ALLOW_ADDS = false, OPE
 struct CfgKey { const char *key, *def, *comment; };
 static const CfgKey CFG_KEYS[] = {
     { "list_pt",       "8.5",           "Размер шрифта списка, пт: от 7 до 14; шаг 0.5." },
+    { "text_pt",       "10.0",          "Размер шрифта просмотра и правки текста, пт: от 7 до 18; шаг 0.5." },
     { "list_font",     "Avenir",        "Шрифт списка: пустое значение — системный; по умолчанию Avenir или Avenir Next, если доступен." },
     { "long_tap_ms",   "450",           "Длительность долгого нажатия, мс: от 350 до 700; шаг 50." },
     { "allow_adds_edit", "0",           "Разрешить изменение содержимого .adds: 1 — да, 0 — нет. Корень .adds защищён." },
@@ -462,6 +463,8 @@ static void loadConfig() {
     const double listPt = qBound(7.0, num("list_pt", 8.5, 4, 24), 14.0);
     LIST_PX = ptToPx(listPt);
     LIST_DETAIL_PX = ptToPx(listPt * 0.75 - 0.5);
+    const double textPt = qBound(7.0, num("text_pt", 10.0, 4, 30), 18.0);
+    TEXT_PX = ptToPx(textPt);
     // Fixed Kobo-proportional chrome; legacy appearance keys are preserved but ignored.
     const double uiScale = SCREEN_DPI / 300.0;
     FONT_BTN = qRound(32 * uiScale); FONT_MSG = qRound(30 * uiScale); GAP = qRound(16 * uiScale);
@@ -1456,7 +1459,7 @@ static bool hasLongAction(const QString &role) {
 
 static bool isIconRole(const QString &role) {
     return role == "DB" || role == "DF" || role == "MB" || role == "MF" ||
-           role == "Sft" || role == "Ret" || role == "Cls";
+           role == "Sft" || role == "Ret" || role == "Cls" || role == "Book";
 }
 
 // Полная таблица DEFAULT_COMBINATIONS из Plato (doc/MANUAL.md, keyboard.rs).
@@ -1547,27 +1550,67 @@ protected:
             return;
         }
 
+        if (role == "Book") {
+            const qreal s = qMin(w, h) * 0.54;
+            const qreal ox = (w - s) / 2.0;
+            const qreal oy = (h - s) / 2.0;
+            p.save();
+            p.setRenderHint(QPainter::Antialiasing, true);
+            p.translate(ox, oy);
+            p.scale(s / 24.0, s / 24.0);
+            p.setPen(QPen(ink, 1.8, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+            QPainterPath leftPage;
+            leftPage.moveTo(3.5, 5.5);
+            leftPage.quadTo(8.0, 4.7, 12.0, 6.8);
+            leftPage.lineTo(12.0, 19.2);
+            leftPage.quadTo(8.0, 17.1, 3.5, 17.9);
+            leftPage.closeSubpath();
+            p.drawPath(leftPage);
+            QPainterPath rightPage;
+            rightPage.moveTo(12.0, 6.8);
+            rightPage.quadTo(16.0, 4.7, 20.5, 5.5);
+            rightPage.lineTo(20.5, 17.9);
+            rightPage.quadTo(16.0, 17.1, 12.0, 19.2);
+            rightPage.closeSubpath();
+            p.drawPath(rightPage);
+            p.restore();
+            return;
+        }
+
         if (role == "DB" || role == "DF") {
             const bool back = (role == "DB");
+            const bool barCell = property("barCell").toBool();
+            const qreal boxW = barCell ? qMin(w, h) * 0.72 : w;
+            const qreal boxH = barCell ? qMin(w, h) * 0.72 : h;
+            const qreal ox = (w - boxW) / 2.0;
+            const qreal oy = (h - boxH) / 2.0;
+            const qreal midY = oy + boxH * 0.50;
+            if (barCell) {
+                p.setRenderHint(QPainter::Antialiasing, true);
+                pen.setWidthF(qMax(2.0, qMin(w, h) * 0.032));
+                pen.setJoinStyle(Qt::RoundJoin);
+                pen.setCapStyle(Qt::RoundCap);
+                p.setPen(pen);
+            }
             QPolygonF poly;
             if (back) {
-                poly << QPointF(w * 0.80, h * 0.24)
-                     << QPointF(w * 0.42, h * 0.24)
-                     << QPointF(w * 0.16, h * 0.50)
-                     << QPointF(w * 0.42, h * 0.76)
-                     << QPointF(w * 0.80, h * 0.76);
+                poly << QPointF(ox + boxW * 0.80, oy + boxH * 0.24)
+                     << QPointF(ox + boxW * 0.42, oy + boxH * 0.24)
+                     << QPointF(ox + boxW * 0.16, midY)
+                     << QPointF(ox + boxW * 0.42, oy + boxH * 0.76)
+                     << QPointF(ox + boxW * 0.80, oy + boxH * 0.76);
             } else {
-                poly << QPointF(w * 0.20, h * 0.24)
-                     << QPointF(w * 0.58, h * 0.24)
-                     << QPointF(w * 0.84, h * 0.50)
-                     << QPointF(w * 0.58, h * 0.76)
-                     << QPointF(w * 0.20, h * 0.76);
+                poly << QPointF(ox + boxW * 0.20, oy + boxH * 0.24)
+                     << QPointF(ox + boxW * 0.58, oy + boxH * 0.24)
+                     << QPointF(ox + boxW * 0.84, midY)
+                     << QPointF(ox + boxW * 0.58, oy + boxH * 0.76)
+                     << QPointF(ox + boxW * 0.20, oy + boxH * 0.76);
             }
             p.drawPolygon(poly);
-            const qreal xx = back ? w * 0.62 : w * 0.38;
-            const qreal r = qMin(w * 0.085, h * 0.12);
-            p.drawLine(QPointF(xx - r, cy - r), QPointF(xx + r, cy + r));
-            p.drawLine(QPointF(xx + r, cy - r), QPointF(xx - r, cy + r));
+            const qreal xx = ox + (back ? boxW * 0.61 : boxW * 0.39);
+            const qreal r = qMin(boxW * 0.095, boxH * 0.12);
+            p.drawLine(QPointF(xx - r, midY - r), QPointF(xx + r, midY + r));
+            p.drawLine(QPointF(xx + r, midY - r), QPointF(xx - r, midY + r));
             return;
         }
 
@@ -1604,16 +1647,17 @@ class QueryField : public QWidget {
 public:
     QueryField(QWidget *parent, const QFont &f) : QWidget(parent), m_f(f), m_cursor(0) {
         setAttribute(Qt::WA_StyledBackground, true);
-        setStyleSheet(u8("background-color:#FFFFFF;border:1px solid #000000;border-radius:0px;"));
+        setStyleSheet(u8("background-color:#FFFFFF;border:none;border-radius:0px;"));
         setMinimumHeight(0);
     }
+    void setHorizontalInset(int px) { m_inset = qMax(8, px); update(); }
     void setQueryFont(const QFont &f) { m_f = f; update(); }
     void setText(const QString &t) { m_text = t; m_cursor = qBound(0, m_cursor, m_text.length()); update(); }
     void setCursor(int c) { m_cursor = qBound(0, c, m_text.length()); update(); }
     QString text() const { return m_text; }
     int cursorAt(const QPoint &p) const {
         const int start = visibleStart(); const QFontMetrics fm(m_f);
-        int x = 12;
+        int x = m_inset;
         for (int i = start; i < m_text.length(); ++i) {
             const int w = fm.width(QString(m_text.at(i)));
             if (x + w / 2 > p.x()) return i;
@@ -1626,19 +1670,19 @@ protected:
         QPainter p(this); p.setFont(m_f); p.setPen(Qt::black);
         const int start = visibleStart();
         const QString shown = m_text.mid(start);
-        p.drawText(rect().adjusted(12, 0, -12, 0), Qt::AlignLeft | Qt::AlignVCenter, shown);
-        const int cx = 12 + QFontMetrics(m_f).width(shown.left(qMax(0, m_cursor - start)));
+        p.drawText(rect().adjusted(m_inset, 0, -m_inset, 0), Qt::AlignLeft | Qt::AlignVCenter, shown);
+        const int cx = m_inset + QFontMetrics(m_f).width(shown.left(qMax(0, m_cursor - start)));
         const int cm = qMax(4, qRound(height() * 0.18));
         p.drawLine(cx, cm, cx, height() - cm);
         p.drawLine(cx + 1, cm, cx + 1, height() - cm);
     }
 private:
     int visibleStart() const {
-        const QFontMetrics fm(m_f); const int avail = qMax(width() - 24, 60);
+        const QFontMetrics fm(m_f); const int avail = qMax(width() - 2 * m_inset, 60);
         int s = 0; while (s < m_text.length() && fm.width(m_text.mid(s)) > avail) ++s;
         return s;
     }
-    QFont m_f; QString m_text; int m_cursor;
+    QFont m_f; QString m_text; int m_cursor; int m_inset = 12;
 };
 
 // ---- список результатов поиска ----
@@ -1647,24 +1691,41 @@ private:
 // снизу чёрная разделительная линия. Только #FFFFFF / #000000, без выключки.
 class ResultDelegate : public QStyledItemDelegate {
 public:
-    ResultDelegate(QWidget *view, const QFont &f) : QStyledItemDelegate(view), m_view(view), m_f(f) {}
+    ResultDelegate(QWidget *view, const QFont &f, int padH = 16)
+        : QStyledItemDelegate(view), m_view(view), m_f(f), m_padH(qMax(8, padH)) {
+        m_sub = m_f;
+        m_sub.setPixelSize(qMax(11, qRound(m_f.pixelSize() * 0.72)));
+    }
     QSize sizeHint(const QStyleOptionViewItem &, const QModelIndex &idx) const override {
-        const qreal h = layoutText(idx.data().toString(), m_f, nameWidth());
+        qreal h = layoutText(idx.data().toString(), m_f, nameWidth());
+        const QString sub = idx.data(Qt::UserRole + 1).toString();
+        if (!sub.isEmpty()) h += 3 + QFontMetrics(m_sub).lineSpacing();
         return QSize(m_view->width(), int(h) + 2 * PAD_V + 1);
     }
     void paint(QPainter *p, const QStyleOptionViewItem &o, const QModelIndex &idx) const override {
         p->save();
         p->fillRect(o.rect, QColor(0xFF, 0xFF, 0xFF));
         p->setPen(QColor(0x00, 0x00, 0x00));
-        layoutText(idx.data().toString(), m_f, nameWidth(), p,
-                   QPointF(o.rect.left() + PAD_H, o.rect.top() + PAD_V));
+        const qreal mainH = layoutText(idx.data().toString(), m_f, nameWidth(), p,
+                                       QPointF(o.rect.left() + m_padH, o.rect.top() + PAD_V));
+        const QString sub = idx.data(Qt::UserRole + 1).toString();
+        if (!sub.isEmpty()) {
+            p->setFont(m_sub);
+            p->setPen(QColor(0x44, 0x44, 0x44));
+            const QFontMetrics sfm(m_sub);
+            p->drawText(QRect(o.rect.left() + m_padH, int(o.rect.top() + PAD_V + mainH + 3),
+                              int(nameWidth()), sfm.lineSpacing()),
+                        Qt::AlignLeft | Qt::AlignVCenter,
+                        sfm.elidedText(sub, Qt::ElideMiddle, int(nameWidth())));
+            p->setPen(QColor(0x00, 0x00, 0x00));
+        }
         p->drawLine(o.rect.bottomLeft(), o.rect.bottomRight());
         p->restore();
     }
 private:
-    enum { PAD_V = 10, PAD_H = 6 };
-    qreal nameWidth() const { return qMax(100, m_view->width() - 3 * PAD_H); }
-    QWidget *m_view; QFont m_f;
+    enum { PAD_V = 10 };
+    qreal nameWidth() const { return qMax(100, m_view->width() - 2 * m_padH); }
+    QWidget *m_view; QFont m_f, m_sub; int m_padH;
 };
 
 // Надпись, которую рисуем по символам: набор всей строки некоторыми гарнитурами добавляет
@@ -1704,21 +1765,20 @@ static QFont makeListFont(const QFont &base) {
 }
 
 // Одинаковая настройка QTreeWidget для списков как в kobrowse.
-static void setupResultList(QTreeWidget *list, const QFont &f) {
+static void setupResultList(QTreeWidget *list, const QFont &f, int padH = 16) {
     list->setFont(f);
     list->setColumnCount(1);
     list->setHeaderHidden(true);
     list->setRootIsDecorated(false);
     list->setIndentation(0);
     list->setUniformRowHeights(false);                  // высота строки по содержимому
-    list->setItemDelegate(new ResultDelegate(list, f));
+    list->setItemDelegate(new ResultDelegate(list, f, padH));
     list->setSelectionMode(QAbstractItemView::NoSelection);
     list->setFocusPolicy(Qt::NoFocus);
     list->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     list->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     list->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);   // для перетаскивания пальцем
-    list->setStyleSheet(u8("QTreeWidget{background-color:#FFFFFF;border:none;"
-                           "border-top:1px solid #000000;}"));
+    list->setStyleSheet(u8("QTreeWidget{background-color:#FFFFFF;border:none;}"));
 }
 
 // E-Ink: строгий монохром. Прямоугольные клавиши, рамка 1px, жёсткая инверсия
@@ -1754,6 +1814,7 @@ static void closeBrowserAfterBookOpen();
 static bool hideBrowserForBookRescan();
 static void restoreBrowserAfterBookRescan(bool wasVisible);
 static void browserClosed(QWidget *window);
+static void openNonBookSearchResult(QWidget *fallbackHost, const QString &path);
 
 class SearchWindow : public QWidget {
 #ifdef KOBROWSE_SETTINGS_TEST
@@ -1766,87 +1827,162 @@ public:
         setAutoFillBackground(true);
         setStyleSheet(u8("QWidget{background-color:#FFFFFF;color:#000000;}"));
         const QString face = avenirFont().family();
+        const double uiScale = SCREEN_DPI / 300.0;
+        const int textInset = qMax(14, GAP + qRound(20 * uiScale));
+
         QFont f(u8("Georgia")); f.setStyleHint(QFont::Serif);
-        f.setPixelSize(FONT_MSG);
-        // Заголовок «Поиск книг»: убрать разрядку, межсловный зазор и растяжение,
-        // которые задаёт гарнитура Avenir (в списке это уже делает makeListFont()).
+        f.setPixelSize(qMax(20, qRound(FONT_MSG * 1.45)));
         f.setLetterSpacing(QFont::AbsoluteSpacing, 0);
         f.setWordSpacing(0);
         f.setStretch(QFont::Unstretched);
         f.setBold(false);
-        const QFont fList = makeListFont(QFont(face));   // как в kobrowse: LIST_FONT / LIST_PX, без трекинга
+
+        const QFont fList = makeListFont(QFont(face));
         QFont fKey(face);   fKey.setPixelSize(qMax(8, KEY_FONT_PX));   fKey.setBold(false);
-        QFont fField(face); fField.setPixelSize(KEY_PX);
+        QFont inputFont = LIST_FONT.isEmpty() ? font() : QFont(LIST_FONT);
+        inputFont.setPixelSize(ptToPx(12));
         QFont fFunc(face);  fFunc.setPixelSize(qMax(8, FUNC_PX));      fFunc.setBold(false);
 
         QVBoxLayout *lay = new QVBoxLayout(this);
-        lay->setContentsMargins(12, 10, 12, 12);
-        lay->setSpacing(8);
+        lay->setContentsMargins(0, qMax(4, qRound(8 * uiScale)), 0, qMax(6, GAP / 2));
+        lay->setSpacing(0);
+
+        m_deviceStatusBox = new QWidget(this);
+        QHBoxLayout *statusLay = new QHBoxLayout(m_deviceStatusBox);
+        statusLay->setContentsMargins(GAP, 0, GAP, 0);
+        statusLay->setSpacing(0);
+        m_deviceStatus = new DeviceStatusBar(m_deviceStatusBox, u8("/sys/class/power_supply"), u8(KOBROWSE_ROOT));
+        QFont statusFont = avenirFont();
+        statusFont.setPixelSize(qMax(12, qRound(26 * uiScale)));
+        m_deviceStatus->setStatusFont(statusFont);
+        m_deviceStatus->setScale(uiScale);
+        statusLay->addWidget(m_deviceStatus);
+        lay->addWidget(m_deviceStatusBox);
 
         m_entryPanel = new QWidget(this);
         m_entryPanel->setObjectName(u8("nameEntryPanel"));
         QVBoxLayout *panelLayout = new QVBoxLayout(m_entryPanel);
-        panelLayout->setContentsMargins(0, 0, 0, 0); panelLayout->setSpacing(8);
-        m_titleRow = new QHBoxLayout(); m_titleRow->setSpacing(8);
-        m_title = new PlainLabel(u8("Поиск книг"), m_entryPanel);
-        m_title->setFont(f); m_titleRow->addWidget(m_title, 1);
-        panelLayout->addLayout(m_titleRow);
-        {
-            // Замер: если wStr заметно больше sum, разрядку даёт шейпинг строки,
-            // а не шрифт — тогда посимвольная отрисовка PlainLabel всё равно убирает её.
-            const QFontMetrics fm(f);
-            const QString t = u8("Поиск книг");
-            int sum = 0;
-            for (int i = 0; i < t.size(); ++i) sum += fm.width(QString(t.at(i)));
-            klog(u8("search title: px=%1 family=%2 wStr=%3 sum=%4")
-                     .arg(f.pixelSize()).arg(f.family()).arg(fm.width(t)).arg(sum));
-        }
+        panelLayout->setContentsMargins(0, qMax(6, qRound(10 * uiScale)), 0, 0);
+        panelLayout->setSpacing(qMax(6, qRound(10 * uiScale)));
 
-        // Верхняя панель: поле запроса + компактная кнопка закрытия
-        QHBoxLayout *top = new QHBoxLayout();
-        m_inputRow = top; top->setSpacing(8);
-        m_field = new QueryField(this, fField);
+        m_titleRow = new QHBoxLayout();
+        m_titleRow->setContentsMargins(textInset, 0, qMax(8, GAP), 0);
+        m_titleRow->setSpacing(8);
+        m_title = new PlainLabel(u8("Поиск"), m_entryPanel);
+        m_title->setObjectName(u8("searchTitle"));
+        m_title->setFont(f);
+        m_titleRow->addWidget(m_title, 1);
+
+        ChromeButton *closeBtn = new ChromeButton(I_CLOSE, QString(), m_entryPanel);
+        closeBtn->setObjectName(u8("closeSearch"));
+        closeBtn->setAccessibleName(u8("Закрыть"));
+        closeBtn->setIconScale(1.45);
+        const int closeSize = qMax(56, qRound(72 * uiScale));
+        closeBtn->setFixedSize(closeSize, closeSize);
+        connect(closeBtn, &QPushButton::clicked, [this]() { close(); });
+        m_closeBtn = closeBtn;
+        m_titleRow->addWidget(m_closeBtn, 0, Qt::AlignRight | Qt::AlignVCenter);
+        panelLayout->addLayout(m_titleRow);
+
+        const int barH = qMax(56, qMax(QFontMetrics(inputFont).height() + 24, qRound(84 * uiScale)));
+        const int cellW = qMax(56, qRound(barH * 1.18));
+
+        m_inputBar = new QWidget(m_entryPanel);
+        m_inputBar->setObjectName(u8("searchInputBar"));
+        m_inputBar->setAttribute(Qt::WA_StyledBackground, true);
+        m_inputBar->setStyleSheet(u8("QWidget#searchInputBar{background:#fff;border-top:1px solid #000;border-bottom:2px solid #000;}"));
+        QHBoxLayout *top = new QHBoxLayout(m_inputBar);
+        m_inputRow = top;
+        top->setContentsMargins(0, 1, 0, 2);
+        top->setSpacing(0);
+
+        m_field = new QueryField(m_inputBar, inputFont);
+        m_field->setHorizontalInset(textInset);
+        m_field->setFixedHeight(barH);
         top->addWidget(m_field, 1);
-        // Public Qt input method first; if the platform does not expose one,
-        // keep the existing keyboard and QueryField as the fallback.
-        m_nativeField = new QLineEdit(this);
+
+        m_nativeField = new QLineEdit(m_inputBar);
         m_nativeField->setObjectName(u8("systemInputField"));
-        m_nativeField->setFont(fField); m_nativeField->hide();
+        m_nativeField->setFont(inputFont);
+        m_nativeField->setFixedHeight(barH);
+        m_nativeField->setStyleSheet(u8("QLineEdit{background:#fff;color:#000;border:none;border-radius:0px;padding:0 %1px;}").arg(textInset));
+        m_nativeField->hide();
         top->addWidget(m_nativeField, 1);
         connect(m_nativeField, &QLineEdit::textChanged, [this](const QString &text) {
             m_field->setText(text); setCursorPos(m_nativeField->cursorPosition());
         });
         connect(m_nativeField, &QLineEdit::cursorPositionChanged, [this](int, int pos) { setCursorPos(pos); });
         connect(m_nativeField, &QLineEdit::returnPressed, [this]() { submitInput(); });
-        m_closeBtn = new KeyButton(this);
-        m_closeBtn->setText(QString());              // глиф ✕ отсутствует в шрифте Kobo
-        m_closeBtn->setProperty("role", "Cls");      // крестик рисуется через QPainter
-        m_closeBtn->setFont(fFunc);
-        m_closeBtn->setFixedSize(40, 40);
-        m_closeBtn->setFocusPolicy(Qt::NoFocus);
-        m_closeBtn->setStyleSheet(keyQss());
-        connect(m_closeBtn, &QPushButton::clicked, [this]() { close(); });
-        top->addWidget(m_closeBtn);
-        m_backspaceBtn = new KeyButton(m_entryPanel);
+
+        const QString barCellQss = u8(
+            "QPushButton{background-color:#FFFFFF;color:#000000;border:none;border-left:1px solid #000000;"
+            "border-radius:0px;padding:0px;}"
+            "QPushButton:pressed{background-color:#000000;color:#FFFFFF;}"
+            "QPushButton[locked=\"true\"]{background-color:#000000;color:#FFFFFF;}");
+
+        m_backspaceBtn = new KeyButton(m_inputBar);
         m_backspaceBtn->setObjectName(u8("nameBackspace"));
         m_backspaceBtn->setAccessibleName(u8("Удалить предыдущий символ"));
-        m_backspaceBtn->setProperty("role", "DB"); m_backspaceBtn->setFocusPolicy(Qt::NoFocus);
-        m_backspaceBtn->setStyleSheet(keyQss()); m_backspaceBtn->setFixedSize(40, 40);
+        m_backspaceBtn->setProperty("role", "DB");
+        m_backspaceBtn->setProperty("barCell", true);
+        m_backspaceBtn->setFocusPolicy(Qt::NoFocus);
+        m_backspaceBtn->setStyleSheet(barCellQss);
+        m_backspaceBtn->setFixedSize(cellW, barH);
         connect(m_backspaceBtn, &QPushButton::clicked, this, [this]() {
             if (m_nativeField->isVisible()) m_nativeField->backspace();
             else backspace();
         });
-        top->addWidget(m_backspaceBtn); m_backspaceBtn->hide();
-        panelLayout->addLayout(top); lay->addWidget(m_entryPanel);
+        top->addWidget(m_backspaceBtn);
+
+        m_bookModeBtn = new KeyButton(m_inputBar);
+        m_bookModeBtn->setObjectName(u8("searchBookScope"));
+        m_bookModeBtn->setAccessibleName(u8("Область поиска: книги или все файлы"));
+        m_bookModeBtn->setProperty("role", "Book");
+        m_bookModeBtn->setProperty("barCell", true);
+        m_bookModeBtn->setFocusPolicy(Qt::NoFocus);
+        m_bookModeBtn->setStyleSheet(barCellQss);
+        m_bookModeBtn->setFixedSize(cellW, barH);
+        connect(m_bookModeBtn, &QPushButton::clicked, this, [this]() { setBooksOnly(!m_booksOnly); });
+        top->addWidget(m_bookModeBtn);
+
+        panelLayout->addWidget(m_inputBar);
+        lay->addWidget(m_entryPanel);
+
+        m_scopeBar = new QWidget(this);
+        m_scopeBar->setObjectName(u8("searchScopeBar"));
+        m_scopeBar->setAttribute(Qt::WA_StyledBackground, true);
+        m_scopeBar->setStyleSheet(u8("QWidget#searchScopeBar{background:#fff;border-bottom:1px solid #000;}"));
+        QHBoxLayout *scopeLay = new QHBoxLayout(m_scopeBar);
+        scopeLay->setContentsMargins(textInset, qMax(6, qRound(10 * uiScale)), textInset, qMax(6, qRound(10 * uiScale)));
+        scopeLay->setSpacing(0);
+        m_scopeLabel = new QLabel(m_scopeBar);
+        m_scopeLabel->setObjectName(u8("searchScopeLabel"));
+        QFont scopeFont(face);
+        scopeFont.setPixelSize(qMax(12, qRound(25 * uiScale)));
+        scopeFont.setLetterSpacing(QFont::AbsoluteSpacing, qMax(0.5, 0.8 * uiScale));
+        m_scopeLabel->setFont(scopeFont);
+        scopeLay->addWidget(m_scopeLabel, 1);
+        lay->addWidget(m_scopeBar);
+
+        m_hintBox = new QWidget(this);
+        QHBoxLayout *hintLay = new QHBoxLayout(m_hintBox);
+        hintLay->setContentsMargins(textInset, qMax(10, qRound(18 * uiScale)), textInset, qMax(6, qRound(10 * uiScale)));
+        hintLay->setSpacing(0);
+        m_hintLabel = new QLabel(m_hintBox);
+        m_hintLabel->setObjectName(u8("searchHintLabel"));
+        QFont hintFont(face);
+        hintFont.setPixelSize(qMax(13, qRound(FONT_MSG * 0.92)));
+        m_hintLabel->setFont(hintFont);
+        m_hintLabel->setWordWrap(true);
+        hintLay->addWidget(m_hintLabel, 1);
+        lay->addWidget(m_hintBox);
 
         // Клавиатура в стиле Plato: 4 ряда, геометрия считается от ширины окна.
         m_fKey = fKey; m_fFunc = fFunc;
         m_kbBox = new QWidget(this);
         m_kbLay = new QVBoxLayout(m_kbBox);
-        m_kbLay->setContentsMargins(0, 0, 0, 0);
+        m_kbLay->setContentsMargins(12, 6, 12, 0);
         m_kbLay->setSpacing(6);
-        // Construct the fallback keyboard only when it is actually needed.
-        // Добавляется ниже результатов и сообщений — у нижней границы экрана.
 
         // Меню раскладок открывается долгим нажатием на Space.
         m_menu = new QFrame(this);
@@ -1878,7 +2014,7 @@ public:
         });
 
         m_list = new QTreeWidget(this);
-        setupResultList(m_list, fList);
+        setupResultList(m_list, fList, textInset);
         lay->addWidget(m_list, 1);
 
         m_actions = new QTreeWidget(this);
@@ -1901,8 +2037,11 @@ public:
             if (it && (it->flags() & Qt::ItemIsEnabled)) runRescanMenuAction(it->data(0, Qt::UserRole).toInt());
         });
 
-        m_msg = new FooterNotice(this); QFont messageFont(face); messageFont.setPixelSize(FONT_MSG); m_msg->setFont(messageFont);
-        m_msg->setFixedHeight(QFontMetrics(f).lineSpacing() * 2 + 4);
+        m_msg = new FooterNotice(this);
+        QFont messageFont(face);
+        messageFont.setPixelSize(FONT_MSG);
+        m_msg->setFont(messageFont);
+        m_msg->setFixedHeight(QFontMetrics(messageFont).lineSpacing() * 2 + 4);
         lay->addWidget(m_msg);
         lay->addWidget(m_kbBox);
         m_nativeSpace = new QWidget(this); m_nativeSpace->setFixedHeight(0); m_nativeSpace->hide();
@@ -1927,30 +2066,49 @@ public:
         m_msgTimer.setSingleShot(true); m_msgTimer.setInterval(5000);
         connect(&m_msgTimer, &QTimer::timeout, this, [this]() { m_msg->setMessage(QString()); });
 
+        updateScopeUi();
         qApp->installEventFilter(this);
     }
+
+    void setBooksOnly(bool booksOnly) {
+        if (m_booksOnly == booksOnly) {
+            updateScopeUi();
+            return;
+        }
+        m_booksOnly = booksOnly;
+        updateScopeUi();
+        if (m_hasSearched && !m_field->text().trimmed().isEmpty()) doSearch();
+    }
+
     void startRename(const QString &name, const std::function<QString(const QString &)> &submit, const QString &title,
                      const QString &action = u8("Готово"), const std::function<void()> &cancelled = std::function<void()>(),
                      int initialCursor = -1) {
         m_rename = submit; m_cancelled = cancelled; m_title->setText(title); m_actionText = action;
-        m_inputRow->removeWidget(m_closeBtn); m_titleRow->addWidget(m_closeBtn, 0, Qt::AlignRight);
+        if (m_deviceStatusBox) m_deviceStatusBox->hide();
+        if (m_bookModeBtn) m_bookModeBtn->hide();
+        if (m_scopeBar) m_scopeBar->hide();
+        if (m_hintBox) m_hintBox->hide();
         m_backspaceBtn->show();
         // Keep every gap and the error message inside a single opaque form.
         layout()->removeWidget(m_msg);
+        layout()->setContentsMargins(0, 0, 0, qMax(6, GAP / 2));
         layout()->setSpacing(0);
         QVBoxLayout *panel = static_cast<QVBoxLayout *>(m_entryPanel->layout());
-        panel->setContentsMargins(12, 10, 12, 10);
+        panel->setContentsMargins(12, 10, 12, 8);
+        if (m_titleRow) m_titleRow->setContentsMargins(0, 0, 0, 0);
         panel->addWidget(m_msg);
         m_entryPanel->setAttribute(Qt::WA_StyledBackground, true);
         m_entryPanel->setAutoFillBackground(true);
         m_entryPanel->setStyleSheet(u8("QWidget#nameEntryPanel{background:#fff;border:2px solid #000;}"));
-        m_nativeField->setStyleSheet(u8("QLineEdit{background:#fff;color:#000;border:1px solid #000;border-radius:0px;padding:0 6px;}"));
+        m_inputBar->setStyleSheet(u8("QWidget#searchInputBar{background:#fff;border:1px solid #000;}"));
+        m_inputRow->setContentsMargins(1, 1, 1, 1);
         m_nativeKeyboard->setActionText(action);
         QFont nameFont = LIST_FONT.isEmpty() ? font() : QFont(LIST_FONT);
-        nameFont.setPixelSize(ptToPx(12)); m_field->setFont(nameFont); m_field->setQueryFont(nameFont); m_nativeField->setFont(nameFont);
-        const int controlSize = qMax(56, QFontMetrics(nameFont).height() + 24);
+        nameFont.setPixelSize(ptToPx(12));
+        m_field->setFont(nameFont); m_field->setQueryFont(nameFont); m_nativeField->setFont(nameFont);
+        const int controlSize = qMax(56, qMax(QFontMetrics(nameFont).height() + 24, m_field->height()));
         m_field->setFixedHeight(controlSize); m_nativeField->setFixedHeight(controlSize);
-        m_closeBtn->setFixedSize(controlSize, controlSize); m_backspaceBtn->setFixedSize(controlSize, controlSize);
+        m_backspaceBtn->setFixedSize(qMax(56, qRound(controlSize * 1.18)), controlSize);
         m_field->setText(name); setCursorPos(initialCursor < 0 ? name.size() : initialCursor);
         m_list->hide();
         setObjectName(u8("nameInputOverlay"));
@@ -1992,6 +2150,8 @@ protected:
     }
     void showEvent(QShowEvent *e) override {
         QWidget::showEvent(e);
+        if (m_deviceStatus && !m_rename) m_deviceStatus->refresh();
+        if (!m_rename) updateScopeUi();
         const int w = qMax(240, this->width() - 24);
         if (m_kbBox && m_kbLay->count() && w != m_lastKbWidth) buildKeyboard();
         beginInputProbe();
@@ -2203,32 +2363,6 @@ private:
         m_fKey.setPixelSize(symPx);   m_fKey.setBold(false);
         m_fFunc.setPixelSize(funcPx); m_fFunc.setBold(false);
 
-        // Верхняя панель: заголовок, поле ввода и кнопка закрытия одной высоты с клавишами.
-        if (m_title) {
-            QFont tf = m_title->font();
-            tf.setPixelSize(qMax(8, qRound(kh * 0.45)));
-            tf.setBold(false);
-            m_title->setFont(tf);
-        }
-        if (m_field) {
-            QFont ff = m_field->font();
-            if (!m_rename) ff.setPixelSize(qMax(8, qRound(kh * 0.45)));
-            ff.setBold(false);
-            m_field->setFont(ff);
-            m_field->setQueryFont(ff);
-            const int fieldHeight = m_rename ? qMax(qRound(kh * 1.4), qMax(56, QFontMetrics(ff).height() + 24)) : kh;
-            m_field->setFixedHeight(fieldHeight);
-            if (m_nativeField) { m_nativeField->setFont(ff); m_nativeField->setFixedHeight(fieldHeight); }
-        }
-        if (m_closeBtn) {
-            QFont cf = m_closeBtn->font();
-            cf.setPixelSize(funcPx);
-            cf.setBold(false);
-            m_closeBtn->setFont(cf);
-            const int buttonSize = m_rename ? m_field->height() : kh;
-            m_closeBtn->setFixedSize(buttonSize, buttonSize);
-            if (m_backspaceBtn) m_backspaceBtn->setFixedSize(buttonSize, buttonSize);
-        }
         if (m_menu) {
             const QList<QPushButton *> mbs = m_menu->findChildren<QPushButton *>();
             for (int i = 0; i < mbs.size(); ++i) {
@@ -2331,26 +2465,70 @@ private:
     static bool isBook(const QString &path) {
         return isBookFileName(path);
     }
+    void updateScopeUi() {
+        if (m_rename) return;
+        if (m_bookModeBtn) {
+            m_bookModeBtn->setProperty("locked", m_booksOnly);
+            m_bookModeBtn->style()->unpolish(m_bookModeBtn);
+            m_bookModeBtn->style()->polish(m_bookModeBtn);
+            m_bookModeBtn->update();
+        }
+        if (m_scopeLabel) {
+            m_scopeLabel->setText(m_booksOnly
+                ? u8("ОБЛАСТЬ ПОИСКА: ТОЛЬКО КНИГИ")
+                : u8("ОБЛАСТЬ ПОИСКА: ВСЕ ФАЙЛЫ"));
+        }
+        if (m_hintLabel) {
+            m_hintLabel->setText(m_booksOnly
+                ? u8("Поиск книг не учитывает регистр. Нажмите «Найти» на клавиатуре, чтобы начать.")
+                : (SHOW_HIDDEN
+                    ? u8("Поиск всех файлов (включая скрытые) не учитывает регистр. Нажмите «Найти» на клавиатуре, чтобы начать.")
+                    : u8("Поиск всех файлов (без скрытых) не учитывает регистр. Нажмите «Найти» на клавиатуре, чтобы начать.")));
+        }
+    }
     void doSearch() {
         hideRescanMenu();
         const QString q = m_field->text().trimmed();
         if (q.isEmpty()) { showMsg(u8("Введите часть названия")); return; }
         const QStringList tokens = q.split(QRegExp(u8("\\s+")), QString::SkipEmptyParts);
-        m_list->clear(); m_paths.clear(); m_title->setText(u8("Результаты поиска: ") + q);
-        QDirIterator it(u8(KOBROWSE_ROOT), QDir::Files | QDir::NoDotAndDotDot, QDirIterator::Subdirectories);
-        while (it.hasNext()) {
-            const QString path = it.next();
-            if (path.contains(u8("/.")) || !isBook(path)) continue;
-            const QString name = QFileInfo(path).fileName();
-            bool ok = true;
-            for (const QString &tok : tokens)
-                if (!name.contains(tok, Qt::CaseInsensitive)) { ok = false; break; }
-            if (!ok) continue;
-            m_paths << path;
-            QTreeWidgetItem *item = new QTreeWidgetItem(m_list);
-            item->setText(0, name);
-            if (m_paths.size() >= 300) break;
+        m_list->clear(); m_paths.clear();
+        m_hasSearched = true;
+        const QString root = QDir::cleanPath(QFileInfo(u8(KOBROWSE_ROOT)).absoluteFilePath());
+        const bool includeHidden = m_booksOnly ? false : SHOW_HIDDEN;
+        QStringList queue;
+        if (QFileInfo(root).isDir() && !QFileInfo(root).isSymLink()) queue << root;
+        for (int qi = 0; qi < queue.size() && m_paths.size() < 300; ++qi) {
+            QDir dir(queue.at(qi));
+            if (!dir.isReadable()) continue;
+            const QFileInfoList entries = browserEntries(dir, includeHidden);
+            for (const QFileInfo &fi : entries) {
+                if (fi.isSymLink()) continue;
+                if (hideRootBrowserDirectory(root, fi)) continue;
+                const QString name = fi.fileName();
+                if (name.endsWith(u8(".kobrowse_tmp"))) continue;
+                if (!includeHidden && name.startsWith(QLatin1Char('.'))) continue;
+                const QString absPath = QDir::cleanPath(fi.absoluteFilePath());
+                if (!pathWithin(absPath, root) || trashSubtreePath(root, absPath)) continue;
+                if (fi.isDir()) {
+                    queue << absPath;
+                    continue;
+                }
+                if (!fi.isFile()) continue;
+                if (m_booksOnly && !isBook(absPath)) continue;
+                bool ok = true;
+                for (const QString &tok : tokens)
+                    if (!name.contains(tok, Qt::CaseInsensitive)) { ok = false; break; }
+                if (!ok) continue;
+                m_paths << absPath;
+                QTreeWidgetItem *item = new QTreeWidgetItem(m_list);
+                item->setText(0, name);
+                const QString parentDir = QDir::cleanPath(fi.absolutePath());
+                if (!m_booksOnly && parentDir != root && pathWithin(parentDir, root))
+                    item->setData(0, Qt::UserRole + 1, parentDir.mid(root.size()));
+                if (m_paths.size() >= 300) break;
+            }
         }
+        if (m_hintBox && !m_rename) m_hintBox->setVisible(m_paths.isEmpty());
         if (m_paths.isEmpty()) showMsg(u8("Ничего не найдено"));
         else showMsg(u8("Найдено: %1").arg(m_paths.size()));
         klog(u8("ksearch results: %1").arg(m_paths.size()));
@@ -2434,7 +2612,16 @@ private:
         const int row = m_list->indexOfTopLevelItem(it);
         if (row < 0 || row >= m_paths.size()) return;
         const QString path = m_paths.at(row);
-        if (!safeLocalPath(u8(KOBROWSE_ROOT), path)) { showMsg(u8("Ссылка недоступна")); return; }
+        if (!safeLocalPath(u8(KOBROWSE_ROOT), path) || trashSubtreePath(u8(KOBROWSE_ROOT), path)) {
+            showMsg(u8("Ссылка недоступна"));
+            return;
+        }
+        if (!isBook(path)) {
+            QWidget *fallbackHost = parentWidget();
+            close();
+            openNonBookSearchResult(fallbackHost, path);
+            return;
+        }
         const QString denial = bookOpenDenial();
         if (!denial.isEmpty()) { showMsg(denial); return; }
         hide();
@@ -2461,7 +2648,9 @@ private:
         case QEvent::TouchBegin: {
             m_press.restart(); m_pressPos = p; m_moved = false; m_twoFinger = false;
             m_longBtn = buttonAt(p); m_longFired = false; m_longTimer.stop();
-            if (m_longBtn && m_longBtn != m_backspaceBtn && hasLongAction(m_longBtn->property("role").toString())) m_longTimer.start();
+            if (m_longBtn && m_longBtn != m_backspaceBtn && m_longBtn != m_bookModeBtn
+                && hasLongAction(m_longBtn->property("role").toString()))
+                m_longTimer.start();
             else m_longBtn = nullptr;
             break;
         }
@@ -2538,6 +2727,8 @@ private:
             }
     }
 
+    QWidget *m_deviceStatusBox = nullptr;
+    DeviceStatusBar *m_deviceStatus = nullptr;
     QLabel *m_title;
     FooterNotice *m_msg;
     QueryField *m_field;
@@ -2551,8 +2742,10 @@ private:
     QTreeWidget *m_list;
     QTreeWidget *m_actions = nullptr;
     QString m_pendingRescanBook;
-    QPushButton *m_closeBtn = nullptr, *m_backspaceBtn = nullptr;
-    QWidget *m_entryPanel = nullptr;
+    QPushButton *m_closeBtn = nullptr, *m_backspaceBtn = nullptr, *m_bookModeBtn = nullptr;
+    QWidget *m_entryPanel = nullptr, *m_inputBar = nullptr, *m_scopeBar = nullptr, *m_hintBox = nullptr;
+    QLabel *m_scopeLabel = nullptr, *m_hintLabel = nullptr;
+    bool m_booksOnly = false, m_hasSearched = false;
     QHBoxLayout *m_titleRow = nullptr, *m_inputRow = nullptr;
     QWidget *m_kbBox = nullptr;
     QVBoxLayout *m_kbLay = nullptr;
@@ -2695,7 +2888,7 @@ static void placeConfirmationCard(QWidget *owner, QWidget *card) {
     card->setGeometry((owner->width() - w) / 2, (owner->height() - h) / 2, w, h);
 }
 
-// Встроенное окно просмотра и редактирования текстовых файлов (.txt, .log, .md).
+// Встроенное окно просмотра и редактирования текстовых файлов (.txt, .log, .md, .json, .ini и др.).
 class TextEditorWindow : public QWidget {
 #ifdef KOBROWSE_SETTINGS_TEST
     friend class SettingsUiTest;
@@ -2722,38 +2915,40 @@ public:
                          "QPushButton{border:none;background:transparent;padding:0;}"));
 
         const QString face = avenirFont().family();
+        const double uiScale = SCREEN_DPI / 300.0;
         m_fKey = QFont(face);
         m_fFunc = QFont(face);
         QFont fBtn = sansFont();
         fBtn.setPixelSize(qMax(14, qRound(FONT_BTN * 0.88)));
         QFont fSmall = avenirFont();
         fSmall.setPixelSize(qMax(12, qRound(FONT_MSG * 0.85)));
-        m_docPx = qMax(14, qMax(LIST_PX, ptToPx(10)));
+        m_docPx = qMax(12, TEXT_PX > 0 ? TEXT_PX : ptToPx(10.0));
 
         QVBoxLayout *lay = new QVBoxLayout(this);
-        lay->setContentsMargins(GAP, qMax(6, GAP / 2), GAP, GAP);
+        lay->setContentsMargins(GAP, qMax(4, qRound(8 * uiScale)), GAP, GAP);
         lay->setSpacing(qMax(6, GAP / 2));
 
-        const int chromeH = qMax(48, qRound(BTN_HEIGHT * 0.9));
+        m_deviceStatus = new DeviceStatusBar(this, u8("/sys/class/power_supply"), m_root);
+        QFont statusFont = avenirFont();
+        statusFont.setPixelSize(qMax(12, qRound(26 * uiScale)));
+        m_deviceStatus->setStatusFont(statusFont);
+        m_deviceStatus->setScale(uiScale);
+        lay->addWidget(m_deviceStatus);
+
+        const int headSize = qMax(56, qRound(72 * uiScale));
         m_header = new QWidget(this);
         QHBoxLayout *head = new QHBoxLayout(m_header);
-        head->setContentsMargins(0, 0, 0, 0);
+        head->setContentsMargins(qRound(20 * uiScale), 0, 0, 0);
         head->setSpacing(qMax(8, GAP / 2));
-
-        m_backBtn = new ChromeButton(I_BACK, QString(), m_header);
-        m_backBtn->setObjectName(u8("closeTextEditor"));
-        m_backBtn->setAccessibleName(u8("Закрыть текстовый файл"));
-        m_backBtn->setLargePlainIcon(true);
-        m_backBtn->setIconScale(1.18);
-        m_backBtn->setFixedSize(chromeH, chromeH);
-        connect(m_backBtn, &QPushButton::clicked, this, [this]() { requestClose(); });
-        head->addWidget(m_backBtn);
 
         m_titleLabel = new QLabel(m_header);
         m_titleLabel->setObjectName(u8("textEditorTitle"));
         QFont titleFont = georgiaFont();
-        titleFont.setPixelSize(qMax(14, FONT_MSG));
-        titleFont.setBold(true);
+        titleFont.setPixelSize(qMax(20, qRound(FONT_MSG * 1.45)));
+        titleFont.setLetterSpacing(QFont::AbsoluteSpacing, 0);
+        titleFont.setWordSpacing(0);
+        titleFont.setStretch(QFont::Unstretched);
+        titleFont.setBold(false);
         m_titleLabel->setFont(titleFont);
         m_titleLabel->setTextFormat(Qt::PlainText);
         m_titleLabel->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
@@ -2761,7 +2956,7 @@ public:
 
         QFont pillFont = fBtn;
         pillFont.setBold(true);
-        const int pillH = qMax(40, qRound(chromeH * 0.84));
+        const int pillH = qMax(40, qRound(BTN_HEIGHT * 0.78));
         const QString outlinePillQss = u8(
             "QPushButton{background:white;color:black;border:2px solid black;border-radius:6px;padding:6px 14px;}"
             "QPushButton:pressed{background:black;color:white;}"
@@ -2805,6 +3000,14 @@ public:
         connect(m_saveBtn, &QPushButton::clicked, this, [this]() { saveDocument(); });
         head->addWidget(m_saveBtn);
 
+        m_closeBtn = new ChromeButton(I_CLOSE, QString(), m_header);
+        m_closeBtn->setObjectName(u8("closeTextEditor"));
+        m_closeBtn->setAccessibleName(u8("Закрыть текстовый файл"));
+        m_closeBtn->setIconScale(1.45);
+        m_closeBtn->setFixedSize(headSize, headSize);
+        connect(m_closeBtn, &QPushButton::clicked, this, [this]() { requestClose(); });
+        head->addWidget(m_closeBtn);
+
         lay->addWidget(m_header);
 
         m_editor = new QTextEdit(this);
@@ -2825,8 +3028,9 @@ public:
             if (m_dirty != nowDirty) {
                 m_dirty = nowDirty;
                 updateHeaderAndFooter();
-            } else if (m_saveBtn) {
-                m_saveBtn->setEnabled(m_dirty);
+            } else {
+                if (m_saveBtn) m_saveBtn->setEnabled(m_dirty);
+                updateStatusLine();
             }
         });
         connect(m_editor->verticalScrollBar(), &QScrollBar::valueChanged, this, [this](int) { updatePagination(); });
@@ -2871,25 +3075,8 @@ public:
         m_encodingLabel = new QLabel(m_footer);
         m_encodingLabel->setObjectName(u8("textEditorEncoding"));
         m_encodingLabel->setFont(fSmall);
+        m_encodingLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
         foot->addWidget(m_encodingLabel);
-
-        m_fontMinus = new QPushButton(u8("A−"), m_footer);
-        m_fontMinus->setObjectName(u8("textEditorFontMinus"));
-        m_fontMinus->setFont(pillFont);
-        m_fontMinus->setFocusPolicy(Qt::NoFocus);
-        m_fontMinus->setFixedSize(navBtnSize, navBtnSize);
-        m_fontMinus->setStyleSheet(outlinePillQss);
-        connect(m_fontMinus, &QPushButton::clicked, this, [this]() { stepFontSize(-1); });
-        foot->addWidget(m_fontMinus);
-
-        m_fontPlus = new QPushButton(u8("A+"), m_footer);
-        m_fontPlus->setObjectName(u8("textEditorFontPlus"));
-        m_fontPlus->setFont(pillFont);
-        m_fontPlus->setFocusPolicy(Qt::NoFocus);
-        m_fontPlus->setFixedSize(navBtnSize, navBtnSize);
-        m_fontPlus->setStyleSheet(outlinePillQss);
-        connect(m_fontPlus, &QPushButton::clicked, this, [this]() { stepFontSize(1); });
-        foot->addWidget(m_fontPlus);
 
         lay->addWidget(m_footer);
 
@@ -3042,8 +3229,11 @@ public:
         }
         m_editMode = enable;
         m_layoutMenu->hide();
+        applyDocumentFont();
+        if (m_prevPage) m_prevPage->setVisible(!m_editMode);
+        if (m_pageLabel) m_pageLabel->setVisible(!m_editMode);
+        if (m_nextPage) m_nextPage->setVisible(!m_editMode);
         if (m_editMode) {
-            m_footer->hide();
             m_editor->setReadOnly(false);
             m_editor->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
             refreshDocumentContent(false);
@@ -3055,16 +3245,23 @@ public:
             deactivateEditorKeyboard();
             m_editor->setReadOnly(true);
             m_editor->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-            m_footer->show();
             refreshDocumentContent(false);
         }
         updateHeaderAndFooter();
         updatePagination();
     }
 
+    void refreshConfiguredFont() {
+        m_docPx = qMax(12, TEXT_PX > 0 ? TEXT_PX : ptToPx(10.0));
+        applyDocumentFont();
+        refreshDocumentContent(true);
+        updatePagination();
+    }
+
 protected:
     void showEvent(QShowEvent *e) override {
         QWidget::showEvent(e);
+        if (m_deviceStatus) m_deviceStatus->refresh();
         updateHeaderAndFooter();
         if (m_startInEditMode) {
             m_startInEditMode = false;
@@ -3155,15 +3352,6 @@ private:
         m_editor->document()->setDefaultFont(docFont);
     }
 
-    void stepFontSize(int delta) {
-        const int nextPx = qBound(qMax(10, ptToPx(7)), m_docPx + delta * qMax(2, ptToPx(1)), qMax(24, ptToPx(18)));
-        if (nextPx == m_docPx) return;
-        m_docPx = nextPx;
-        applyDocumentFont();
-        refreshDocumentContent(true);
-        updatePagination();
-    }
-
     void refreshDocumentContent(bool keepScrollRatio) {
         QScrollBar *bar = m_editor->verticalScrollBar();
         const double ratio = (keepScrollRatio && bar && bar->maximum() > 0)
@@ -3181,11 +3369,24 @@ private:
         updatePagination();
     }
 
+    void updateStatusLine() {
+        if (!m_encodingLabel) return;
+        const int charCount = m_rawText.size();
+        const int lineCount = m_rawText.isEmpty()
+            ? 0
+            : (m_rawText.count(QLatin1Char('\n')) + (m_rawText.endsWith(QLatin1Char('\n')) ? 0 : 1));
+        QString enc = textEncodingLabel(m_encoding);
+        if (m_crlf) enc += u8(" (CRLF)");
+        m_encodingLabel->setText(u8("симв.: %1 · строк: %2 · %3")
+                                 .arg(charCount).arg(lineCount).arg(enc));
+    }
+
     void updateHeaderAndFooter() {
         QString baseTitle = QFileInfo(m_path).fileName();
         if (m_dirty) baseTitle.prepend(u8("• "));
         if (m_readOnly) baseTitle += u8(" [чтение]");
-        const int maxTitleW = qMax(80, width() - (m_readOnly ? 160 : 420));
+        const int rightReserve = (m_readOnly ? 100 : 380) + (m_isMarkdown && !m_editMode ? 140 : 0);
+        const int maxTitleW = qMax(80, width() - rightReserve);
         m_titleLabel->setText(QFontMetrics(m_titleLabel->font()).elidedText(baseTitle, Qt::ElideMiddle, maxTitleW));
 
         m_mdToggleBtn->setVisible(m_isMarkdown && !m_editMode);
@@ -3198,9 +3399,7 @@ private:
         m_saveBtn->setVisible(!m_readOnly);
         m_saveBtn->setEnabled(m_dirty);
 
-        QString enc = textEncodingLabel(m_encoding);
-        if (m_crlf) enc += u8(" · CRLF");
-        m_encodingLabel->setText(enc);
+        updateStatusLine();
     }
 
     void updatePagination() {
@@ -3546,8 +3745,9 @@ private:
     std::function<void()> m_onSaved;
 
     int m_docPx = 24;
+    DeviceStatusBar *m_deviceStatus = nullptr;
     QWidget *m_header = nullptr;
-    ChromeButton *m_backBtn = nullptr;
+    ChromeButton *m_closeBtn = nullptr;
     QLabel *m_titleLabel = nullptr;
     QPushButton *m_mdToggleBtn = nullptr;
     QPushButton *m_editBtn = nullptr;
@@ -3559,8 +3759,6 @@ private:
     ChromeButton *m_nextPage = nullptr;
     QLabel *m_pageLabel = nullptr;
     QLabel *m_encodingLabel = nullptr;
-    QPushButton *m_fontMinus = nullptr;
-    QPushButton *m_fontPlus = nullptr;
     QWidget *m_nativeSpace = nullptr;
     NativeKeyboard *m_nativeKeyboard = nullptr;
 
@@ -3616,6 +3814,7 @@ enum SetType { S_NUM, S_FONT, S_BOOL };
 struct SetItem { const char *key, *label; SetType type; double step, lo, hi; int dec; };
 static const SetItem SET_ITEMS[] = {
     { "list_pt",       "Размер шрифта списка",    S_NUM,  0.5, 7,   14,   1 },
+    { "text_pt",       "Размер шрифта текста",    S_NUM,  0.5, 7,   18,   1 },
     { "list_font",     "Шрифт списка файлов",    S_FONT, 0,   0,   0,    0 },
     { "long_tap_ms",   "Долгое нажатие",         S_NUM,  50,  350, 700,  0 },
     { "allow_adds_edit", "Разрешить изменение .adds", S_BOOL, 0, 0, 1, 0 },
@@ -3627,7 +3826,9 @@ static const SetItem SET_ITEMS[] = {
     { "open_books",    "Открывать книги в читалке", S_BOOL, 0, 0, 1, 0 },
 };
 static const int SET_COUNT = int(sizeof(SET_ITEMS) / sizeof(SET_ITEMS[0]));
-static bool isFontSizeSetting(const QString &key) { return key == u8("list_pt") || key == u8("long_tap_ms"); }
+static bool isFontSizeSetting(const QString &key) {
+    return key == u8("list_pt") || key == u8("text_pt") || key == u8("long_tap_ms");
+}
 // Inline choices share the same black/white selection feedback as Kobo controls.
 class SettingChoiceButton : public QPushButton {
 public:
@@ -4028,9 +4229,10 @@ public:
         m_prev->setLargePlainIcon(true); m_next->setLargePlainIcon(true);
         m_pageLabel = new QLabel(m_nav);
         m_pageLabel->setFont(footerFont);
-        m_pageLabel->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+        m_pageLabel->setAlignment(Qt::AlignCenter);
+        footer->addWidget(m_prev, 0, Qt::AlignVCenter);
         footer->addWidget(m_pageLabel);
-        footer->addWidget(m_prev, 0, Qt::AlignVCenter); footer->addWidget(m_next, 0, Qt::AlignVCenter);
+        footer->addWidget(m_next, 0, Qt::AlignVCenter);
         m_footerNotice = new FooterNotice(m_nav); m_footerNotice->setFont(fMsg);
         m_footerNotice->setFixedHeight(footerHeight);
         footer->addWidget(m_footerNotice, 1);
@@ -4476,7 +4678,7 @@ private:
                 if (item && (item->flags() & Qt::ItemIsEnabled)) runMenuAction(item->data(0, Qt::UserRole).toInt());
                 return;
             }
-            if (!m_pendingRescanBook.isEmpty()) {
+            if (!m_pendingRescanBook.isEmpty() || !m_pendingOpenAsText.isEmpty()) {
                 runMenuAction(ActClose);
                 return;
             }
@@ -4606,11 +4808,26 @@ private:
         ensureMarkedVisible();
     }
 
+    bool canOpenPathAsText(const QString &path) const {
+        if (path.isEmpty() || inTrashView() || pathWithin(path, m_trash) || trashSubtreePath(m_root, path))
+            return false;
+        if (!safeLocalPath(m_root, path) || !hasNoFileExtension(path) || isTextFileName(path))
+            return false;
+        const QFileInfo fi(path);
+        return fi.isFile() && !fi.isSymLink();
+    }
+
     void toggleMark(QTreeWidgetItem *it) {
         if (!it || it->data(0, ROLE_PARENT).toBool()) return;
         const QString path = it->data(0, ROLE_PATH).toString();
         if (path.isEmpty()) return;
+        m_pendingOpenAsText.clear();
         if (readOnlyLocalEntry(m_root, m_trash, path, ALLOW_ADDS, m_allowKobo)) {
+            if (m_menuRequested && m_marked.isEmpty() && canOpenPathAsText(path)) {
+                m_pendingOpenAsText = path;
+                updateActions();
+                return;
+            }
             if (m_marked.isEmpty()) m_menuRequested = false;
             showMessage(u8("Защищённые элементы доступны только для просмотра"));
             return;
@@ -4628,6 +4845,7 @@ private:
     void clearSelection() {
         m_marked.clear(); m_selectionOrder.clear();
         m_pendingRescanBook.clear();
+        m_pendingOpenAsText.clear();
         m_menuRequested = false;
         if (m_deviceStatus) m_deviceStatus->setSelectionCount(0);
         if (m_actions) m_actions->hide();
@@ -4636,7 +4854,7 @@ private:
     }
 
     enum MenuAction { ActCopy, ActCut, ActDelete, ActZip, ActHome, ActRename, ActPaste, ActClose,
-                      ActMkdir, ActCreateText, ActRestore, ActRestoreHere, ActCancelRestore, ActRescanOpen };
+                      ActMkdir, ActCreateText, ActOpenAsText, ActRestore, ActRestoreHere, ActCancelRestore, ActRescanOpen };
 
     void placeActionMenu() {
         if (!m_actions) return;
@@ -4681,6 +4899,10 @@ private:
             entries << ActionMenuEntry(u8("Обновить библиотеку и открыть"), ActRescanOpen, row)
                     << ActionMenuEntry(QString(), 0, separator, false)
                     << ActionMenuEntry(u8("Закрыть меню"), ActClose, row);
+        } else if (!m_pendingOpenAsText.isEmpty()) {
+            entries << ActionMenuEntry(u8("Открыть как текст"), ActOpenAsText, row)
+                    << ActionMenuEntry(QString(), 0, separator, false)
+                    << ActionMenuEntry(u8("Закрыть меню"), ActClose, row);
         } else if (inTrash) {
             if (selected) {
                 if (m_path == m_trash)
@@ -4691,14 +4913,21 @@ private:
             }
             entries << ActionMenuEntry(u8("Закрыть меню"), ActClose, row);
         } else {
-            if (safeLocalPath(m_root, m_path) && writableLocalDirectory(m_root, m_path, ALLOW_ADDS, m_allowKobo))
-                entries << ActionMenuEntry(u8("Создать папку"), ActMkdir, row)
-                        << ActionMenuEntry(u8("Создать текстовый файл"), ActCreateText, row)
-                        << ActionMenuEntry(QString(), 0, separator, false);
-            if (selected) {
-                if (m_marked.size() == 1 && validHomeFolder(m_root, *m_marked.begin()))
+            if (selected && m_marked.size() == 1) {
+                const QString singleSel = *m_marked.begin();
+                if (validHomeFolder(m_root, singleSel)) {
                     entries << ActionMenuEntry(u8("Сделать домашней"), ActHome, row)
                             << ActionMenuEntry(QString(), 0, separator, false);
+                } else if (canOpenPathAsText(singleSel)) {
+                    entries << ActionMenuEntry(u8("Открыть как текст"), ActOpenAsText, row)
+                            << ActionMenuEntry(QString(), 0, separator, false);
+                }
+            }
+            if (safeLocalPath(m_root, m_path) && writableLocalDirectory(m_root, m_path, ALLOW_ADDS, m_allowKobo))
+                entries << ActionMenuEntry(u8("Создать папку"), ActMkdir, row)
+                        << ActionMenuEntry(u8("Создать файл"), ActCreateText, row)
+                        << ActionMenuEntry(QString(), 0, separator, false);
+            if (selected) {
                 entries << ActionMenuEntry(u8("Вырезать"), ActCut, row)
                         << ActionMenuEntry(u8("Копировать"), ActCopy, row);
             }
@@ -4720,7 +4949,9 @@ private:
     }
     void runMenuAction(int action) {
         const QString pendingBook = m_pendingRescanBook;
+        const QString pendingText = m_pendingOpenAsText;
         m_pendingRescanBook.clear();
+        m_pendingOpenAsText.clear();
         m_menuRequested = false;
         m_actions->hide();
         switch (action) {
@@ -4740,6 +4971,14 @@ private:
         case ActRename: startRename(); break;
         case ActMkdir: startCreateFolder(); break;
         case ActCreateText: startCreateTextFile(); break;
+        case ActOpenAsText: {
+            const QString target = !pendingText.isEmpty()
+                ? pendingText
+                : (m_marked.size() == 1 ? *m_marked.begin() : QString());
+            clearSelection();
+            if (!target.isEmpty()) openTextFile(target, false);
+            break;
+        }
         case ActPaste: paste(); break;
         case ActRestore: restoreSelectedFromTrash(); break;
         case ActRestoreHere: restorePendingToCurrentFolder(); break;
@@ -4749,7 +4988,7 @@ private:
             break;
         case ActClose:
             if (m_restoreFolderPicker) { m_menuRequested = true; updateActions(); }
-            else if (pendingBook.isEmpty()) clearSelection();
+            else if (pendingBook.isEmpty() && pendingText.isEmpty()) clearSelection();
             break;
         default: break;
         }
@@ -4822,11 +5061,28 @@ private:
             ::sync();
             self->load();
             self->showMessage(u8("Файл создан: ") + QFileInfo(createdPath).fileName());
-            QTimer::singleShot(0, self.data(), [self, createdPath]() {
-                if (self) self->openTextEditorConfirmed(createdPath, true);
-            });
             return QString();
-        }, u8("Создать текстовый файл"), u8("Создать"), std::function<void()>(), 0);
+        }, u8("Создать файл"), u8("Создать"), std::function<void()>(), 0);
+    }
+
+    void revealSearchResult(const QString &path) {
+        if (path.isEmpty() || !safeLocalPath(m_root, path)) return;
+        if (m_settings && m_settings->isVisible()) showSettings(false);
+        if (m_confirm && m_confirm->isVisible()) closeConfirmation();
+        const QFileInfo fi(path);
+        const QString targetDir = fi.isDir() ? QDir::cleanPath(path) : fi.absolutePath();
+        if (!safeLocalPath(m_root, targetDir) || !QFileInfo(targetDir).isDir()) return;
+        clearSelection();
+        m_path = targetDir;
+        load();
+        if (!fi.isDir()) {
+            m_lastMarked = QDir::cleanPath(path);
+            ensureMarkedVisible();
+        }
+        show();
+        raise();
+        if (fi.isFile() && !fi.isSymLink() && isTextFileName(path))
+            openTextFile(path, false);
     }
 
     // Копировать / Вырезать: запомнить отмеченное, снять выбор
@@ -5419,8 +5675,9 @@ private:
 
     // Прочитать текущую папку и заполнить список
     void load() {
-        if (!m_pendingRescanBook.isEmpty()) {
+        if (!m_pendingRescanBook.isEmpty() || !m_pendingOpenAsText.isEmpty()) {
             m_pendingRescanBook.clear();
+            m_pendingOpenAsText.clear();
             m_menuRequested = false;
         }
         const TrashViewState viewState = trashViewState(m_root, m_trash, m_path,
@@ -5868,7 +6125,7 @@ private:
             m_minusBtns << static_cast<QPushButton *>(nullptr);
             m_plusBtns << static_cast<QPushButton *>(nullptr);
         }
-        const char *headings[] = { "Файлы", "Корзина", "Поведение", "Открытие книг", "Отладка", "Список файлов" };
+        const char *headings[] = { "Файлы", "Корзина", "Поведение", "Открытие книг", "Отладка", "Список и текст" };
         for (int g = 0; g < GroupCount; ++g) {
             const SettingGroup group = static_cast<SettingGroup>(g);
             QWidget *block = new QWidget(content);
@@ -6118,6 +6375,7 @@ private:
                 m_list->viewport()->update();
             }
             m_pendingRescanBook.clear();
+            m_pendingOpenAsText.clear();
             m_menuRequested = false; m_actions->hide(); m_setGeom.start();
         } else { updateActions(); m_pageTimer.start(0); }
     }
@@ -6159,8 +6417,9 @@ private:
             if (SET_ITEMS[i].type == S_NUM) {
                 const QString key = u8(SET_ITEMS[i].key);
                 const bool autoZero = key == u8("key_font_pt") || key == u8("func_pt");
+                const bool ptSetting = key == u8("list_pt") || key == u8("text_pt");
                 shown = settingNumberDisplay(v, SET_ITEMS[i].lo, SET_ITEMS[i].hi, autoZero,
-                                             key == u8("list_pt") ? u8(" пт") : QString());
+                                             ptSetting ? u8(" пт") : QString());
                 bool valid = false;
                 const double number = QString(v).replace(QLatin1Char(','), QLatin1Char('.')).toDouble(&valid);
                 if (m_sliders[i]) m_sliders[i]->setValue(valid ? number : SET_ITEMS[i].lo);
@@ -6169,7 +6428,8 @@ private:
             }
             if (m_setLabels[i]) {
                 if (SET_ITEMS[i].type == S_NUM) {
-                    const QString suffix = QString::fromLatin1(SET_ITEMS[i].key) == u8("list_pt") ? u8(" пт") : u8(" мс");
+                    const QString key = QString::fromLatin1(SET_ITEMS[i].key);
+                    const QString suffix = (key == u8("list_pt") || key == u8("text_pt")) ? u8(" пт") : u8(" мс");
                     m_setLabels[i]->setText(u8(SET_ITEMS[i].label) + u8(": ") + v + suffix);
                 } else m_setLabels[i]->setText(shown);
 
@@ -6263,6 +6523,7 @@ private:
         m_columnHeader->setListFont(listFont);
         QFont actionFont = listFont; actionFont.setPixelSize(ptToPx(12));
         m_actions->setFont(actionFont);
+        if (g_editor) g_editor->refreshConfiguredFont();
         m_resetHomeDraft = false; updateHomeDraft();
         clearSelection(); load();
         klog(u8("settings applied"));
@@ -6282,7 +6543,7 @@ private:
         load();
     }
 
-    QString       m_root, m_trash, m_path, m_trashReturn, m_pendingZip, m_pendingRescanBook;
+    QString       m_root, m_trash, m_path, m_trashReturn, m_pendingZip, m_pendingRescanBook, m_pendingOpenAsText;
     std::vector<int> m_pageStarts;
     int m_pageIndex = 0;
     RowDelegate *m_fileDelegate = nullptr;
@@ -6605,6 +6866,27 @@ static void kobrowse_open() {
     g_win->show();
     g_win->raise();
     klog(u8("window shown, host %1x%2, dpi %3").arg(host->width()).arg(host->height()).arg(SCREEN_DPI));
+}
+
+static void openNonBookSearchResult(QWidget *fallbackHost, const QString &path) {
+    if (path.isEmpty()) return;
+    KobrowseWindow *browser = g_win ? g_win.data()
+        : (fallbackHost ? fallbackHost->findChild<KobrowseWindow *>() : nullptr);
+    if (!browser) {
+        kobrowse_open();
+        browser = g_win.data();
+    }
+    if (browser) {
+        browser->revealSearchResult(path);
+        return;
+    }
+    const QFileInfo fi(path);
+    if (fallbackHost && fi.isFile() && !fi.isSymLink() && isTextFileName(path)) {
+        TextDocumentData doc;
+        QString err;
+        if (loadTextDocument(u8(KOBROWSE_ROOT), u8(KOBROWSE_TRASH), path, ALLOW_ADDS, false, doc, err))
+            ktext_open(fallbackHost, u8(KOBROWSE_ROOT), u8(KOBROWSE_TRASH), path, doc, ALLOW_ADDS, false, false);
+    }
 }
 
 // Диагностика: раскладка строки по глифам — каким шрифтом на деле набран каждый кусок,

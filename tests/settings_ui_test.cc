@@ -178,8 +178,9 @@ class SettingsUiTest {
                 "footer counters have room for both lines");
         require(w.m_prev->geometry().center().y() == w.m_next->geometry().center().y(), "page controls aligned");
         require(w.m_nav->layout()->contentsMargins().left() == GAP, "page counter has an extra outer gap");
-        require(w.m_pageLabel->geometry().right() < w.m_prev->geometry().left()
-                && w.m_prev->geometry().right() < w.m_next->geometry().left(), "page counter precedes navigation buttons");
+        require(w.m_prev->geometry().right() < w.m_pageLabel->geometry().left()
+                && w.m_pageLabel->geometry().right() < w.m_next->geometry().left(),
+                "page counter sits between previous and next navigation buttons");
         const int pageX = w.m_pageLabel->x(), pageWidth = w.m_pageLabel->width();
         const int countX = w.m_countLabel->x(), countWidth = w.m_countLabel->width();
         w.m_pageIndex = 9; w.m_fileCount = 999; w.m_dirCount = 99;
@@ -578,20 +579,22 @@ class SettingsUiTest {
         browser->show();
         QApplication::processEvents();
 
-        // 1. Writable folder context menu offers «Создать текстовый файл» alongside «Создать папку».
+        // 1. Writable folder context menu offers «Создать файл» alongside «Создать папку» and stays in browser on create.
         browser->m_menuRequested = true;
         browser->updateActions();
-        bool foundCreateFolder = false, foundCreateText = false;
+        bool foundCreateFolder = false, foundCreateText = false, foundLegacyCreateText = false;
         for (int i = 0; i < browser->m_actions->topLevelItemCount(); ++i) {
             const QString label = browser->m_actions->topLevelItem(i)->text(0);
             if (label == QString::fromUtf8("Создать папку")) foundCreateFolder = true;
-            if (label == QString::fromUtf8("Создать текстовый файл")) foundCreateText = true;
+            if (label == QString::fromUtf8("Создать файл")) foundCreateText = true;
+            if (label == QString::fromUtf8("Создать текстовый файл")) foundLegacyCreateText = true;
         }
-        require(foundCreateFolder && foundCreateText,
-                "writable folder context menu includes Создать текстовый файл alongside Создать папку");
+        require(foundCreateFolder && foundCreateText && !foundLegacyCreateText,
+                "writable folder context menu includes Создать файл alongside Создать папку");
 
         browser->runMenuAction(KobrowseWindow::ActCreateText);
-        require(g_search != nullptr, "ActCreateText opens NameInputWindow");
+        require(g_search != nullptr && g_search->m_title->text() == QString::fromUtf8("Создать файл"),
+                "ActCreateText opens NameInputWindow with Создать файл title");
         g_search->m_field->setText(QString::fromUtf8("заметка.txt"));
         g_search->submitInput();
         QApplication::processEvents();
@@ -599,9 +602,27 @@ class SettingsUiTest {
         QApplication::processEvents();
 
         const QString createdTxt = workDir + QString::fromUtf8("/заметка.txt");
-        require(QFileInfo(createdTxt).isFile() && !g_editor.isNull() && g_editor->isVisible()
-                && g_editor->m_editMode && !g_editor->m_readOnly && bookOpenerCalls == 0,
-                "creating text file writes empty .txt and auto-opens TextEditorWindow in edit mode");
+        require(QFileInfo(createdTxt).isFile() && g_editor.isNull() && browser->isVisible() && bookOpenerCalls == 0,
+                "creating text file writes empty .txt and stays in KobrowseWindow without auto-opening editor");
+
+        browser->openFile(createdTxt);
+        QApplication::processEvents();
+        require(!g_editor.isNull() && g_editor->isVisible() && !g_editor->m_editMode && !g_editor->m_readOnly
+                && g_editor->m_deviceStatus != nullptr && g_editor->m_deviceStatus->isVisible()
+                && g_editor->m_closeBtn != nullptr && g_editor->m_closeBtn->objectName() == "closeTextEditor"
+                && g_editor->m_titleLabel->font().family() == "Georgia"
+                && g_editor->m_titleLabel->mapTo(g_editor.data(), QPoint()).x()
+                   < g_editor->m_closeBtn->mapTo(g_editor.data(), QPoint()).x()
+                && !g_editor->findChild<QPushButton *>("textEditorFontMinus")
+                && !g_editor->findChild<QPushButton *>("textEditorFontPlus")
+                && g_editor->m_footer->isVisible()
+                && g_editor->m_encodingLabel->text().contains(QString::fromUtf8("симв.: 0 · строк: 0 · UTF-8")),
+                "TextEditorWindow shows DeviceStatusBar, Georgia title left, close X right, and char/line/encoding status");
+        g_editor->m_editBtn->click();
+        require(g_editor->m_editMode && g_editor->m_footer->isVisible()
+                && !g_editor->m_prevPage->isVisible() && !g_editor->m_pageLabel->isVisible()
+                && !g_editor->m_nextPage->isVisible() && g_editor->m_encodingLabel->isVisible(),
+                "edit mode keeps footer status bar visible while hiding view-only pagination controls");
 
         // Multi-line input via fallback keyboard (including Ret -> newline) and atomic save.
         QPushButton *retBtn = nullptr;
@@ -612,7 +633,9 @@ class SettingsUiTest {
         if (retBtn) g_editor->onKeyClick(retBtn);
         else g_editor->insertEditorText(QString::fromUtf8("\n"));
         g_editor->insertEditorText(QString::fromUtf8("Вторая строка"));
-        require(g_editor->m_dirty && g_editor->m_saveBtn->isEnabled(), "editing marks document dirty and enables Save");
+        require(g_editor->m_dirty && g_editor->m_saveBtn->isEnabled()
+                && g_editor->m_encodingLabel->text().contains(QString::fromUtf8("симв.: 27 · строк: 2 · UTF-8")),
+                "editing marks document dirty, enables Save, and updates char/line count live");
         require(g_editor->saveDocument() && !g_editor->m_dirty && !g_editor->m_saveBtn->isEnabled(),
                 "saving text document clears dirty flag");
         QFile savedTxt(createdTxt);
@@ -695,15 +718,193 @@ class SettingsUiTest {
         g_editor->close();
         QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
 
-        // 5. Book search excludes .txt, .md, and .log while still indexing books.
+        // 5. .json and .ini open directly on tap; extensionless files offer «Открыть как текст» in context menu.
+        const QString subDir = workDir + "/nested";
+        require(QDir().mkpath(subDir), "create nested search subdir");
+        const QString jsonPath = subDir + "/searchable-config.json";
+        QFile jsonFixture(jsonPath);
+        require(jsonFixture.open(QIODevice::WriteOnly | QIODevice::Truncate), "create json fixture");
+        jsonFixture.write("{\"ok\":true}\n");
+        jsonFixture.close();
+        const QString iniPath = subDir + "/searchable-reader.ini";
+        QFile iniFixture(iniPath);
+        require(iniFixture.open(QIODevice::WriteOnly | QIODevice::Truncate), "create ini fixture");
+        iniFixture.write("[Reading]\nfontSize=24\n");
+        iniFixture.close();
+        browser->openFile(jsonPath);
+        QApplication::processEvents();
+        require(!g_editor.isNull() && g_editor->isVisible() && !g_editor->m_readOnly && bookOpenerCalls == 0,
+                "tapping .json opens TextEditorWindow directly");
+        g_editor->close();
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        browser->openFile(iniPath);
+        QApplication::processEvents();
+        require(!g_editor.isNull() && g_editor->isVisible() && !g_editor->m_readOnly && bookOpenerCalls == 0,
+                "tapping .ini opens TextEditorWindow directly");
+        g_editor->close();
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+
+        const QString noExtPath = workDir + "/LICENSE";
+        QFile noExtFixture(noExtPath);
+        require(noExtFixture.open(QIODevice::WriteOnly | QIODevice::Truncate), "create extensionless fixture");
+        noExtFixture.write("MIT License\nLine 2\n");
+        noExtFixture.close();
+        browser->m_path = workDir;
+        browser->load();
+        browser->m_marked.insert(noExtPath);
+        browser->m_selectionOrder << noExtPath;
+        browser->m_menuRequested = true;
+        browser->updateActions();
+        require(browser->m_actions->isVisible()
+                && browser->m_actions->topLevelItem(0)->data(0, Qt::UserRole).toInt() == KobrowseWindow::ActOpenAsText
+                && browser->m_actions->topLevelItem(0)->text(0) == QString::fromUtf8("Открыть как текст")
+                && !(browser->m_actions->topLevelItem(1)->flags() & Qt::ItemIsEnabled),
+                "extensionless file offers Открыть как текст at the top of context menu with separator");
+        browser->runMenuAction(KobrowseWindow::ActOpenAsText);
+        QApplication::processEvents();
+        require(!g_editor.isNull() && g_editor->isVisible() && !g_editor->m_readOnly
+                && g_editor->m_editor->toPlainText().contains("MIT License"),
+                "Открыть как текст opens extensionless file in TextEditorWindow");
+        g_editor->close();
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+
+        // Protected .adds extensionless file (e.g. NickelMenu config) also offers read-only Открыть как текст.
+        const QString nmDir = root + "/.adds/nm";
+        require(QDir().mkpath(nmDir), "create .adds/nm fixture dir");
+        const QString nmCfg = nmDir + "/kobrowse";
+        QFile nmFile(nmCfg);
+        require(nmFile.open(QIODevice::WriteOnly | QIODevice::Truncate), "create .adds/nm/kobrowse fixture");
+        nmFile.write("menu_item :main :Kobrowse :nickel_misc :home\n");
+        nmFile.close();
+        browser->m_path = nmDir;
+        browser->load();
+        QTreeWidgetItem *nmItem = nullptr;
+        for (int i = 0; i < browser->m_list->topLevelItemCount(); ++i) {
+            if (browser->m_list->topLevelItem(i)->data(0, ROLE_PATH).toString() == nmCfg) {
+                nmItem = browser->m_list->topLevelItem(i);
+                break;
+            }
+        }
+        require(nmItem != nullptr, "protected extensionless file listed in .adds/nm");
+        browser->m_menuRequested = true;
+        browser->toggleMark(nmItem);
+        require(browser->m_actions->isVisible()
+                && browser->m_actions->topLevelItemCount() == 3
+                && browser->m_actions->topLevelItem(0)->data(0, Qt::UserRole).toInt() == KobrowseWindow::ActOpenAsText,
+                "long-press on protected .adds extensionless file offers read-only Открыть как текст");
+        browser->runMenuAction(KobrowseWindow::ActOpenAsText);
+        QApplication::processEvents();
+        require(!g_editor.isNull() && g_editor->isVisible() && g_editor->m_readOnly,
+                "protected .adds extensionless file opens strictly read-only in TextEditorWindow");
+        g_editor->close();
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+
+        // Files with extensions do not show Открыть как текст.
         const QString epubInDir = workDir + "/searchable-book.epub";
         QFile epubFixture(epubInDir);
         require(epubFixture.open(QIODevice::WriteOnly), "create searchable epub");
         epubFixture.close();
-        require(!SearchWindow::isBook(createdTxt) && !SearchWindow::isBook(mdPath)
-                && !SearchWindow::isBook(bigLog) && SearchWindow::isBook(epubInDir),
-                "SearchWindow::isBook excludes .txt, .md, and .log");
+        const QString imgInSub = subDir + "/searchable-cover.png";
+        QFile imgFixture(imgInSub);
+        require(imgFixture.open(QIODevice::WriteOnly), "create searchable png");
+        imgFixture.write("png");
+        imgFixture.close();
+        browser->m_path = workDir;
+        browser->load();
+        browser->m_marked.clear();
+        browser->m_marked.insert(epubInDir);
+        browser->m_menuRequested = true;
+        browser->updateActions();
+        require(browser->m_actions->topLevelItem(0)->data(0, Qt::UserRole).toInt() != KobrowseWindow::ActOpenAsText,
+                "files with extensions do not offer Открыть как текст");
+        browser->clearSelection();
 
+        // 6. SearchWindow: header/scope UI, all-files vs books-only filtering, hidden respect, and non-book handoff.
+        require(!SearchWindow::isBook(createdTxt) && !SearchWindow::isBook(mdPath)
+                && !SearchWindow::isBook(bigLog) && !SearchWindow::isBook(jsonPath)
+                && !SearchWindow::isBook(iniPath) && SearchWindow::isBook(epubInDir),
+                "SearchWindow::isBook excludes .txt, .md, .log, .json, and .ini");
+
+        const QString hiddenSearchFile = root + "/.adds/kobrowse/searchable-hidden.log";
+        QFile hiddenFixture(hiddenSearchFile);
+        require(hiddenFixture.open(QIODevice::WriteOnly | QIODevice::Truncate), "create hidden search fixture");
+        hiddenFixture.write("hidden\n");
+        hiddenFixture.close();
+
+        const bool savedShowHidden = SHOW_HIDDEN;
+        SHOW_HIDDEN = true;
+        SearchWindow *search = new SearchWindow(&host);
+        g_search = search;
+        search->resize(768, 1024);
+        search->show();
+        QApplication::processEvents();
+        require(search->m_deviceStatus != nullptr && search->m_deviceStatus->isVisible()
+                && search->m_title->text() == QString::fromUtf8("Поиск")
+                && search->m_closeBtn != nullptr && search->m_closeBtn->objectName() == "closeSearch"
+                && search->m_backspaceBtn != nullptr && search->m_backspaceBtn->property("role").toString() == "DB"
+                && search->m_bookModeBtn != nullptr && search->m_bookModeBtn->property("role").toString() == "Book"
+                && !search->m_booksOnly
+                && search->m_scopeLabel->text() == QString::fromUtf8("ОБЛАСТЬ ПОИСКА: ВСЕ ФАЙЛЫ")
+                && search->m_hintLabel->text().contains(QString::fromUtf8("включая скрытые")),
+                "SearchWindow starts with DeviceStatusBar, Поиск header, book mode button, and all-files scope");
+
+        search->m_field->setText(QString::fromUtf8("searchable"));
+        search->doSearch();
+        require(search->m_paths.contains(epubInDir) && search->m_paths.contains(jsonPath)
+                && search->m_paths.contains(iniPath) && search->m_paths.contains(imgInSub)
+                && search->m_paths.contains(hiddenSearchFile)
+                && !search->m_hintBox->isVisible(),
+                "all-files search with SHOW_HIDDEN=true finds books, .json, .ini, images, and hidden files");
+
+        SHOW_HIDDEN = false;
+        search->updateScopeUi();
+        require(search->m_hintLabel->text().contains(QString::fromUtf8("без скрытых")),
+                "search hint reflects SHOW_HIDDEN=false");
+        search->doSearch();
+        require(search->m_paths.contains(epubInDir) && search->m_paths.contains(jsonPath)
+                && !search->m_paths.contains(hiddenSearchFile),
+                "all-files search with SHOW_HIDDEN=false omits hidden paths");
+
+        search->m_bookModeBtn->click();
+        require(search->m_booksOnly
+                && search->m_bookModeBtn->property("locked").toBool()
+                && search->m_scopeLabel->text() == QString::fromUtf8("ОБЛАСТЬ ПОИСКА: ТОЛЬКО КНИГИ")
+                && search->m_paths.size() == 1 && search->m_paths.at(0) == epubInDir,
+                "toggling book mode updates scope bar and filters results to books only");
+
+        // Switch back to all-files and tap non-book results: .json opens TextEditorWindow and reveals parent folder;
+        // .png reveals parent folder in KobrowseWindow without invoking book reader.
+        search->m_bookModeBtn->click();
+        require(!search->m_booksOnly && search->m_paths.contains(jsonPath) && search->m_paths.contains(imgInSub),
+                "toggling book mode off restores all-files search results");
+        const int jsonIdx = search->m_paths.indexOf(jsonPath);
+        require(jsonIdx >= 0, "json result present in all-files search");
+        search->openResult(search->m_list->topLevelItem(jsonIdx));
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        QApplication::processEvents();
+        require(g_search == nullptr && browser->isVisible() && browser->m_path == subDir
+                && !g_editor.isNull() && g_editor->isVisible() && bookOpenerCalls == 0,
+                "opening .json from search closes SearchWindow, navigates browser to parent folder, and opens TextEditorWindow");
+        g_editor->close();
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+
+        browser->m_path = root;
+        browser->load();
+        search = new SearchWindow(&host);
+        g_search = search;
+        search->resize(768, 1024);
+        search->show();
+        search->m_field->setText(QString::fromUtf8("searchable-cover"));
+        search->doSearch();
+        require(search->m_paths.size() == 1 && search->m_paths.at(0) == imgInSub, "png result found in search");
+        search->openResult(search->m_list->topLevelItem(0));
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        QApplication::processEvents();
+        require(g_search == nullptr && browser->isVisible() && browser->m_path == subDir
+                && g_editor.isNull() && bookOpenerCalls == 0,
+                "opening non-text non-book file from search reveals its parent folder in KobrowseWindow");
+
+        SHOW_HIDDEN = savedShowHidden;
         browser->close();
         QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
         g_win.clear();
@@ -712,6 +913,8 @@ class SettingsUiTest {
         ALLOW_ADDS = savedAllowAdds;
         removeTreeNoFollow(root, workDir);
         QFile::remove(addsLog);
+        QFile::remove(hiddenSearchFile);
+        QFile::remove(nmCfg);
     }
     static void testCloseBrowserLibraryRescanPrompt() {
         QWidget host; host.resize(768, 1024); host.show();
@@ -2233,27 +2436,31 @@ public:
         const QString folder = w.m_root + "/.adds";
         w.m_marked.insert(folder); w.m_menuRequested = true; w.updateActions();
         require(w.m_actions->topLevelItemCount() >= 10, "folder actions shown");
-        require(w.m_actions->topLevelItem(0)->data(0, Qt::UserRole).toInt() == KobrowseWindow::ActMkdir
-            && w.m_actions->topLevelItem(1)->data(0, Qt::UserRole).toInt() == KobrowseWindow::ActCreateText
-            && !(w.m_actions->topLevelItem(2)->flags() & Qt::ItemIsEnabled)
-            && w.m_actions->topLevelItem(3)->data(0, Qt::UserRole).toInt() == KobrowseWindow::ActHome
+        require(w.m_actions->topLevelItem(0)->data(0, Qt::UserRole).toInt() == KobrowseWindow::ActHome
+            && w.m_actions->topLevelItem(0)->text(0) == QString::fromUtf8("Сделать домашней")
+            && !(w.m_actions->topLevelItem(1)->flags() & Qt::ItemIsEnabled)
+            && w.m_actions->topLevelItem(2)->data(0, Qt::UserRole).toInt() == KobrowseWindow::ActMkdir
+            && w.m_actions->topLevelItem(3)->data(0, Qt::UserRole).toInt() == KobrowseWindow::ActCreateText
+            && w.m_actions->topLevelItem(3)->text(0) == QString::fromUtf8("Создать файл")
             && !(w.m_actions->topLevelItem(4)->flags() & Qt::ItemIsEnabled)
             && w.m_actions->topLevelItem(5)->data(0, Qt::UserRole).toInt() == KobrowseWindow::ActCut
             && w.m_actions->topLevelItem(6)->data(0, Qt::UserRole).toInt() == KobrowseWindow::ActCopy
             && !(w.m_actions->topLevelItem(7)->flags() & Qt::ItemIsEnabled)
             && w.m_actions->topLevelItem(8)->data(0, Qt::UserRole).toInt() == KobrowseWindow::ActZip,
-            "create folder and create text file first, then home and selected actions");
+            "Сделать домашней sits at very top with separator, followed by create folder/file and selected actions");
         w.m_clip = QStringList() << (w.m_root + "/.adds/archive-source"); w.updateActions();
-        require(w.m_actions->topLevelItem(0)->data(0, Qt::UserRole).toInt() == KobrowseWindow::ActMkdir
-            && w.m_actions->topLevelItem(1)->data(0, Qt::UserRole).toInt() == KobrowseWindow::ActCreateText
+        require(w.m_actions->topLevelItem(0)->data(0, Qt::UserRole).toInt() == KobrowseWindow::ActHome
+            && !(w.m_actions->topLevelItem(1)->flags() & Qt::ItemIsEnabled)
+            && w.m_actions->topLevelItem(2)->data(0, Qt::UserRole).toInt() == KobrowseWindow::ActMkdir
+            && w.m_actions->topLevelItem(3)->data(0, Qt::UserRole).toInt() == KobrowseWindow::ActCreateText
             && w.m_actions->topLevelItem(7)->data(0, Qt::UserRole).toInt() == KobrowseWindow::ActPaste
             && !(w.m_actions->topLevelItem(8)->flags() & Qt::ItemIsEnabled),
-            "create folder and create text file remain first with clipboard");
+            "Сделать домашней remains at very top with clipboard");
         w.m_marked.insert(w.m_root + "/.adds/archive-source"); w.updateActions();
         require(w.m_actions->topLevelItem(0)->data(0, Qt::UserRole).toInt() == KobrowseWindow::ActMkdir
             && w.m_actions->topLevelItem(1)->data(0, Qt::UserRole).toInt() == KobrowseWindow::ActCreateText
             && w.m_actions->topLevelItem(3)->data(0, Qt::UserRole).toInt() == KobrowseWindow::ActCut,
-            "create folder and create text file remain first for multiple selections");
+            "create folder and create file are first for multiple selections");
         w.m_path = w.m_root + "/.adds"; w.updateActions();
         require(w.m_actions->topLevelItem(0)->data(0, Qt::UserRole).toInt() == KobrowseWindow::ActCut,
             "protected current directory does not offer create folder or create text file");
@@ -2616,16 +2823,43 @@ public:
                     && w.m_actions->font().pixelSize() == ptToPx(12), "font family applies without changing menu size");
             require(!w.m_pickerShade->isVisible() && !w.m_confirm->isVisible(), "font choice opens no popup");
         }
+        const int textFont = row("text_pt");
+        require(textFont >= 0 && settingGroup("text_pt") == GroupListFont
+                && SET_ITEMS[textFont].lo == 7 && SET_ITEMS[textFont].hi == 18 && SET_ITEMS[textFont].step == .5
+                && cfgDefault("text_pt") == "10.0"
+                && w.m_sliders[textFont] && w.m_minusBtns[textFont] && w.m_plusBtns[textFont]
+                && w.m_setLabels[textFont]->text().contains(QString::fromUtf8(" пт")),
+                "text_pt font size setting exists in fonts tab with points suffix");
+        bool foundFontsHeading = false;
+        for (QLabel *lbl : w.m_groupBlocks[GroupListFont]->findChildren<QLabel *>()) {
+            if (lbl->text() == QString::fromUtf8("Список и текст")) foundFontsHeading = true;
+        }
+        require(foundFontsHeading, "GroupListFont heading renamed to Список и текст");
         require(w.m_setLabels[font]->text().contains(QString::fromUtf8(" пт")), "font size includes points");
         w.m_settingsScroll->ensureWidgetVisible(first); QApplication::processEvents();
         first->click(); require(w.m_setVals[family] == w.m_fonts[0] && first->isSelected(), "first filtered font applies immediately");
         const int beforeFont = LIST_PX; w.m_plusBtns[font]->click();
         require(LIST_PX > beforeFont && w.m_list->font().pixelSize() == LIST_PX, "font applies immediately");
+        const int beforeTextFont = TEXT_PX;
+        {
+            TextDocumentData liveDoc;
+            liveDoc.text = QString::fromUtf8("живой предпросмотр");
+            TextEditorWindow *liveEditor = new TextEditorWindow(&w, w.m_root, w.m_trash,
+                                                                w.m_root + "/live.txt", liveDoc, false, false, false);
+            g_editor = liveEditor;
+            const int oldDocPx = liveEditor->m_docPx;
+            w.m_plusBtns[textFont]->click();
+            require(TEXT_PX > beforeTextFont && liveEditor->m_docPx == TEXT_PX && liveEditor->m_docPx > oldDocPx,
+                    "stepping text_pt updates TEXT_PX and live-refreshes open TextEditorWindow");
+            liveEditor->close();
+            QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+            g_editor.clear();
+        }
         require(LIST_DETAIL_PX == ptToPx(9.0 * .75 - .5), "detail font grows proportionally with list setting");
         require(w.m_actions->font().pixelSize() == ptToPx(12) && w.m_actions->font().family() == w.m_list->font().family(),
                 "context menu size remains fixed as list size changes");
-        reset->click(); no->click(); require(LIST_PX > beforeFont, "reset cancellation preserves setting");
-        reset->click(); yes->click(); require(LIST_PX == ptToPx(8.5), "font reset applies immediately");
+        reset->click(); no->click(); require(LIST_PX > beforeFont && TEXT_PX > beforeTextFont, "reset cancellation preserves setting");
+        reset->click(); yes->click(); require(LIST_PX == ptToPx(8.5) && TEXT_PX == ptToPx(10.0), "font reset applies immediately to both list_pt and text_pt");
         require(QFileInfo(homeFile).exists(), "font reset preserves home");
         w.setSettingsTab(0); w.stepSetting(hidden, 1); require(!SHOW_HIDDEN, "hidden toggle applied");
         const QString path = w.m_root + "/.adds"; w.m_path = path;

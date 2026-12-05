@@ -26,7 +26,7 @@ inline SettingGroup settingGroup(const QString &key) {
         {"long_tap_ms", GroupBehavior},
         {"open_books", GroupBooks}, {"logging_enabled", GroupLogging},
         {"sleep_logging_enabled", GroupLogging},
-        {"list_pt", GroupListFont}, {"list_font", GroupListFont}
+        {"list_pt", GroupListFont}, {"text_pt", GroupListFont}, {"list_font", GroupListFont}
     };
     for (const Mapping &m : map) if (key == QLatin1String(m.key)) return m.group;
     return GroupUnknown;
