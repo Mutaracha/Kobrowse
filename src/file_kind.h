@@ -4,21 +4,33 @@
 
 enum FileKind { FileGeneric, FileBook, FileImage, FileArchive, FileTgz, FileFb2, FileEpub, FilePdf, FileText };
 
+inline QString fileKindBaseNameLower(const QString &name) {
+    int slash = name.lastIndexOf(QLatin1Char('/'));
+    const int backSlash = name.lastIndexOf(QLatin1Char('\\'));
+    if (backSlash > slash) slash = backSlash;
+    return (slash >= 0 ? name.mid(slash + 1) : name).toLower();
+}
+
 inline bool isTextFileName(const QString &name) {
-    const QString lower = name.toLower();
-    return lower.endsWith(QLatin1String(".txt"))
-        || lower.endsWith(QLatin1String(".log"))
-        || lower.endsWith(QLatin1String(".md"));
+    const QString lower = fileKindBaseNameLower(name);
+    const char *exts[] = { ".txt", ".log", ".md" };
+    for (const char *ext : exts) {
+        const QLatin1String suffix(ext);
+        if (lower.size() > suffix.size() && lower.endsWith(suffix)) return true;
+    }
+    return false;
 }
 
 inline bool isBookFileName(const QString &name) {
-    const QString lower = name.toLower();
+    const QString lower = fileKindBaseNameLower(name);
     const char *exts[] = {
         ".kepub.epub", ".epub", ".kepub", ".pdf", ".fb2", ".fb2.zip",
         ".mobi", ".azw3", ".djvu", ".cbz", ".cbr", ".rtf", ".html", ".htm"
     };
-    for (const char *ext : exts)
-        if (lower.endsWith(QLatin1String(ext))) return true;
+    for (const char *ext : exts) {
+        const QLatin1String suffix(ext);
+        if (lower.size() > suffix.size() && lower.endsWith(suffix)) return true;
+    }
     return false;
 }
 
