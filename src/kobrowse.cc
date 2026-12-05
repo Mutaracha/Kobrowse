@@ -4279,6 +4279,33 @@ public:
         return accepted;
     }
 
+    void revealSearchResult(const QString &path) {
+        if (path.isEmpty() || !safeLocalPath(m_root, path)) return;
+        if (m_settings && m_settings->isVisible()) showSettings(false);
+        if (m_confirm && m_confirm->isVisible()) {
+            m_confirm->hide();
+            if (m_pickerShade) m_pickerShade->hide();
+            m_pendingDelete = 0;
+            m_confirmSetting = -1;
+            m_pendingZip.clear();
+            m_pendingTextFile.clear();
+        }
+        const QFileInfo fi(path);
+        const QString targetDir = fi.isDir() ? QDir::cleanPath(path) : fi.absolutePath();
+        if (!safeLocalPath(m_root, targetDir) || !QFileInfo(targetDir).isDir()) return;
+        clearSelection();
+        m_path = targetDir;
+        load();
+        if (!fi.isDir()) {
+            m_lastMarked = QDir::cleanPath(path);
+            ensureMarkedVisible();
+        }
+        show();
+        raise();
+        if (fi.isFile() && !fi.isSymLink() && isTextFileName(path))
+            openTextFile(path, false);
+    }
+
 protected:
     // Отпустить окно без ожидания: поток дойдёт до безопасной точки, попробует
     // очистить незавершённую копию и освободится после QThread::finished.
@@ -5063,26 +5090,6 @@ private:
             self->showMessage(u8("Файл создан: ") + QFileInfo(createdPath).fileName());
             return QString();
         }, u8("Создать файл"), u8("Создать"), std::function<void()>(), 0);
-    }
-
-    void revealSearchResult(const QString &path) {
-        if (path.isEmpty() || !safeLocalPath(m_root, path)) return;
-        if (m_settings && m_settings->isVisible()) showSettings(false);
-        if (m_confirm && m_confirm->isVisible()) closeConfirmation();
-        const QFileInfo fi(path);
-        const QString targetDir = fi.isDir() ? QDir::cleanPath(path) : fi.absolutePath();
-        if (!safeLocalPath(m_root, targetDir) || !QFileInfo(targetDir).isDir()) return;
-        clearSelection();
-        m_path = targetDir;
-        load();
-        if (!fi.isDir()) {
-            m_lastMarked = QDir::cleanPath(path);
-            ensureMarkedVisible();
-        }
-        show();
-        raise();
-        if (fi.isFile() && !fi.isSymLink() && isTextFileName(path))
-            openTextFile(path, false);
     }
 
     // Копировать / Вырезать: запомнить отмеченное, снять выбор
