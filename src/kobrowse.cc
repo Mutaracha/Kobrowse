@@ -3012,7 +3012,7 @@ public:
         return gf;
     }
 
-    QVector<VisualLineSpan> collectVisualLines() const {
+    QVector<VisualLineSpan> collectVisualLines(int stopAfterY = -1) const {
         QVector<VisualLineSpan> out;
         QTextDocument *doc = document();
         if (!doc) return out;
@@ -3021,6 +3021,7 @@ public:
         for (QTextBlock blk = doc->begin(); blk.isValid(); blk = blk.next()) {
             if (!blk.isVisible()) continue;
             const QRectF br = lay->blockBoundingRect(blk);
+            if (stopAfterY >= 0 && qFloor(br.top()) > stopAfterY) break;
             const QTextLayout *tl = blk.layout();
             const int lineCnt = tl ? tl->lineCount() : 0;
             if (lineCnt <= 0) {
@@ -3033,8 +3034,10 @@ public:
                 for (int li = 0; li < lineCnt; ++li) {
                     const QTextLine ln = tl->lineAt(li);
                     const QRectF lr = ln.rect().translated(br.topLeft());
+                    const int top = qFloor(lr.top());
+                    if (stopAfterY >= 0 && top > stopAfterY) break;
                     VisualLineSpan sp;
-                    sp.top = qFloor(lr.top());
+                    sp.top = top;
                     sp.bottom = qMax(sp.top + 1, qCeil(lr.bottom()));
                     sp.blockNum = (li == 0) ? (blk.blockNumber() + 1) : 0;
                     out << sp;
@@ -3075,7 +3078,7 @@ public:
         m_editMode = editMode;
         updateGutterMetrics();
 
-        if (editMode) {
+        if (editMode || !isVisible() || viewport()->width() < 120 || viewport()->height() < 60) {
             m_pageOffsets.clear();
             m_pageOffsets << 0;
             m_updatingLayout = false;
@@ -3084,8 +3087,8 @@ public:
             return;
         }
 
-        const int vpW = qMax(40, viewport()->width());
-        const int vpH = qMax(40, viewport()->height());
+        const int vpW = viewport()->width();
+        const int vpH = viewport()->height();
         {
             QSignalBlocker docBlocker(document());
             if (qRound(document()->documentMargin()) != 0)
@@ -3270,7 +3273,8 @@ private:
     void snapScrollToWholeLine(int val) {
         QScrollBar *sb = verticalScrollBar();
         if (!sb) return;
-        const QVector<VisualLineSpan> lines = collectVisualLines();
+        const int vpH = qMax(40, viewport()->height());
+        const QVector<VisualLineSpan> lines = collectVisualLines(val + vpH + 8);
         if (lines.isEmpty()) return;
         int bestTop = lines.first().top;
         int bestDist = qAbs(val - bestTop);
@@ -3299,7 +3303,7 @@ private:
         const int vpH = viewport()->height();
         if (vpH <= 0) return;
         const int scrollY = verticalScrollBar() ? verticalScrollBar()->value() : 0;
-        const QVector<VisualLineSpan> lines = collectVisualLines();
+        const QVector<VisualLineSpan> lines = collectVisualLines(scrollY + vpH + 8);
         int firstIdx = -1, lastIdx = -1;
         computeVisibleLineWindow(lines, scrollY, vpH, firstIdx, lastIdx);
         if (firstIdx < 0 || lastIdx < firstIdx) return;
@@ -3707,6 +3711,9 @@ protected:
             setEditMode(true);
         } else if (m_editMode) {
             activateEditorKeyboard();
+        } else if (m_editor) {
+            m_editor->rebuildPagination(false);
+            updatePagination();
         }
         QTimer::singleShot(0, this, [this]() {
             if (m_editor) m_editor->rebuildPagination(m_editMode);
@@ -3796,12 +3803,25 @@ private:
         m_editor->updateGutterMetrics();
     }
 
+    static bool hasLongUnbrokenRun(const QString &s) {
+        int run = 0;
+        for (int i = 0; i < s.size(); ++i) {
+            const QChar ch = s.at(i);
+            if (ch.isSpace()) run = 0;
+            else if (++run > 4096) return true;
+        }
+        return false;
+    }
+
     void refreshDocumentContent(bool keepScrollRatio) {
         const int prevPage = m_editor ? m_editor->currentPageIndex() : 0;
         const int prevCount = m_editor ? m_editor->pageCount() : 1;
         const bool renderedMd = (!m_editMode && m_isMarkdown && m_renderMarkdown);
         m_syncingEditor = true;
         m_editor->setLineNumbersVisible(!renderedMd);
+        m_editor->setWordWrapMode(hasLongUnbrokenRun(m_rawText)
+            ? QTextOption::WrapAnywhere
+            : QTextOption::WrapAtWordBoundaryOrAnywhere);
         if (renderedMd) {
             m_editor->setHtml(renderMarkdownToHtml(m_rawText));
         } else {
