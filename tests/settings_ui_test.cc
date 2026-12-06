@@ -909,13 +909,16 @@ class SettingsUiTest {
             require(g_editor->m_confirmNo->width() >= g_editor->m_confirmNo->sizeHint().width()
                     && g_editor->m_confirmYes->width() >= g_editor->m_confirmYes->sizeHint().width(),
                     "compact keypad can fit both translated button captions");
-            QPushButton *two = nullptr;
+            QPushButton *two = nullptr, *erase = nullptr;
             for (QPushButton *key : g_editor->m_pagePad->findChildren<QPushButton *>()) {
-                if (key->text() == QString::fromLatin1("2")) { two = key; break; }
+                if (key->text() == QString::fromLatin1("2")) two = key;
+                if (key->text() == QString::fromUtf8("⌫")) erase = key;
             }
-            require(two && ce->pageCount() < 10, "single-digit fixture has a numeric two key");
-            two->click(); two->click();
-            require(g_editor->m_pageInput == QString::fromLatin1("2"), "input is capped by the page counter digit count");
+            require(two && erase, "fixture has digit and erase keys");
+            const int digits = QString::number(ce->pageCount()).size();
+            for (int i = 0; i <= digits; ++i) two->click();
+            require(g_editor->m_pageInput.size() == digits, "input is capped by the page counter digit count");
+            for (int i = 1; i < digits; ++i) erase->click();
             g_editor->m_confirmYes->click();
             require(ce->currentPageIndex() == 1 && !g_editor->m_confirm->isVisible(), "editor jumps to requested page");
             const int anchor = ce->cursorForPosition(QPoint(0, 2)).position();
