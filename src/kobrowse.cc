@@ -1960,8 +1960,17 @@ static void placeConfirmationCard(QWidget *owner, QWidget *card, bool compact = 
     if (!owner || !card) return;
     const int margin = qMax(16, GAP * 2);
     const int availableW = qMax(1, owner->width() - 2 * margin);
-    const int preferredW = compact ? qMax(210, qRound(310 * SCREEN_DPI / 300.0))
+    int preferredW = compact ? qMax(240, qRound(400 * SCREEN_DPI / 300.0))
                                    : qMax(qRound(380 * SCREEN_DPI / 300.0), qRound(owner->width() * 0.78));
+    if (compact) {
+        const auto *cancel = card->findChild<QPushButton *>(u8("confirmNo"));
+        const auto *go = card->findChild<QPushButton *>(u8("confirmYes"));
+        if (cancel && go && card->layout()) {
+            const auto margins = card->layout()->contentsMargins();
+            preferredW = qMax(preferredW, margins.left() + margins.right() + qMax(12, qRound(18 * SCREEN_DPI / 300.0))
+                              + 2 * qMax(cancel->sizeHint().width(), go->sizeHint().width()));
+        }
+    }
     const int w = qMin(availableW, qMax(240, preferredW));
     card->setFixedWidth(w);
     card->adjustSize();
@@ -1973,7 +1982,7 @@ static void placeConfirmationCard(QWidget *owner, QWidget *card, bool compact = 
 }
 
 static QWidget *buildPageKeypad(QWidget *card, const QFont &font, QString &input,
-                                const std::function<void()> &changed) {
+                                const std::function<void()> &changed, const std::function<int()> &pageCount) {
     QWidget *pad = new QWidget(card);
     QGridLayout *keys = new QGridLayout(pad);
     keys->setContentsMargins(0, 0, 0, 0);
@@ -1981,13 +1990,15 @@ static QWidget *buildPageKeypad(QWidget *card, const QFont &font, QString &input
     for (int i = 0; i < 11; ++i) {
         const QString label = i == 10 ? u8("⌫") : QString::number((i + 1) % 10);
         QPushButton *key = new QPushButton(label, pad);
-        key->setFont(font);
-        key->setMinimumHeight(qMax(30, qRound(BTN_HEIGHT * .72)));
+        QFont digitFont = font;
+        if (font.pixelSize() > 0) digitFont.setPixelSize(qRound(font.pixelSize() * 1.12));
+        key->setFont(digitFont);
+        key->setMinimumHeight(qMax(38, BTN_HEIGHT));
         key->setFocusPolicy(Qt::NoFocus);
         keys->addWidget(key, i / 3, i % 3);
-        QObject::connect(key, &QPushButton::clicked, pad, [&input, changed, i, label]() {
+        QObject::connect(key, &QPushButton::clicked, pad, [&input, changed, pageCount, i, label]() {
             if (i == 10) input.chop(1);
-            else if (input.size() < 9) input += label;
+            else if (input.size() < QString::number(qMax(1, pageCount())).size()) input += label;
             changed();
         });
     }
@@ -3295,16 +3306,17 @@ public:
         const int lineBottom = qMax(lineTop + 1, qCeil(lr.bottom()));
         const int scrollY = sb->value();
         const int vpH = qMax(40, viewport()->height());
-        if (lineTop < scrollY) {
+        const int inset = editScrollInset();
+        if (lineTop < scrollY + inset) {
             m_snappingScroll = true;
-            sb->setValue(lineTop);
+            sb->setValue(qMax(0, lineTop - inset));
             m_snappingScroll = false;
-        } else if (lineBottom > scrollY + vpH) {
+        } else if (lineBottom + inset > scrollY + vpH) {
             const QVector<VisualLineSpan> lines = collectVisualLines();
-            int target = lineTop;
+            int target = qMax(0, lineTop - inset);
             for (int i = 0; i < lines.size(); ++i) {
-                if (lines.at(i).top <= lineTop && lineBottom - lines.at(i).top <= vpH) {
-                    target = qMax(0, lines.at(i).top);
+                if (lines.at(i).top <= lineTop && lineBottom - lines.at(i).top + 2 * inset <= vpH) {
+                    target = qMax(0, lines.at(i).top - inset);
                     break;
                 }
             }
@@ -3403,16 +3415,21 @@ private:
         m_gutter->setGeometry(0, 2, m_gutterW, qMax(1, height() - 3));
     }
 
+    int editScrollInset() const {
+        return m_editMode ? qRound(document()->documentMargin()) : 0;
+    }
+
     void snapScrollToWholeLine(int val) {
         QScrollBar *sb = verticalScrollBar();
         if (!sb) return;
         const int vpH = qMax(40, viewport()->height());
         const QVector<VisualLineSpan> lines = collectVisualLines(val + vpH + 8);
         if (lines.isEmpty()) return;
-        int bestTop = lines.first().top;
+        const int inset = editScrollInset();
+        int bestTop = qMax(0, lines.first().top - inset);
         int bestDist = qAbs(val - bestTop);
         for (int i = 1; i < lines.size(); ++i) {
-            const int t = lines.at(i).top;
+            const int t = qMax(0, lines.at(i).top - inset);
             const int d = qAbs(val - t);
             if (d < bestDist) {
                 bestDist = d;
@@ -4115,7 +4132,8 @@ private:
         const auto update = [this]() {
             updatePageKeypad(m_confirmText, m_confirmYes, m_pageInput, m_editor->pageCount());
         };
-        if (!m_pagePad) m_pagePad = buildPageKeypad(m_confirm, m_confirmYes->font(), m_pageInput, update);
+        if (!m_pagePad) m_pagePad = buildPageKeypad(m_confirm, m_confirmYes->font(), m_pageInput, update,
+                                                      [this]() { return m_editor->pageCount(); });
         m_pageInput.clear();
         m_pageJumpOpen = true;
         screenTrace("action", "text-editor", "open-page-keypad");
@@ -5938,7 +5956,8 @@ private:
     void openPageJump() {
         if (m_pageStarts.size() <= 2 || m_confirm->isVisible()) return;
         if (!m_pagePad)
-            m_pagePad = buildPageKeypad(m_confirm, m_confirmYes->font(), m_pageInput, [this]() { updatePageJump(); });
+            m_pagePad = buildPageKeypad(m_confirm, m_confirmYes->font(), m_pageInput, [this]() { updatePageJump(); },
+                                        [this]() { return int(m_pageStarts.size()) - 1; });
         m_pageInput.clear();
         m_pendingDelete = 12;
         screenTrace("action", "browser", "open-page-keypad");

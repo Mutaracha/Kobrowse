@@ -906,9 +906,16 @@ class SettingsUiTest {
             dispatchTouch(g_editor->m_pageLabel, QEvent::TouchEnd, counter);
             require(g_editor->m_pageJumpOpen && g_editor->m_confirm->isVisible(), "editor counter opens compact numeric card on tap");
             require(g_editor->m_confirmText->text().contains("<u>"), "page input has an underlined field");
+            require(g_editor->m_confirmNo->width() >= g_editor->m_confirmNo->sizeHint().width()
+                    && g_editor->m_confirmYes->width() >= g_editor->m_confirmYes->sizeHint().width(),
+                    "compact keypad can fit both translated button captions");
+            QPushButton *two = nullptr;
             for (QPushButton *key : g_editor->m_pagePad->findChildren<QPushButton *>()) {
-                if (key->text() == QString::fromLatin1("2")) { key->click(); break; }
+                if (key->text() == QString::fromLatin1("2")) { two = key; break; }
             }
+            require(two && ce->pageCount() < 10, "single-digit fixture has a numeric two key");
+            two->click(); two->click();
+            require(g_editor->m_pageInput == QString::fromLatin1("2"), "input is capped by the page counter digit count");
             g_editor->m_confirmYes->click();
             require(ce->currentPageIndex() == 1 && !g_editor->m_confirm->isVisible(), "editor jumps to requested page");
             const int anchor = ce->cursorForPosition(QPoint(0, 2)).position();
@@ -917,6 +924,12 @@ class SettingsUiTest {
             QApplication::processEvents();
             require(ce->textCursor().position() == anchor && ce->cursorRect().intersects(ce->viewport()->rect()),
                     "edit mode anchors the visible source page instead of resetting to the start");
+            const auto editLines = ce->collectVisualLines();
+            require(editLines.size() > 5, "scrolled edit fixture has multiple lines");
+            const int inset = qRound(ce->document()->documentMargin());
+            ce->verticalScrollBar()->setValue(editLines.at(5).top);
+            require(ce->verticalScrollBar()->value() == editLines.at(5).top - inset,
+                    "snapping to a scrolled line preserves the editor top inset");
         }
 
         g_editor->close();
