@@ -78,6 +78,8 @@
 #include "firmware_version.h"
 #include "file_policy.h"
 #include "screenshot_path.h"
+#include "native_screenshot_settings.h"
+#include "i18n/ui_text.h"
 #include "file_dates.h"
 #include "file_mutations.h"
 #include "paste_batch.h"
@@ -157,7 +159,7 @@ static const CfgKey CFG_KEYS[] = {
     { "screen_logging_enabled", "0", "Диагностика полных перерисовок областей интерфейса Qt." },
     { "sleep_logging_enabled", "0",     "Отдельный журнал сна и standby; записи могут содержать сведения о модулях." },
     { "show_hidden",   "1",             "Скрытые файлы и папки: 1 — показывать, 0 — скрывать." },
-    { "archive_screenshots", "0", "Сохранять новые штатные скриншоты сразу в kobrowse_scr." },
+    { "archive_screenshots", "0", "Включать штатные скриншоты и сохранять их в kobrowse_scr." },
     { "use_native_keyboard", "1",      "Клавиатура: 1 — системная Kobo, 0 — собственная Kobrowse." },
     { "open_books",    "1",             "Открытие книг: 1 — открывать в читалке, 0 — не открывать." },
     { "hide_kobo_images", "1",          "Индексация Kobo: 1 — скрывать изображения, 0 — не скрывать." },
@@ -1996,7 +1998,7 @@ static QWidget *buildPageKeypad(QWidget *card, const QFont &font, QString &input
 static void updatePageKeypad(QLabel *text, QPushButton *go, const QString &input, int total) {
     const int page = input.toInt();
     // Only fixed text and numeric key input are inserted into this markup.
-    text->setText(u8("Страница (1–%1): <u>%2</u>")
+    text->setText(KobrowseUi::pagePrompt()
                   .arg(total).arg(input.isEmpty() ? u8("&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;") : input));
     go->setEnabled(page >= 1 && page <= total);
 }
@@ -4118,7 +4120,7 @@ private:
         m_pageJumpOpen = true;
         screenTrace("action", "text-editor", "open-page-keypad");
         m_pagePad->show();
-        m_confirmYes->setText(u8("Перейти"));
+        m_confirmYes->setText(KobrowseUi::pageGo());
         update();
         m_confirmShade->setGeometry(rect());
         m_confirmShade->show(); m_confirmShade->raise();
@@ -5040,7 +5042,7 @@ static const SetItem SET_ITEMS[] = {
     { "open_books",    "Открывать книги в читалке", S_BOOL, 0, 0, 1, 0 },
     { "hide_kobo_images",   "Скрывать изображения",              S_BOOL, 0, 0, 1, 0 },
     { "hide_kobo_text",     "Скрывать текстовые файлы редактора", S_BOOL, 0, 0, 1, 0 },
-    { "archive_screenshots", "Скриншоты в отдельную папку", S_BOOL, 0, 0, 1, 0 },
+    { "archive_screenshots", "Screenshots", S_BOOL, 0, 0, 1, 0 },
     { "use_native_keyboard", "Системная клавиатура Kobo",      S_BOOL, 0, 0, 1, 0 },
     { "hide_kobo_dotfiles", "Скрывать папки и файлы с точкой",    S_BOOL, 0, 0, 1, 0 },
 };
@@ -5941,7 +5943,7 @@ private:
         m_pendingDelete = 12;
         screenTrace("action", "browser", "open-page-keypad");
         updatePageJump();
-        showConfirmation(QString(), u8("Перейти"));
+        showConfirmation(QString(), KobrowseUi::pageGo());
     }
 
     bool indexFilterSettingsModified() const {
@@ -7476,7 +7478,9 @@ private:
                 line->setMinimumHeight(rowH);
                 QHBoxLayout *r = new QHBoxLayout(line);
                 r->setContentsMargins(0, 0, 0, 0); r->setSpacing(qMax(4, qRound(10 * sc)));
-                QLabel *name = new QLabel(u8(SET_ITEMS[i].label), line);
+                const QString settingLabel = u8(SET_ITEMS[i].key) == u8("archive_screenshots")
+                    ? KobrowseUi::screenshotLabel() : u8(SET_ITEMS[i].label);
+                QLabel *name = new QLabel(settingLabel, line);
                 name->setFont(fText); name->setWordWrap(true); name->setMinimumWidth(0);
                 name->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
                 if (isFontSizeSetting(u8(SET_ITEMS[i].key))) {
@@ -7490,7 +7494,7 @@ private:
                         : key == u8("allow_adds_edit") ? u8("Изменение файлов приложений может нарушить их работу.")
                         : key == u8("show_hidden") ? u8("Показывать имена, начинающиеся с точки.")
                         : key == u8("trash_enabled") ? u8("При выключенной корзине файлы удаляются безвозвратно после подтверждения.")
-                        : key == u8("archive_screenshots") ? u8("Штатные скриншоты включаются отдельно. Nickel сохраняет снимки сразу в kobrowse_scr, если доступен перехват.")
+                        : key == u8("archive_screenshots") ? KobrowseUi::screenshotHint()
                         : key == u8("use_native_keyboard") ? u8("Использовать клавиатуру Kobo в поиске и редакторе. Если выключено — клавиатура Kobrowse.")
                         : key == u8("open_books") ? u8("Открывать книги по нажатию в списке файлов и поиске.")
                         : key == u8("hide_kobo_images") ? u8("Не добавлять изображения (JPG, PNG, GIF, BMP, TIFF, WebP, SVG) в библиотеку Kobo; в Kobrowse они остаются видны.")
@@ -7512,7 +7516,7 @@ private:
                 if (SET_ITEMS[i].type == S_BOOL) {
                     toggle = new SettingSwitch(line);
                     toggle->setFixedSize(qMax(55, qRound(120 * sc)), rowH);
-                    toggle->setAccessibleName(u8(SET_ITEMS[i].label));
+                    toggle->setAccessibleName(settingLabel);
                     r->addWidget(toggle);
                     connect(toggle, &QPushButton::clicked, this, [this, i]() { stepSetting(i, 1); });
                 } else if (isFontSizeSetting(u8(SET_ITEMS[i].key))) {
@@ -7737,7 +7741,7 @@ private:
                     : (key == u8("logging_enabled") || key == u8("sleep_logging_enabled") || key == u8("screen_logging_enabled"))
                         ? (enabled ? u8("включён") : u8("выключен"))
                         : key == u8("archive_screenshots")
-                        ? (enabled ? u8("отдельная папка") : u8("штатная папка"))
+                        ? KobrowseUi::screenshotState(enabled)
                     : key == u8("use_native_keyboard")
                             ? (enabled ? u8("системная") : u8("собственная"))
                         : key == u8("open_books")
@@ -7835,7 +7839,17 @@ private:
                 }
             }
         }
+        const int screenshotChange = keys.indexOf(u8("archive_screenshots"));
+        if (screenshotChange >= 0 && (usbPluggedInViewVisible() || !g_originalScreenshotPath
+            || !setNativeScreenshotsEnabled(values.at(screenshotChange) == u8("1")))) {
+            m_setVals = m_initialSetVals;
+            refreshSettings();
+            showMessage(KobrowseUi::screenshotUnavailable());
+            return;
+        }
         if (!keys.isEmpty() && !saveConfig(keys, values)) {
+            if (screenshotChange >= 0 && !usbPluggedInViewVisible())
+                setNativeScreenshotsEnabled(values.at(screenshotChange) != u8("1"));
             errlog(u8("settings save failed"));
             m_setVals = m_initialSetVals; m_resetHomeDraft = false;
             refreshSettings(); updateHomeDraft(); showMessage(u8("Не удалось сохранить настройки")); return;
@@ -8499,8 +8513,12 @@ static int kobrowse_init() {
         setupLifecycleSignals();
         tryBindSleepLifecycle(true);
         QJsonObject config;
-        if (!usbPluggedInViewVisible() && configRead(config, true))
-            g_redirectScreenshots.store(configOptionEnabledDefault(config, u8("archive_screenshots"), false));
+        if (!usbPluggedInViewVisible() && configRead(config, true) && g_originalScreenshotPath
+            && configOptionEnabledDefault(config, u8("archive_screenshots"), false)) {
+            // Old versions used this setting only for the path. An enabled
+            // value now opts into both the native setting and path redirect.
+            g_redirectScreenshots.store(setNativeScreenshotsEnabled(true));
+        }
     });
     startupBind->start();
     // inotify на /tmp — основной путь; таймер раз в 700 мс — страховка от пропущенного сигнала
