@@ -461,6 +461,32 @@ class SettingsUiTest {
         g_win.clear(); testBookOpener = std::function<bool(const QString &, bool, QString &)>();
         OPEN_BOOKS = savedMode; QFile::remove(path);
     }
+    static void testScreenshotArchive() {
+        QTemporaryDir dir;
+        require(dir.isValid(), "screenshot fixture root");
+        const QString old = dir.filePath("screen_002.png");
+        const QString fresh = dir.filePath("screen_001.png");
+        const QString dest = dir.filePath("kobrowse_scr/screen_001.png");
+        QImage png(8, 8, QImage::Format_RGB32);
+        png.fill(Qt::black);
+        require(png.save(old, "PNG"), "save preexisting screenshot fixture");
+        ScreenshotArchive archive(dir.path());
+        archive.start();
+        require(png.save(fresh, "PNG"), "save fresh screenshot fixture");
+        QApplication::processEvents();
+        require(QFile::exists(old) && !QFile::exists(fresh) && QFile::exists(dest),
+                "archive moves only new screenshot");
+        png.fill(Qt::white);
+        require(png.save(fresh, "PNG"), "save repeated screenshot index");
+        QApplication::processEvents();
+        require(QImage(dest).pixel(0, 0) == qRgb(0, 0, 0)
+                && QFile::exists(dir.filePath("kobrowse_scr/screen_001-2.png")),
+                "archive preserves previous screenshot on collision");
+        archive.stop();
+        require(png.save(fresh, "PNG"), "save screenshot while archive stopped");
+        QApplication::processEvents();
+        require(QFile::exists(fresh), "stopped archive leaves screenshot in root");
+    }
     static void testLibraryRescanAndOpenBook() {
         QWidget host; host.resize(768, 1024); host.show();
         const QString path = QString::fromUtf8(KOBROWSE_ROOT) + "/unindexed-book.epub";
@@ -928,6 +954,9 @@ class SettingsUiTest {
         noExtFixture.close();
         browser->m_path = workDir;
         browser->load();
+        browser->openFile(noExtPath);
+        require(browser->isVisible() && !browser->m_confirm->isVisible(),
+                "opening an extensionless file never prompts for a library rescan");
         browser->m_marked.insert(noExtPath);
         browser->m_selectionOrder << noExtPath;
         browser->m_menuRequested = true;
@@ -3329,7 +3358,7 @@ public:
         w.close(); require(!w.m_allowKobo, "exit immediately revokes permission");
         KobrowseWindow fresh(nullptr);
         require(!fresh.m_allowKobo, "new browser starts without kobo permission");
-        testSuccessfulBookHandoff(); testLibraryRescanAndOpenBook(); testMinimumFirmwareEnforcement();
+        testScreenshotArchive(); testSuccessfulBookHandoff(); testLibraryRescanAndOpenBook(); testMinimumFirmwareEnforcement();
         testTextEditorAndCreateTextFile(); testCloseBrowserLibraryRescanPrompt();
         testExitCleanup(); testPendingWorkLifecycle(); testRunningWorkLifecycleOrdering();
     }

@@ -24,7 +24,7 @@ inline SettingGroup settingGroup(const QString &key) {
     struct Mapping { const char *key; SettingGroup group; };
     static const Mapping map[] = {
         {"show_hidden", GroupFiles}, {"allow_adds_edit", GroupFiles}, {"allow_kobo_session", GroupFiles}, {"trash_enabled", GroupTrash},
-        {"long_tap_ms", GroupBehavior}, {"use_native_keyboard", GroupBehavior},
+        {"long_tap_ms", GroupBehavior}, {"use_native_keyboard", GroupBehavior}, {"archive_screenshots", GroupBehavior},
         {"open_books", GroupBooks},
         {"hide_kobo_images", GroupIndexing}, {"hide_kobo_text", GroupIndexing}, {"hide_kobo_dotfiles", GroupIndexing},
         {"logging_enabled", GroupLogging},
