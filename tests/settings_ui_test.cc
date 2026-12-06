@@ -422,7 +422,7 @@ class SettingsUiTest {
                 "disabled open_books blocks search result before opening backend");
         OPEN_BOOKS = true;
         w.onItem(&item); require(calls == 1 && w.isVisible() && !w.m_actions->isVisible(), "enabled open_books reaches direct opening backend");
-        search->openResult(result); require(calls == 2 && search->isVisible() && !search->m_actions->isVisible(), "enabled open_books reaches search opening backend");
+        search->openResult(result); require(calls == 2 && search->isVisible() && !search->m_rescanCard.card->isVisible(), "enabled open_books reaches search opening backend");
         delete search; testBookOpener = std::function<bool(const QString &, bool, QString &)>();
         QFile::remove(filePath); loadConfig(); w.showSettings(true); QApplication::processEvents();
     }
@@ -487,23 +487,14 @@ class SettingsUiTest {
         require(browser->isVisible()
                 && browser->m_marked.isEmpty()
                 && browser->m_footerNotice->text() == bookNotInLibraryMessage()
-                && browser->m_actions->isVisible()
-                && browser->m_actions->topLevelItemCount() == 3
-                && browser->m_actions->topLevelItem(0)->text(0) == QString::fromUtf8("Обновить библиотеку и открыть")
-                && browser->m_actions->topLevelItem(2)->text(0) == QString::fromUtf8("Закрыть меню"),
-                "browser shows rescan context menu without marking items when book is missing in library");
-
-        // Outside tap dismisses rescan menu without marking or re-triggering rows.
-        const QPoint outsideBrowser(20, browser->height() / 2);
-        touch(*browser, QEvent::TouchBegin, outsideBrowser);
-        touch(*browser, QEvent::TouchEnd, outsideBrowser);
-        require(!browser->m_actions->isVisible() && browser->m_marked.isEmpty() && browser->m_pendingRescanBook.isEmpty(),
-                "outside tap dismisses browser rescan menu cleanly");
-
-        // Reopen menu, run rescan when book is still unindexed -> browser restores with error, menu stays closed.
+                && browser->m_confirm->isVisible() && !browser->m_actions->isVisible()
+                && browser->m_confirmYes->text() == QString::fromUtf8("Обновить и открыть"),
+                "browser uses a confirmation card for an unindexed book");
+        browser->m_confirmNo->click();
+        require(!browser->m_confirm->isVisible() && browser->m_pendingBookConfirmation.isEmpty(),
+                "cancel dismisses confirmation without starting rescan");
         browser->onItem(bookRow);
-        require(browser->m_actions->isVisible(), "browser rescan menu reopens on second tap");
-        browser->runMenuAction(KobrowseWindow::ActRescanOpen);
+        browser->m_confirmYes->click();
         require(rescanCount == 1 && !browser->isVisible() && static_cast<bool>(pendingDone),
                 "browser hides while Nickel library rescan is running");
         pendingDone(); pendingDone = std::function<void()>();
@@ -513,8 +504,7 @@ class SettingsUiTest {
 
         // Reopen menu, index book during rescan -> browser closes and deletes after rescan finishes.
         browser->onItem(bookRow);
-        const QRect browserRescanItem = browser->m_actions->visualItemRect(browser->m_actions->topLevelItem(0));
-        const QPoint browserRescanTap = browser->m_actions->viewport()->mapTo(browser, browserRescanItem.center());
+        const QPoint browserRescanTap = browser->m_confirmYes->mapTo(browser, browser->m_confirmYes->rect().center());
         touch(*browser, QEvent::TouchBegin, browserRescanTap);
         touch(*browser, QEvent::TouchEnd, browserRescanTap);
         require(rescanCount == 2 && !browser->isVisible() && static_cast<bool>(pendingDone),
@@ -537,27 +527,22 @@ class SettingsUiTest {
         require(search->isVisible() && browser->isVisible()
                 && !search->m_msg->isVisible()
                 && search->m_deviceStatus->statusText() == bookNotInLibraryMessage()
-                && search->m_actions->isVisible()
-                && search->m_actions->topLevelItemCount() == 3
-                && search->m_actions->topLevelItem(0)->text(0) == QString::fromUtf8("Обновить библиотеку и открыть")
-                && search->m_actions->geometry().bottom() <= search->height() - GAP,
-                "search shows status in top DeviceStatusBar, hides bottom m_msg, and places rescan menu within bounds");
-
-        // Failed reopen after rescan restores both browser and search in z-order.
-        const QRect searchRescanItem = search->m_actions->visualItemRect(search->m_actions->topLevelItem(0));
-        const QPoint searchRescanTap = search->m_actions->viewport()->mapTo(search, searchRescanItem.center());
+                && search->m_rescanCard.card->isVisible()
+                && search->m_rescanCard.yesButton->text() == QString::fromUtf8("Обновить и открыть"),
+                "search uses the same confirmation card for an unindexed book");
+        const QPoint searchRescanTap = search->m_rescanCard.yesButton->mapTo(search, search->m_rescanCard.yesButton->rect().center());
         touchSearch(*search, QEvent::TouchBegin, searchRescanTap);
         touchSearch(*search, QEvent::TouchEnd, searchRescanTap);
         require(rescanCount == 3 && !search->isVisible() && !browser->isVisible() && static_cast<bool>(pendingDone),
                 "search rescan hides both SearchWindow and underlying KobrowseWindow");
         pendingDone(); pendingDone = std::function<void()>();
-        require(browser->isVisible() && search->isVisible() && !search->m_actions->isVisible()
+        require(browser->isVisible() && search->isVisible() && !search->m_rescanCard.card->isVisible()
                 && search->m_msg->text() == bookNotInLibraryMessage(),
                 "failed search rescan restores both windows and displays error");
 
         // Successful reopen after rescan closes both SearchWindow and KobrowseWindow.
         search->openResult(searchRow);
-        require(search->m_actions->isVisible(), "search rescan menu reopens");
+        require(search->m_rescanCard.card->isVisible(), "search rescan menu reopens");
         search->runRescanMenuAction(SearchWindow::SearchActRescanOpen);
         require(rescanCount == 4 && !search->isVisible() && !browser->isVisible() && static_cast<bool>(pendingDone),
                 "search rescan hides both windows again");
@@ -670,10 +655,10 @@ class SettingsUiTest {
                 && g_editor->m_encodingLabel->text().contains(QString::fromUtf8("симв.: 0 · строк: 0 · UTF-8")),
                 "TextEditorWindow shows DeviceStatusBar, Georgia title left, close X right, and char/line/encoding status");
         g_editor->m_editBtn->click();
-        require(g_editor->m_editMode && g_editor->m_footer->isVisible()
+        require(g_editor->m_editMode && !g_editor->m_footer->isVisible()
                 && !g_editor->m_prevPage->isVisible() && !g_editor->m_pageLabel->isVisible()
-                && !g_editor->m_nextPage->isVisible() && g_editor->m_encodingLabel->isVisible(),
-                "edit mode keeps footer status bar visible while hiding view-only pagination controls");
+                && !g_editor->m_nextPage->isVisible() && !g_editor->m_encodingLabel->isVisible(),
+                "edit mode hides the entire document status footer");
 
         // Multi-line input via fallback keyboard (including Ret -> newline) and atomic save.
         QPushButton *retBtn = nullptr;
@@ -1003,6 +988,8 @@ class SettingsUiTest {
         // Built-in fullscreen ImageViewerWindow: opens fullscreen by default (top bar hidden),
         // tapping toggles Search-styled top bar with filename + close X, and tapping X closes.
         {
+            const QString nextImage = subDir + "/zzz-neighbor.png";
+            require(QFile::copy(imgInSub, nextImage), "create neighboring image for swipe navigation");
             browser->m_path = subDir;
             browser->load();
             browser->openFile(imgInSub);
@@ -1012,7 +999,7 @@ class SettingsUiTest {
                     && !g_imageViewer->isTopBarVisible()
                     && g_imageViewer->m_titleLabel != nullptr
                     && g_imageViewer->m_titleLabel->font().family() == QString::fromUtf8("Georgia")
-                    && g_imageViewer->m_titleLabel->text() == QString::fromUtf8("searchable-cover.png")
+                    && g_imageViewer->m_titleLabel->text() == QString::fromUtf8("1 / 2  ·  searchable-cover.png")
                     && g_imageViewer->m_closeBtn != nullptr
                     && g_imageViewer->m_closeBtn->objectName() == QString::fromUtf8("closeImageViewer")
                     && !g_imageViewer->m_image.hasAlphaChannel()
@@ -1027,6 +1014,21 @@ class SettingsUiTest {
                     && g_imageViewer->m_topBar->geometry().top() == 0
                     && g_imageViewer->m_topBar->geometry().width() == g_imageViewer->width(),
                     "tapping fullscreen image reveals Search-styled top bar");
+
+            const auto swipeImage = [&](int dx) {
+                const QPoint end = centerGlobal + QPoint(dx, 0);
+                dispatchTouch(g_imageViewer.data(), QEvent::TouchBegin, centerGlobal);
+                dispatchTouch(g_imageViewer.data(), QEvent::TouchUpdate, end);
+                dispatchTouch(g_imageViewer.data(), QEvent::TouchEnd, end);
+            };
+            swipeImage(-(SWIPE_PX + 10));
+            require(g_imageViewer->m_path == nextImage && g_imageViewer->isTopBarVisible()
+                    && g_imageViewer->m_titleLabel->text().startsWith(QString::fromUtf8("2 / 2")),
+                    "left swipe loads neighbor and updates counter without toggling the top bar");
+            swipeImage(-(SWIPE_PX + 10));
+            require(g_imageViewer->m_path == nextImage, "last image does not wrap");
+            swipeImage(SWIPE_PX + 10);
+            require(g_imageViewer->m_path == imgInSub, "right swipe returns to the original image");
 
             // Tapping inside top bar outside the close X keeps the bar open (prevents accidental hide when aiming for X).
             const QPoint barTitleGlobal = g_imageViewer->m_topBar->mapToGlobal(QPoint(24, g_imageViewer->m_topBar->height() / 2));
@@ -1056,6 +1058,7 @@ class SettingsUiTest {
             QApplication::processEvents();
             require(g_imageViewer.isNull() && browser->isVisible(),
                     "tapping close X closes ImageViewerWindow and returns to KobrowseWindow");
+            require(QFile::remove(nextImage), "remove temporary neighboring image");
         }
         browser->m_path = workDir;
         browser->load();
@@ -2450,10 +2453,12 @@ class SettingsUiTest {
         touch(w, QEvent::TouchBegin, start);
         touch(w, QEvent::TouchUpdate, start - QPoint(0, 100));
         require(fake.begins == 1 && fake.level > 40 && w.m_brightnessTracking, "edge drag adjusts brightness");
-        require(w.m_deviceStatus->findChild<QLabel *>("statusBuild")->text().contains(QString::fromUtf8("Яркость:")),
-                "brightness appears in top status instead of build");
+        require(w.m_deviceStatus->findChild<QLabel *>("statusBuild")->text().startsWith("#"),
+                "brightness status does not change during drag");
         touch(w, QEvent::TouchEnd, start - QPoint(0, 100));
         require(fake.saves == 1 && w.m_pageIndex == page && !w.m_brightnessTracking, "release saves without turning page");
+        require(w.m_deviceStatus->findChild<QLabel *>("statusBuild")->text().contains(QString::fromUtf8("Яркость:")),
+                "brightness appears in top status instead of build");
         const int saved = fake.level;
         touch(w, QEvent::TouchBegin, start);
         touch(w, QEvent::TouchUpdate, start + QPoint(0, 100));

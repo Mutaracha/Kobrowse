@@ -136,6 +136,7 @@ static int     KEY_PX = 34;             // кегль поля запроса; �
 static int     SEARCH_LIST_PX = 42;
 static QString SEARCH_LIST_FONT;
 static bool    SHOW_HIDDEN = true, TRASH_ENABLED = true, ALLOW_ADDS = false, OPEN_BOOKS = true;
+static bool    USE_NATIVE_KEYBOARD = true;
 static bool    HIDE_KOBO_IMAGES = true, HIDE_KOBO_TEXT = true, HIDE_KOBO_DOTFILES = true;
 
 // Ключи настроек kobrowse.json: имя, значение по умолчанию, пояснение
@@ -150,10 +151,11 @@ static const CfgKey CFG_KEYS[] = {
     { "logging_enabled", "0",           "Журнал отладки: 1 — включён, 0 — выключен. Старые записи могут содержать личные данные." },
     { "sleep_logging_enabled", "0",     "Отдельный журнал сна и standby; записи могут содержать сведения о модулях." },
     { "show_hidden",   "1",             "Скрытые файлы и папки: 1 — показывать, 0 — скрывать." },
+    { "use_native_keyboard", "1",      "Клавиатура: 1 — системная Kobo, 0 — собственная Kobrowse." },
     { "open_books",    "1",             "Открытие книг: 1 — открывать в читалке, 0 — не открывать." },
     { "hide_kobo_images", "1",          "Индексация Kobo: 1 — скрывать изображения, 0 — не скрывать." },
     { "hide_kobo_text", "1",            "Индексация Kobo: 1 — скрывать текстовые файлы редактора (.txt, .log, .md, .json, .ini), 0 — не скрывать." },
-    { "hide_kobo_dotfiles", "1",        "Индексация Kobo: 1 — скрывать папки и файлы с точкой (кроме .kobo и .adobe-digital-editions), 0 — не скрывать." },
+    { "hide_kobo_dotfiles", "1",        "Индексация Kobo: 1 — скрывать папки и файлы с точкой (кроме .kobo, .kobo-* (включая .kobo-images) и .adobe-digital-editions), 0 — не скрывать." },
 };
 
 static QString defaultListFont() {
@@ -516,6 +518,7 @@ static void loadConfig() {
     ALLOW_ADDS = num("allow_adds_edit", 0, 0, 1) != 0;
     HIDE_KOBO_IMAGES = num("hide_kobo_images", 1, 0, 1) != 0;
     HIDE_KOBO_TEXT = num("hide_kobo_text", 1, 0, 1) != 0;
+    USE_NATIVE_KEYBOARD = num("use_native_keyboard", 1, 0, 1) != 0;
     HIDE_KOBO_DOTFILES = num("hide_kobo_dotfiles", 1, 0, 1) != 0;
     setNickelIndexFilterOptions(HIDE_KOBO_IMAGES, HIDE_KOBO_TEXT, HIDE_KOBO_DOTFILES);
     ensureNickelIndexFilterHooks();
@@ -1442,8 +1445,8 @@ static QVector<KbLayout> makeLayouts() {
     L[0].keys[2] << KD("Sft", 2.0);
     for (int i = 0; i < 9; ++i) L[0].keys[2] << KD("out");
     L[0].keys[2] << KD("Ret", 2.0);
-    L[0].keys[3] << KD("DB") << KD("MB", 1.53) << KD("Cmb", 1.53)
-                 << KD("Spc", 3.12) << KD("Alt", 1.53) << KD("MF", 1.53) << KD("DF");
+    L[0].keys[3] << KD("Lang", 1.25) << KD("Cmb", 1.53)
+                 << KD("Spc", 3.12) << KD("MB", 1.53) << KD("MF", 1.53) << KD("Alt", 1.53) << KD("DF");
 
     // English QWERTY: 10 / 9 / 7 букв (как в эталонных JSON Plato)
     L[1].name = u8("English · QWERTY");
@@ -1460,18 +1463,20 @@ static QVector<KbLayout> makeLayouts() {
     L[1].outputs[3][1] = u8("'@[`|:]&'");
     L[1].outputs[3][2] = u8("-<{;}>—");
     for (int i = 0; i < 10; ++i) L[1].keys[0] << KD("out");
-    L[1].keys[1] << KD("DB");
     for (int i = 0; i < 9; ++i) L[1].keys[1] << KD("out");
     L[1].keys[1] << KD("DF");
     L[1].keys[2] << KD("Sft", 2.06);
     for (int i = 0; i < 7; ++i) L[1].keys[2] << KD("out");
     L[1].keys[2] << KD("Ret", 2.06);
-    L[1].keys[3] << KD("MB", 1.53) << KD("Cmb", 1.53) << KD("Spc", 4.18)
-                 << KD("Alt", 1.53) << KD("MF", 1.53);
+    L[1].keys[3] << KD("Lang", 1.25) << KD("Cmb", 1.53) << KD("Spc", 3.12)
+                 << KD("MB", 1.53) << KD("MF", 1.53) << KD("Alt", 1.53);
     return L;
 }
 
 static const QVector<KbLayout> KB = makeLayouts();
+static const QVector<KeyDef> KB_DIGITS(10, KD("Digit"));
+static QString keyboardDigit(int column) { return QString::number((column + 1) % 10); }
+
 
 static QString roleLabel(const QString &role) {
     if (role == "Sft") return u8("Shift");
@@ -1857,6 +1862,86 @@ static void restoreBrowserAfterBookRescan(bool wasVisible);
 static void browserClosed(QWidget *window);
 static void openNonBookSearchResult(QWidget *fallbackHost, const QString &path);
 
+struct ConfirmationCardUi {
+    QWidget *card = nullptr;
+    QLabel *text = nullptr;
+    QPushButton *noButton = nullptr;
+    QPushButton *yesButton = nullptr;
+};
+
+// Карточка подтверждения в едином стиле с окном прогресса копирования (m_workCard / m_workCancel):
+// слева — «Отмена» (confirmNo), справа — основное действие подтверждения (confirmYes).
+static ConfirmationCardUi buildConfirmationCard(QWidget *parent, const QFont &textFont, const QFont &buttonFont) {
+    ConfirmationCardUi ui;
+    ui.card = new QWidget(parent);
+    ui.card->setObjectName(u8("confirm"));
+    ui.card->setAttribute(Qt::WA_StyledBackground, true);
+    ui.card->setAutoFillBackground(true);
+    ui.card->setStyleSheet(u8("QWidget#confirm{background:white;border:2px solid black;}"));
+
+    QVBoxLayout *cardLayout = new QVBoxLayout(ui.card);
+    const int cardPadH = qMax(20, qRound(32 * SCREEN_DPI / 300.0));
+    const int cardPadV = qMax(18, qRound(26 * SCREEN_DPI / 300.0));
+    cardLayout->setContentsMargins(cardPadH, cardPadV, cardPadH, cardPadV);
+    cardLayout->setSpacing(qMax(14, qRound(20 * SCREEN_DPI / 300.0)));
+
+    ui.text = new QLabel(ui.card);
+    ui.text->setFont(textFont);
+    ui.text->setAlignment(Qt::AlignCenter);
+    ui.text->setWordWrap(true);
+    ui.text->setStyleSheet(u8("border:none;background:transparent;padding:0;"));
+    cardLayout->addWidget(ui.text);
+
+    QHBoxLayout *btnRow = new QHBoxLayout();
+    btnRow->setContentsMargins(0, 0, 0, 0);
+    btnRow->setSpacing(qMax(12, qRound(18 * SCREEN_DPI / 300.0)));
+
+    QFont btnFont = buttonFont;
+    btnFont.setBold(true);
+    const int btnMinH = qMax(44, qRound(BTN_HEIGHT * 1.15));
+
+    ui.noButton = new QPushButton(u8("Отмена"), ui.card);
+    ui.noButton->setObjectName(u8("confirmNo"));
+    ui.noButton->setFont(btnFont);
+    ui.noButton->setFocusPolicy(Qt::NoFocus);
+    ui.noButton->setAutoDefault(false);
+    ui.noButton->setMinimumHeight(btnMinH);
+    ui.noButton->setStyleSheet(u8(
+        "QPushButton#confirmNo{background:white;color:black;border:2px solid black;border-radius:6px;padding:10px 18px;}"
+        "QPushButton#confirmNo:pressed{background:black;color:white;}"));
+
+    ui.yesButton = new QPushButton(u8("Да"), ui.card);
+    ui.yesButton->setObjectName(u8("confirmYes"));
+    ui.yesButton->setFont(btnFont);
+    ui.yesButton->setFocusPolicy(Qt::NoFocus);
+    ui.yesButton->setAutoDefault(false);
+    ui.yesButton->setMinimumHeight(btnMinH);
+    ui.yesButton->setStyleSheet(u8(
+        "QPushButton#confirmYes{background:black;color:white;border:2px solid black;border-radius:6px;padding:10px 18px;}"
+        "QPushButton#confirmYes:pressed{background:white;color:black;}"));
+
+    btnRow->addWidget(ui.noButton, 1);
+    btnRow->addWidget(ui.yesButton, 1);
+    cardLayout->addLayout(btnRow);
+    ui.card->hide();
+    return ui;
+}
+
+static void placeConfirmationCard(QWidget *owner, QWidget *card) {
+    if (!owner || !card) return;
+    const int margin = qMax(16, GAP * 2);
+    const int availableW = qMax(1, owner->width() - 2 * margin);
+    const int preferredW = qMax(qRound(380 * SCREEN_DPI / 300.0), qRound(owner->width() * 0.78));
+    const int w = qMin(availableW, qMax(240, preferredW));
+    card->setFixedWidth(w);
+    card->adjustSize();
+    const int h = qMin(qMax(1, owner->height() - 2 * margin),
+                       card->layout() && card->layout()->hasHeightForWidth()
+                           ? card->layout()->heightForWidth(w)
+                           : card->sizeHint().height());
+    card->setGeometry((owner->width() - w) / 2, (owner->height() - h) / 2, w, h);
+}
+
 class SearchWindow : public QWidget {
 #ifdef KOBROWSE_SETTINGS_TEST
     friend class SettingsUiTest;
@@ -2066,25 +2151,14 @@ public:
         setupResultList(m_list, fList, textInset);
         lay->addWidget(m_list, 1);
 
-        m_actions = new QTreeWidget(this);
-        m_actions->setColumnCount(1);
-        m_actions->setHeaderHidden(true);
-        m_actions->setRootIsDecorated(false);
-        m_actions->setIndentation(0);
-        QFont actionFont = fList; actionFont.setPixelSize(ptToPx(12));
-        m_actions->setFont(actionFont);
-        m_actions->setFocusPolicy(Qt::NoFocus);
-        m_actions->setSelectionMode(QAbstractItemView::NoSelection);
-        m_actions->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-        m_actions->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-        m_actions->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
-        m_actions->setStyleSheet(u8("QTreeWidget{background:white;color:black;border:2px solid black;}"
-                                   "QTreeWidget::item{padding-left:12px;padding-right:12px;}"));
-        m_actions->setItemDelegate(new ActionMenuDelegate(m_actions));
-        m_actions->hide();
-        connect(m_actions, &QTreeWidget::itemClicked, this, [this](QTreeWidgetItem *it, int) {
-            if (it && (it->flags() & Qt::ItemIsEnabled)) runRescanMenuAction(it->data(0, Qt::UserRole).toInt());
-        });
+        m_rescanShade = new QWidget(this);
+        m_rescanShade->setStyleSheet(u8("background-color:rgba(0,0,0,50);"));
+        m_rescanShade->hide();
+        m_rescanCard = buildConfirmationCard(this, fList, fList);
+        m_rescanCard.yesButton->setText(u8("Обновить и открыть"));
+        connect(m_rescanCard.noButton, &QPushButton::clicked, this, [this]() { hideRescanMenu(); });
+        connect(m_rescanCard.yesButton, &QPushButton::clicked, this,
+                [this]() { runRescanMenuAction(SearchActRescanOpen); });
 
         m_msg = new FooterNotice(this);
         QFont messageFont(face);
@@ -2297,13 +2371,13 @@ private:
         const int initialCursor = m_cur;
         m_nativeField->setText(m_field->text()); m_nativeField->setCursorPosition(initialCursor);
         m_nativeActive = true;
-        if (m_nativeKeyboard && m_nativeKeyboard->showKeyboard()) {
+        if (USE_NATIVE_KEYBOARD && m_nativeKeyboard && m_nativeKeyboard->showKeyboard()) {
             m_field->hide(); m_nativeField->show(); m_kbBox->hide();
             m_nativeKeyboard->place(); m_nativeField->setFocus(Qt::OtherFocusReason);
             return;
         }
         m_nativeActive = false;
-        if (!QGuiApplication::inputMethod() || m_inputMethodUnavailable) { useFallbackInput(); return; }
+        if (!USE_NATIVE_KEYBOARD || !QGuiApplication::inputMethod() || m_inputMethodUnavailable) { useFallbackInput(); return; }
         m_inputPending = true;
         m_nativeField->setText(m_field->text()); m_nativeField->setCursorPosition(initialCursor);
         m_field->hide(); m_nativeField->show(); m_nativeField->setFocus(Qt::OtherFocusReason);
@@ -2421,6 +2495,8 @@ private:
         if (role == "Sft") { m_shift = (m_shift + 1) % 3; updateKeys(); return; }
         if (role == "Alt") { m_alt = (m_alt + 1) % 3; updateKeys(); return; }
         if (role == "Cmb") { m_combine = !m_combine; m_combineBuf.clear(); updateKeys(); return; }
+        if (role == "Digit") { insertText(b->text()); return; }
+        if (role == "Lang") { QTimer::singleShot(0, this, [this]() { setLayoutIndex((m_layout + 1) % KB.size()); }); return; }
         if (role == "Spc") { insertChar(QLatin1Char(' ')); return; }
         if (role == "Ret") {
             submitInput(); return;
@@ -2454,7 +2530,7 @@ private:
         const KbLayout &L = KB[m_layout];
         const int availW = qMax(240, this->width() - 24);
         const double unit = double(availW) / maxLayoutWidth(L);
-        const int kh = qMax(24, qRound(unit));
+        const int kh = qMax(24, qRound(height() * 0.069));
         const int pad = qMax(2, qRound(unit * PADDING_RATIO));
         m_lastKbWidth = availW;
         m_kh = kh;
@@ -2476,8 +2552,8 @@ private:
         }
 
         m_kbLay->setSpacing(pad);
-        for (int r = 0; r < 4; ++r) {
-            const QVector<KeyDef> &defs = L.keys[r];
+        for (int r = -1; r < 4; ++r) {
+            const QVector<KeyDef> &defs = r < 0 ? KB_DIGITS : L.keys[r];
             QVector<int> widths;
             int sumW = 0;
             for (int i = 0; i < defs.size(); ++i) {
@@ -2510,6 +2586,7 @@ private:
                 b->setStyleSheet(keyQss());
                 b->setProperty("role", d.role);
                 b->setProperty("row", r);
+                if (r < 0) b->setProperty("digit", i);
                 b->setProperty("out", outIdx);
                 if (d.role == "out") ++outIdx;
                 connect(b, &QPushButton::clicked, this, [this, b]() { onKeyClick(b); });
@@ -2534,6 +2611,10 @@ private:
                 b->setText(idx < s.length() ? QString(s.at(idx)) : QString());
             } else if (role == u8("Ret") && m_rename) {
                 b->setText(m_actionText);
+            } else if (role == "Digit") {
+                b->setText(keyboardDigit(b->property("digit").toInt()));
+            } else if (role == "Lang") {
+                b->setText(m_layout == 0 ? u8("RU") : u8("EN"));
             } else if (role == "Spc" || isIconRole(role)) {
                 b->setText(QString());
             } else {
@@ -2639,49 +2720,22 @@ private:
     }
     enum SearchMenuAction { SearchActClose = 0, SearchActRescanOpen = 1 };
     void placeRescanMenu() {
-        if (!m_actions || !m_actions->isVisible()) return;
-        const QFontMetrics fm(m_actions->font());
-        int widthNeeded = 0, heightNeeded = 6;
-        for (int i = 0; i < m_actions->topLevelItemCount(); ++i) {
-            QTreeWidgetItem *item = m_actions->topLevelItem(i);
-            const QString label = item->text(0);
-            if (!label.isEmpty()) widthNeeded = qMax(widthNeeded, fm.width(label));
-            heightNeeded += item->sizeHint(0).height();
-        }
-        if (widthNeeded <= 0) widthNeeded = fm.width(u8("Закрыть меню"));
-        const int sidePad = qMax(36, qRound(40 * SCREEN_DPI / 300.0));
-        const int w = qBound(1, widthNeeded + sidePad, qMax(1, width() - 24));
-        const int top = m_list->isVisible()
-            ? qBound(8, m_list->mapTo(this, QPoint(0, 0)).y(), qMax(8, height() - 16))
-            : 8;
-        int bottomLimit = height() - 12;
-        if (m_msg && m_msg->isVisible())
-            bottomLimit = qMin(bottomLimit, m_msg->mapTo(this, QPoint(0, 0)).y() - 4);
-        if (m_nativeSpace && m_nativeSpace->isVisible())
-            bottomLimit = qMin(bottomLimit, m_nativeSpace->mapTo(this, QPoint(0, 0)).y() - 4);
-        if (m_kbBox && m_kbBox->isVisible() && m_kbLay && m_kbLay->count() > 0)
-            bottomLimit = qMin(bottomLimit, m_kbBox->mapTo(this, QPoint(0, 0)).y() - 4);
-        const int h = qMin(qMax(1, bottomLimit - top), heightNeeded);
-        const QRect geometry(width() - 12 - w, top, w, qMax(1, h));
-        if (m_actions->geometry() != geometry) m_actions->setGeometry(geometry);
+        if (m_rescanCard.card->isHidden()) return;
+        m_rescanShade->setGeometry(rect());
+        placeConfirmationCard(this, m_rescanCard.card);
     }
     void hideRescanMenu() {
         m_pendingRescanBook.clear();
-        if (m_actions) m_actions->hide();
+        m_rescanCard.card->hide();
+        m_rescanShade->hide();
     }
     void showMissingBookMenu(const QString &path) {
-        if (!m_actions) return;
         m_pendingRescanBook = path;
-        const int row = qMax(BTN_HEIGHT, QFontMetrics(m_actions->font()).height() + 24);
-        const int separator = qMax(5, GAP / 2);
-        QList<ActionMenuEntry> entries;
-        entries << ActionMenuEntry(u8("Обновить библиотеку и открыть"), SearchActRescanOpen, row)
-                << ActionMenuEntry(QString(), 0, separator, false)
-                << ActionMenuEntry(u8("Закрыть меню"), SearchActClose, row);
-        syncActionMenu(m_actions, entries);
-        m_actions->show();
+        m_rescanCard.text->setText(bookNotInLibraryMessage() + u8("\nОбновить библиотеку и открыть книгу?"));
+        m_rescanShade->show(); m_rescanShade->raise();
+        m_rescanCard.card->show();
         placeRescanMenu();
-        m_actions->raise();
+        m_rescanCard.card->raise();
     }
     void runRescanMenuAction(int action) {
         const QString bookPath = m_pendingRescanBook;
@@ -2823,18 +2877,9 @@ private:
         return w && (w == m_list->viewport() || m_list->viewport()->isAncestorOf(w));
     }
     void tapAt(const QPoint &p) {
-        if (m_actions && m_actions->isVisible()) {
-            const QPoint menuPoint = m_actions->viewport()->mapFrom(this, p);
-            if (m_actions->viewport()->rect().contains(menuPoint)) {
-                QTreeWidgetItem *item = m_actions->itemAt(menuPoint);
-                if (item && (item->flags() & Qt::ItemIsEnabled))
-                    runRescanMenuAction(item->data(0, Qt::UserRole).toInt());
-                return;
-            }
-            hideRescanMenu();
-            if (m_closeBtn && m_closeBtn->isVisible() && buttonAt(p) == m_closeBtn) {
-                m_closeBtn->click();
-            }
+        if (m_rescanCard.card->isVisible()) {
+            QPushButton *button = buttonAt(p);
+            if (button && m_rescanCard.card->isAncestorOf(button)) button->click();
             return;
         }
         if (m_menu && m_menu->isVisible() && !m_menu->geometry().contains(p)) m_menu->hide();
@@ -2880,7 +2925,8 @@ private:
     QTimer m_inputTimer;
     bool m_inputPending = false, m_systemInput = false;
     QTreeWidget *m_list;
-    QTreeWidget *m_actions = nullptr;
+    ConfirmationCardUi m_rescanCard;
+    QWidget *m_rescanShade = nullptr;
     QString m_pendingRescanBook;
     QPushButton *m_closeBtn = nullptr, *m_backspaceBtn = nullptr, *m_bookModeBtn = nullptr;
     QWidget *m_entryPanel = nullptr, *m_inputBar = nullptr, *m_scopeBar = nullptr, *m_hintBox = nullptr;
@@ -2952,86 +2998,6 @@ static void krename_open(const QString &name, const std::function<QString(const 
     g_search->show(); g_search->raise();
 }
 
-struct ConfirmationCardUi {
-    QWidget *card = nullptr;
-    QLabel *text = nullptr;
-    QPushButton *noButton = nullptr;
-    QPushButton *yesButton = nullptr;
-};
-
-// Карточка подтверждения в едином стиле с окном прогресса копирования (m_workCard / m_workCancel):
-// слева — «Отмена» (confirmNo), справа — основное действие подтверждения (confirmYes).
-static ConfirmationCardUi buildConfirmationCard(QWidget *parent, const QFont &textFont, const QFont &buttonFont) {
-    ConfirmationCardUi ui;
-    ui.card = new QWidget(parent);
-    ui.card->setObjectName(u8("confirm"));
-    ui.card->setAttribute(Qt::WA_StyledBackground, true);
-    ui.card->setAutoFillBackground(true);
-    ui.card->setStyleSheet(u8("QWidget#confirm{background:white;border:2px solid black;}"));
-
-    QVBoxLayout *cardLayout = new QVBoxLayout(ui.card);
-    const int cardPadH = qMax(20, qRound(32 * SCREEN_DPI / 300.0));
-    const int cardPadV = qMax(18, qRound(26 * SCREEN_DPI / 300.0));
-    cardLayout->setContentsMargins(cardPadH, cardPadV, cardPadH, cardPadV);
-    cardLayout->setSpacing(qMax(14, qRound(20 * SCREEN_DPI / 300.0)));
-
-    ui.text = new QLabel(ui.card);
-    ui.text->setFont(textFont);
-    ui.text->setAlignment(Qt::AlignCenter);
-    ui.text->setWordWrap(true);
-    ui.text->setStyleSheet(u8("border:none;background:transparent;padding:0;"));
-    cardLayout->addWidget(ui.text);
-
-    QHBoxLayout *btnRow = new QHBoxLayout();
-    btnRow->setContentsMargins(0, 0, 0, 0);
-    btnRow->setSpacing(qMax(12, qRound(18 * SCREEN_DPI / 300.0)));
-
-    QFont btnFont = buttonFont;
-    btnFont.setBold(true);
-    const int btnMinH = qMax(44, qRound(BTN_HEIGHT * 1.15));
-
-    ui.noButton = new QPushButton(u8("Отмена"), ui.card);
-    ui.noButton->setObjectName(u8("confirmNo"));
-    ui.noButton->setFont(btnFont);
-    ui.noButton->setFocusPolicy(Qt::NoFocus);
-    ui.noButton->setAutoDefault(false);
-    ui.noButton->setMinimumHeight(btnMinH);
-    ui.noButton->setStyleSheet(u8(
-        "QPushButton#confirmNo{background:white;color:black;border:2px solid black;border-radius:6px;padding:10px 18px;}"
-        "QPushButton#confirmNo:pressed{background:black;color:white;}"));
-
-    ui.yesButton = new QPushButton(u8("Да"), ui.card);
-    ui.yesButton->setObjectName(u8("confirmYes"));
-    ui.yesButton->setFont(btnFont);
-    ui.yesButton->setFocusPolicy(Qt::NoFocus);
-    ui.yesButton->setAutoDefault(false);
-    ui.yesButton->setMinimumHeight(btnMinH);
-    ui.yesButton->setStyleSheet(u8(
-        "QPushButton#confirmYes{background:black;color:white;border:2px solid black;border-radius:6px;padding:10px 18px;}"
-        "QPushButton#confirmYes:pressed{background:white;color:black;}"));
-
-    btnRow->addWidget(ui.noButton, 1);
-    btnRow->addWidget(ui.yesButton, 1);
-    cardLayout->addLayout(btnRow);
-    ui.card->hide();
-    return ui;
-}
-
-static void placeConfirmationCard(QWidget *owner, QWidget *card) {
-    if (!owner || !card) return;
-    const int margin = qMax(16, GAP * 2);
-    const int availableW = qMax(1, owner->width() - 2 * margin);
-    const int preferredW = qMax(qRound(380 * SCREEN_DPI / 300.0), qRound(owner->width() * 0.78));
-    const int w = qMin(availableW, qMax(240, preferredW));
-    card->setFixedWidth(w);
-    card->adjustSize();
-    const int h = qMin(qMax(1, owner->height() - 2 * margin),
-                       card->layout() && card->layout()->hasHeightForWidth()
-                           ? card->layout()->heightForWidth(w)
-                           : card->sizeHint().height());
-    card->setGeometry((owner->width() - w) / 2, (owner->height() - h) / 2, w, h);
-}
-
 // Поле текста с колонкой нумерации логических строк (\n), тонким серым разделителем
 // и постраничным выводом без обрезанных по вертикали строк сверху и снизу.
 class CodeTextEdit : public QTextEdit {
@@ -3059,6 +3025,8 @@ public:
         });
         connect(this, &QTextEdit::cursorPositionChanged, this, [this]() {
             if (!m_updatingLayout && m_editMode) {
+                m_gutter->update();
+                viewport()->update();
                 QTimer::singleShot(0, this, [this]() {
                     if (!m_updatingLayout && m_editMode) ensureWholeCursorLineVisible();
                 });
@@ -3331,6 +3299,18 @@ protected:
             mask.fillRect(0, 0, vpW, clipTop, Qt::white);
         if (clipBottom < vpH && !(firstIdx == lastIdx && lines.at(firstIdx).bottom - lines.at(firstIdx).top > vpH))
             mask.fillRect(0, clipBottom, vpW, vpH - clipBottom, Qt::white);
+        if (m_editMode && hasFocus() && !textCursor().hasSelection()) {
+            const QRect caret = cursorRect();
+            const int wing = qMax(2, caret.height() / 9);
+            const int overhang = qMax(1, caret.height() / 16);
+            const int x = caret.left();
+            mask.setPen(QPen(Qt::black, qMax(1, qRound(2.0 * SCREEN_DPI / 300.0))));
+            const int top = caret.top() - overhang;
+            const int bottom = caret.bottom() + overhang;
+            mask.drawLine(x, top, x, bottom);
+            mask.drawLine(x - wing, top, x + wing, top);
+            mask.drawLine(x - wing, bottom, x + wing, bottom);
+        }
     }
 
 private:
@@ -3393,12 +3373,15 @@ private:
         const int vpOffsetY = viewport()->y() - g->y();
         const int numW = qMax(1, g->width() - 1 - m_leftPad - m_sepGap);
         p.setFont(gutterFont());
-        p.setPen(QColor(110, 110, 110));
+        const int active = m_editMode ? textCursor().blockNumber() + 1 : -1;
         for (int i = firstIdx; i <= lastIdx; ++i) {
             const VisualLineSpan &sp = lines.at(i);
             if (sp.blockNum <= 0) continue;
             const int y = vpOffsetY + (sp.top - scrollY);
             const int h = qMax(1, sp.bottom - sp.top);
+            const bool current = sp.blockNum == active;
+            if (current) p.fillRect(0, y, g->width() - 1, h, Qt::black);
+            p.setPen(current ? Qt::white : QColor(110, 110, 110));
             p.drawText(QRect(m_leftPad, y, numW, h), Qt::AlignRight | Qt::AlignVCenter,
                        QString::number(sp.blockNum));
         }
@@ -3415,6 +3398,54 @@ private:
 };
 
 // Встроенное окно просмотра и редактирования текстовых файлов (.txt, .log, .md, .json, .ini и др.).
+// Non-browser surfaces share gesture arbitration without a global event filter.
+class EdgeBrightness {
+public:
+    explicit EdgeBrightness(QWidget *owner) : backend(owner) {}
+    ~EdgeBrightness() { cancel(); }
+
+    bool touch(QEvent::Type type, const QPoint &p, int count, const QSize &size,
+               bool enabled, const std::function<void(int)> &committed) {
+        if (type == QEvent::TouchBegin) {
+            cancel(); consumed = false;
+            gesture.begin(p, size, enabled && count == 1);
+        } else if (type == QEvent::TouchUpdate) {
+            if (count != 1) cancel();
+            else if (!consumed && gesture.move(p)) {
+                tracking = backend.begin();
+                consumed = tracking;
+                if (!tracking) gesture.cancel();
+            }
+            if (tracking) apply(p);
+        } else if (type == QEvent::TouchEnd || type == QEvent::TouchCancel) {
+            const bool handled = consumed;
+            if (tracking && type == QEvent::TouchEnd && count == 1) apply(p);
+            if (tracking && type == QEvent::TouchEnd) {
+                tracking = false;
+                if (backend.finish(true) && level >= 0) committed(level);
+            }
+            cancel(); consumed = false;
+            return handled;
+        }
+        return consumed;
+    }
+    void cancel() {
+        if (tracking) backend.finish(false);
+        tracking = false;
+        gesture.cancel();
+    }
+private:
+    void apply(const QPoint &p) {
+        level = backend.setLevel(qBound(0, backend.startLevel() + gesture.change(p), 100));
+        if (level < 0) cancel();
+    }
+    NativeBrightness backend;
+    BrightnessGesture gesture;
+    bool tracking = false;
+    bool consumed = false;
+    int level = -1;
+};
+
 class TextEditorWindow : public QWidget {
 #ifdef KOBROWSE_SETTINGS_TEST
     friend class SettingsUiTest;
@@ -3756,9 +3787,7 @@ public:
         m_editMode = enable;
         m_layoutMenu->hide();
         applyDocumentFont();
-        if (m_prevPage) m_prevPage->setVisible(!m_editMode);
-        if (m_pageLabel) m_pageLabel->setVisible(!m_editMode);
-        if (m_nextPage) m_nextPage->setVisible(!m_editMode);
+        m_footer->setVisible(!m_editMode);
         if (m_editMode) {
             m_editor->setReadOnly(false);
             refreshDocumentContent(false);
@@ -3804,6 +3833,7 @@ protected:
     }
 
     void hideEvent(QHideEvent *e) override {
+        m_edgeBrightness.cancel();
         m_touchActive = false;
         m_editorDrag = false;
         m_moved = false;
@@ -3892,7 +3922,7 @@ private:
         docFont.setStretch(QFont::Unstretched);
         m_editor->setFont(docFont);
         m_editor->document()->setDefaultFont(docFont);
-        m_editor->setCursorWidth(qMax(2, qRound(2.5 * SCREEN_DPI / 300.0)));
+        m_editor->setCursorWidth(0);
         m_editor->updateGutterMetrics();
     }
 
@@ -3997,7 +4027,7 @@ private:
 
     void activateEditorKeyboard() {
         if (!m_editMode) return;
-        if (m_nativeKeyboard && m_nativeKeyboard->showKeyboard()) {
+        if (USE_NATIVE_KEYBOARD && m_nativeKeyboard && m_nativeKeyboard->showKeyboard()) {
             m_nativeActive = true;
             m_kbBox->hide();
             m_nativeKeyboard->place();
@@ -4056,6 +4086,8 @@ private:
         if (role == u8("Sft")) { m_shift = (m_shift + 1) % 3; updateFallbackKeys(); return; }
         if (role == u8("Alt")) { m_alt = (m_alt + 1) % 3; updateFallbackKeys(); return; }
         if (role == u8("Cmb")) { m_combine = !m_combine; m_combineBuf.clear(); updateFallbackKeys(); return; }
+        if (role == u8("Digit")) { insertEditorText(b->text()); return; }
+        if (role == u8("Lang")) { QTimer::singleShot(0, this, [this]() { setLayoutIndex((m_layout + 1) % KB.size()); }); return; }
         if (role == u8("Spc")) { insertEditorText(u8(" ")); return; }
         if (role == u8("Ret")) { insertEditorText(u8("\n")); return; }
         QTextCursor cur = m_editor->textCursor();
@@ -4098,7 +4130,7 @@ private:
         const KbLayout &L = KB[m_layout];
         const int availW = qMax(240, width() - 2 * GAP);
         const double unit = double(availW) / maxLayoutWidth(L);
-        const int kh = qMax(24, qRound(unit));
+        const int kh = qMax(24, qRound(height() * 0.069));
         const int pad = qMax(2, qRound(unit * PADDING_RATIO));
         m_lastKbWidth = availW;
         m_kh = kh;
@@ -4117,8 +4149,8 @@ private:
         }
 
         m_kbLay->setSpacing(pad);
-        for (int r = 0; r < 4; ++r) {
-            const QVector<KeyDef> &defs = L.keys[r];
+        for (int r = -1; r < 4; ++r) {
+            const QVector<KeyDef> &defs = r < 0 ? KB_DIGITS : L.keys[r];
             QVector<int> widths;
             int sumW = 0;
             for (int i = 0; i < defs.size(); ++i) {
@@ -4144,6 +4176,7 @@ private:
                 b->setStyleSheet(keyQss());
                 b->setProperty("role", d.role);
                 b->setProperty("row", r);
+                if (r < 0) b->setProperty("digit", i);
                 b->setProperty("out", outIdx);
                 if (d.role == u8("out")) ++outIdx;
                 connect(b, &QPushButton::clicked, this, [this, b]() { onKeyClick(b); });
@@ -4165,6 +4198,10 @@ private:
                 const int idx = b->property("out").toInt();
                 const QString s = L.outputs[lv][r];
                 b->setText(idx < s.length() ? QString(s.at(idx)) : QString());
+            } else if (role == u8("Digit")) {
+                b->setText(keyboardDigit(b->property("digit").toInt()));
+            } else if (role == u8("Lang")) {
+                b->setText(m_layout == 0 ? u8("RU") : u8("EN"));
             } else if (role == u8("Spc") || isIconRole(role)) {
                 b->setText(QString());
             } else {
@@ -4216,6 +4253,17 @@ private:
                         b->click();
                 }
             }
+            e->accept();
+            return true;
+        }
+
+        if (m_edgeBrightness.touch(t, p, pts.size(), size(), inEditorArea(p) && !m_layoutMenu->isVisible(),
+                [this](int level) { m_deviceStatus->showBrightness(level); m_deviceStatus->hideBrightnessSoon(); })) {
+            m_touchActive = false;
+            m_editorDrag = false;
+            m_longTimer.stop();
+            m_longBtn = nullptr;
+            if (m_touchBtn) { m_touchBtn->setDown(false); m_touchBtn = nullptr; }
             e->accept();
             return true;
         }
@@ -4301,6 +4349,7 @@ private:
         return true;
     }
 
+    EdgeBrightness m_edgeBrightness{this};
     QString m_root, m_trash, m_path;
     QString m_rawText, m_savedText;
     TextDocumentEncoding m_encoding = TextUtf8;
@@ -4494,11 +4543,13 @@ class ImageViewerWindow : public QWidget {
     friend class SettingsUiTest;
 #endif
 public:
-    ImageViewerWindow(QWidget *parent, const QString &filePath, const QImage &image)
+    ImageViewerWindow(QWidget *parent, const QString &filePath, const QImage &image,
+                      const QString &root, const QString &trash)
         : QWidget(parent),
           m_path(QDir::cleanPath(QFileInfo(filePath).absoluteFilePath())),
           m_fileName(QFileInfo(filePath).fileName()),
-          m_image(image) {
+          m_image(image), m_root(root), m_trash(trash) {
+        collectImages();
         setAttribute(Qt::WA_DeleteOnClose);
         setAttribute(Qt::WA_AcceptTouchEvents);
         setAutoFillBackground(true);
@@ -4529,7 +4580,7 @@ public:
         titleFont.setStretch(QFont::Unstretched);
         titleFont.setBold(false);
         m_titleLabel->setFont(titleFont);
-        m_titleLabel->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+        m_titleLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
         topRow->addWidget(m_titleLabel, 1, Qt::AlignVCenter);
 
         m_closeBtn = new ChromeButton(I_CLOSE, QString(), m_topBar);
@@ -4543,6 +4594,10 @@ public:
 
         m_barHeight = closeSize + 2 * vPad + 1;
         m_topBar->hide();
+        m_brightnessNoticeTimer.setSingleShot(true);
+        connect(&m_brightnessNoticeTimer, &QTimer::timeout, this, [this]() {
+            m_brightnessNotice.clear(); update();
+        });
         qApp->installEventFilter(this);
     }
 
@@ -4572,6 +4627,7 @@ protected:
     }
 
     void hideEvent(QHideEvent *e) override {
+        m_edgeBrightness.cancel();
         m_touchActive = false;
         m_moved = false;
         if (m_touchBtn) { m_touchBtn->setDown(false); m_touchBtn = nullptr; }
@@ -4602,6 +4658,16 @@ protected:
         const int x = (width() - m_scaledPixmap.width()) / 2;
         const int y = (height() - m_scaledPixmap.height()) / 2;
         painter.drawPixmap(x, y, m_scaledPixmap);
+        if (!m_brightnessNotice.isEmpty()) {
+            QFont font = painter.font();
+            font.setPixelSize(qMax(16, FONT_MSG));
+            painter.setFont(font);
+            QRect notice(0, 0, width(), qMax(36, FONT_MSG * 2));
+            notice.moveBottom(height() - GAP);
+            painter.fillRect(notice, Qt::white);
+            painter.setPen(Qt::black);
+            painter.drawText(notice, Qt::AlignCenter, m_brightnessNotice);
+        }
     }
 
     bool event(QEvent *e) override {
@@ -4627,13 +4693,43 @@ protected:
     }
 
 private:
+    void collectImages() {
+        const QDir dir = QFileInfo(m_path).absoluteDir();
+        const auto entries = browserQtEntries(dir, SHOW_HIDDEN);
+        for (const QFileInfo &entry : entries) {
+            if (!entry.isSymLink() && entry.isFile() && isImageFileName(entry.fileName()))
+                m_images.append(entry.absoluteFilePath());
+        }
+        if (!m_images.contains(m_path)) m_images.append(m_path);
+        m_imageIndex = m_images.indexOf(m_path);
+    }
+
+    void stepImage(int direction) {
+        const int next = m_imageIndex + direction;
+        if (next < 0 || next >= m_images.size()) return;
+        QImage image;
+        QString error;
+        if (!loadViewerImage(m_root, m_trash, m_images.at(next), size(), image, error)) {
+            klog(error);
+            return;
+        }
+        m_imageIndex = next;
+        m_path = m_images.at(next);
+        m_fileName = QFileInfo(m_path).fileName();
+        m_image = image;
+        m_scaledPixmap = QPixmap();
+        placeTopBar();
+        update();
+    }
+
     void placeTopBar() {
         if (!m_topBar) return;
         m_topBar->setGeometry(0, 0, width(), m_barHeight);
         if (m_titleLabel && m_closeBtn) {
             const int avail = qMax(80, width() - m_closeBtn->width() - GAP * 3 - 32);
             const QFontMetrics fm(m_titleLabel->font());
-            m_titleLabel->setText(fm.elidedText(m_fileName, Qt::ElideMiddle, avail));
+            const QString prefix = u8("%1 / %2  ·  ").arg(m_imageIndex + 1).arg(m_images.size());
+            m_titleLabel->setText(prefix + fm.elidedText(m_fileName, Qt::ElideMiddle, qMax(0, avail - fm.width(prefix))));
         }
     }
 
@@ -4651,9 +4747,22 @@ private:
         const QList<QTouchEvent::TouchPoint> pts = static_cast<QTouchEvent *>(e)->touchPoints();
         const QPoint p = pts.isEmpty() ? QPoint() : mapFromGlobal(pts.first().screenPos().toPoint());
 
+        const bool onImage = !isTopBarVisible() || !m_topBar->geometry().contains(p);
+        if (m_edgeBrightness.touch(t, p, pts.size(), size(), onImage, [this](int level) {
+                m_brightnessNotice = u8("Яркость: %1%").arg(level);
+                m_brightnessNoticeTimer.start(1500);
+                update();
+            })) {
+            m_touchActive = false;
+            if (m_touchBtn) { m_touchBtn->setDown(false); m_touchBtn = nullptr; }
+            e->accept();
+            return true;
+        }
         switch (t) {
         case QEvent::TouchBegin:
-            m_touchActive = true;
+            m_touchActive = pts.size() == 1;
+            m_swipeImage = m_touchActive && (!isTopBarVisible() || !m_topBar->geometry().contains(p));
+            if (!m_touchActive) break;
             m_pressPos = p;
             m_moved = false;
             m_touchBtn = buttonAt(p);
@@ -4661,6 +4770,11 @@ private:
             break;
         case QEvent::TouchUpdate:
             if (!m_touchActive) break;
+            if (pts.size() != 1) {
+                m_touchActive = false;
+                if (m_touchBtn) { m_touchBtn->setDown(false); m_touchBtn = nullptr; }
+                break;
+            }
             if (!pts.isEmpty() && (p - m_pressPos).manhattanLength() > SWIPE_PX) {
                 m_moved = true;
                 if (m_touchBtn) { m_touchBtn->setDown(false); m_touchBtn = nullptr; }
@@ -4669,7 +4783,7 @@ private:
                 m_touchBtn = nullptr;
             }
             break;
-        case QEvent::TouchEnd:
+        case QEvent::TouchEnd: {
             if (!m_touchActive) break;
             m_touchActive = false;
             if (m_touchBtn) {
@@ -4680,7 +4794,13 @@ private:
                     b->click();
                 break;
             }
-            if (!m_moved) {
+            const QPoint delta = p - m_pressPos;
+            if (m_swipeImage && !pts.isEmpty() && qAbs(delta.x()) > SWIPE_PX
+                && qAbs(delta.x()) > qAbs(delta.y())) {
+                stepImage(delta.x() < 0 ? 1 : -1);
+                break;
+            }
+            if (!m_moved && !pts.isEmpty() && delta.manhattanLength() <= SWIPE_PX) {
                 if (!isTopBarVisible()) {
                     setTopBarVisible(true);
                 } else if (!m_topBar->geometry().contains(p)) {
@@ -4688,6 +4808,7 @@ private:
                 }
             }
             break;
+        }
         case QEvent::TouchCancel:
             m_touchActive = false;
             m_moved = false;
@@ -4700,9 +4821,16 @@ private:
         return true;
     }
 
+    EdgeBrightness m_edgeBrightness{this};
+    QTimer m_brightnessNoticeTimer;
+    QString m_brightnessNotice;
     QString m_path;
     QString m_fileName;
     QImage m_image;
+    QString m_root, m_trash;
+    QStringList m_images;
+    int m_imageIndex = 0;
+    bool m_swipeImage = false;
     QPixmap m_scaledPixmap;
     QSize m_cachedSize;
     int m_barHeight = 72;
@@ -4750,7 +4878,7 @@ static bool kimage_open(QWidget *fallbackHost, const QString &root, const QStrin
     if (g_editor) g_editor->close();
     if (g_imageViewer) g_imageViewer->close();
     setupLifecycleSignals();
-    g_imageViewer = new ImageViewerWindow(host, path, image);
+    g_imageViewer = new ImageViewerWindow(host, path, image, root, trash);
     attachSleepWindow(g_imageViewer.data());
     g_imageViewer->setGeometry(host->rect());
     g_imageViewer->show();
@@ -4779,6 +4907,7 @@ static const SetItem SET_ITEMS[] = {
     { "open_books",    "Открывать книги в читалке", S_BOOL, 0, 0, 1, 0 },
     { "hide_kobo_images",   "Скрывать изображения",              S_BOOL, 0, 0, 1, 0 },
     { "hide_kobo_text",     "Скрывать текстовые файлы редактора", S_BOOL, 0, 0, 1, 0 },
+    { "use_native_keyboard", "Системная клавиатура Kobo",      S_BOOL, 0, 0, 1, 0 },
     { "hide_kobo_dotfiles", "Скрывать папки и файлы с точкой",    S_BOOL, 0, 0, 1, 0 },
 };
 static const int SET_COUNT = int(sizeof(SET_ITEMS) / sizeof(SET_ITEMS[0]));
@@ -5081,7 +5210,7 @@ public:
             if (pending == 1) clearSelection();
             m_confirm->hide(); m_pickerShade->hide();
             m_pendingDelete = 0; m_confirmSetting = -1;
-            m_pendingZip.clear(); m_pendingTextFile.clear();
+            m_pendingZip.clear(); m_pendingTextFile.clear(); m_pendingBookConfirmation.clear();
             if (pending == 11) {
                 m_booksModified = false;
                 m_openHideImages = HIDE_KOBO_IMAGES;
@@ -5187,9 +5316,11 @@ public:
         const int footerHeight = qMax(chromeHeight, QFontMetrics(footerFont).lineSpacing() * 2);
         m_prev->setFixedSize(chromeHeight, chromeHeight); m_next->setFixedSize(chromeHeight, chromeHeight);
         m_prev->setLargePlainIcon(true); m_next->setLargePlainIcon(true);
-        m_pageLabel = new QLabel(m_nav);
+        m_pageLabel = new QPushButton(m_nav);
+        m_pageLabel->setFocusPolicy(Qt::NoFocus);
+        m_pageLabel->setStyleSheet(u8("QPushButton{border:0;background:white;color:black;padding:0;}"));
+        connect(m_pageLabel, &QPushButton::clicked, this, [this]() { openPageJump(); });
         m_pageLabel->setFont(footerFont);
-        m_pageLabel->setAlignment(Qt::AlignCenter);
         footer->addWidget(m_prev, 0, Qt::AlignVCenter);
         footer->addWidget(m_pageLabel);
         footer->addWidget(m_next, 0, Qt::AlignVCenter);
@@ -5393,8 +5524,8 @@ protected:
             {
                 const QRect listRect(m_list->viewport()->mapTo(this, QPoint(0, 0)), m_list->viewport()->size());
                 m_brightnessGesture.begin(p, size(), pts.size() == 1
-                    && p.y() >= listRect.top() && p.y() <= listRect.bottom()
-                    && !m_settings->isVisible() && !m_actions->isVisible()
+                    && (m_settings->isVisible() || (p.y() >= listRect.top() && p.y() <= listRect.bottom()))
+                    && !m_actions->isVisible()
                     && !m_confirm->isVisible());
             }
             m_press.start();
@@ -5469,6 +5600,7 @@ protected:
             else if (m_brightnessGesture.move(p)) {
                 m_brightnessConsumed = true; m_moved = true;
                 m_holdTimer.stop(); m_holdPath.clear(); m_swipeList = false;
+                if (m_activeSlider) { m_activeSlider->cancel(); m_activeSlider = nullptr; }
                 if (m_brightnessBackend->begin()) {
                     m_brightnessTracking = true; updateBrightness(p);
                 } else {
@@ -5528,7 +5660,10 @@ protected:
                     klog(saved ? u8("brightness gesture completed") : u8("brightness gesture finish failed"));
                     if (!saved) showMessage(u8("Не удалось завершить изменение яркости"));
                     m_brightnessTracking = false;
-                    m_deviceStatus->hideBrightnessSoon();
+                    if (saved && m_lastBrightness >= 0) {
+                        m_deviceStatus->showBrightness(m_lastBrightness);
+                        m_deviceStatus->hideBrightnessSoon();
+                    }
                 }
                 m_brightnessGesture.cancel(); m_brightnessConsumed = false;
                 m_holdTimer.stop(); m_holdPath.clear(); m_twoFinger = false;
@@ -5616,6 +5751,7 @@ private:
             klog(restored ? u8("brightness gesture cancelled") : u8("brightness: could not restore cancelled gesture"));
         }
         m_brightnessGesture.cancel();
+        m_lastBrightness = -1;
         if (m_deviceStatus) m_deviceStatus->clearBrightness();
     }
     void updateBrightness(const QPoint &point) {
@@ -5626,7 +5762,7 @@ private:
             showMessage(u8("Не удалось изменить яркость"));
             return;
         }
-        m_deviceStatus->showBrightness(actual);
+        m_lastBrightness = actual;
     }
     bool inList(const QPoint &p) const {
         QWidget *w = childAt(p);
@@ -5639,12 +5775,48 @@ private:
     void showConfirmation(const QString &text = QString(),
                           const QString &yesText = u8("Да"),
                           const QString &noText = u8("Отмена")) {
+        if (m_pagePad) m_pagePad->setVisible(m_pendingDelete == 12);
         if (!text.isEmpty()) m_confirmText->setText(text);
-        if (m_confirmYes) m_confirmYes->setText(yesText);
+        if (m_confirmYes) {
+            m_confirmYes->setText(yesText);
+            if (m_pendingDelete != 12) m_confirmYes->setEnabled(true);
+        }
         if (m_confirmNo) m_confirmNo->setText(noText);
         placeConfirmation(); m_pickerShade->setGeometry(rect()); m_pickerShade->show(); m_pickerShade->raise();
         m_confirm->show(); m_confirm->raise();
     }
+    void updatePageJump() {
+        const int total = int(m_pageStarts.size()) - 1;
+        const int page = m_pageInput.toInt();
+        m_confirmText->setText(u8("Страница (1–%1): %2").arg(total).arg(m_pageInput));
+        m_confirmYes->setEnabled(page >= 1 && page <= total);
+    }
+    void openPageJump() {
+        if (m_pageStarts.size() <= 2 || m_confirm->isVisible()) return;
+        if (!m_pagePad) {
+            m_pagePad = new QWidget(m_confirm);
+            QGridLayout *keys = new QGridLayout(m_pagePad);
+            for (int i = 0; i < 11; ++i) {
+                const QString label = i == 10 ? u8("⌫") : QString::number((i + 1) % 10);
+                QPushButton *key = new QPushButton(label, m_pagePad);
+                key->setFont(m_confirmYes->font());
+                key->setMinimumHeight(qMax(32, BTN_HEIGHT));
+                key->setFocusPolicy(Qt::NoFocus);
+                keys->addWidget(key, i / 3, i % 3);
+                connect(key, &QPushButton::clicked, this, [this, i, label]() {
+                    if (i == 10) m_pageInput.chop(1);
+                    else if (m_pageInput.size() < 9) m_pageInput += label;
+                    updatePageJump();
+                });
+            }
+            static_cast<QVBoxLayout *>(m_confirm->layout())->insertWidget(1, m_pagePad);
+        }
+        m_pageInput.clear();
+        m_pendingDelete = 12;
+        updatePageJump();
+        showConfirmation(QString(), u8("Перейти"));
+    }
+
     bool indexFilterSettingsModified() const {
         return m_openHideImages != HIDE_KOBO_IMAGES
             || m_openHideText != HIDE_KOBO_TEXT
@@ -6488,6 +6660,17 @@ private:
         const int action = m_pendingDelete;
         m_pendingDelete = 0;
         m_confirm->hide(); m_pickerShade->hide();
+        if (action == 13) {
+            const QString path = m_pendingBookConfirmation;
+            m_pendingBookConfirmation.clear();
+            if (!path.isEmpty()) rescanAndOpenBook(path);
+            return;
+        }
+        if (action == 12) {
+            const int page = m_pageInput.toInt();
+            if (page >= 1 && page < int(m_pageStarts.size())) { m_pageIndex = page - 1; applyPage(); }
+            return;
+        }
         if (action == 11) {
             m_booksModified = false;
             m_openHideImages = HIDE_KOBO_IMAGES;
@@ -7017,9 +7200,9 @@ private:
             raise();
             showMessage(err);
             if (missingInLibrary) {
-                m_pendingRescanBook = path;
-                m_menuRequested = true;
-                updateActions();
+                m_pendingBookConfirmation = path;
+                m_pendingDelete = 13;
+                showConfirmation(err + u8("\nОбновить библиотеку и открыть книгу?"), u8("Обновить и открыть"));
             }
         }
     }
@@ -7174,10 +7357,11 @@ private:
                         : key == u8("allow_adds_edit") ? u8("Изменение файлов приложений может нарушить их работу.")
                         : key == u8("show_hidden") ? u8("Показывать имена, начинающиеся с точки.")
                         : key == u8("trash_enabled") ? u8("При выключенной корзине файлы удаляются безвозвратно после подтверждения.")
+                        : key == u8("use_native_keyboard") ? u8("Использовать клавиатуру Kobo в поиске и редакторе. Если выключено — клавиатура Kobrowse.")
                         : key == u8("open_books") ? u8("Открывать книги по нажатию в списке файлов и поиске.")
                         : key == u8("hide_kobo_images") ? u8("Не добавлять изображения (JPG, PNG, GIF, BMP, TIFF, WebP, SVG) в библиотеку Kobo; в Kobrowse они остаются видны.")
                         : key == u8("hide_kobo_text") ? u8("Не добавлять файлы .txt, .log, .md, .json и .ini в библиотеку Kobo; в Kobrowse они открываются редактором.")
-                        : key == u8("hide_kobo_dotfiles") ? u8("Не сканировать скрытые папки и файлы .*, кроме .kobo и .adobe-digital-editions; прямой доступ сохраняется.")
+                        : key == u8("hide_kobo_dotfiles") ? u8("Не сканировать скрытые папки и файлы .*, кроме .kobo, .kobo-* (включая .kobo-images) и .adobe-digital-editions; прямой доступ сохраняется.")
                         : key == u8("logging_enabled") ? u8("Журнал операций; старые записи могут содержать личные данные.")
                         : key == u8("sleep_logging_enabled") ? u8("Отдельный журнал сна; может содержать имена модулей. Включается независимо.") : QString();
                     if (!hint.isEmpty()) {
@@ -7417,6 +7601,8 @@ private:
                     ? (enabled ? u8("включена") : u8("отключена"))
                     : (key == u8("logging_enabled") || key == u8("sleep_logging_enabled"))
                         ? (enabled ? u8("включён") : u8("выключен"))
+                        : key == u8("use_native_keyboard")
+                            ? (enabled ? u8("системная") : u8("собственная"))
                         : key == u8("open_books")
                             ? (enabled ? u8("открывать") : u8("не открывать"))
                             : (key == u8("hide_kobo_images") || key == u8("hide_kobo_text") || key == u8("hide_kobo_dotfiles"))
@@ -7564,6 +7750,7 @@ private:
     BrightnessBackend *m_brightnessBackend = nullptr;
     BrightnessGesture m_brightnessGesture;
     bool m_brightnessTracking = false, m_brightnessConsumed = false;
+    int m_lastBrightness = -1;
     bool          m_rootDiagLogged = false;
     int           m_logLeft = LOG_EVENTS;
     QTimer        m_ensure, m_setGeom, m_holdTimer, m_pageTimer, m_workTimer;
@@ -7628,11 +7815,13 @@ private:
     QLabel       *m_confirmText = nullptr;
     QPushButton  *m_confirmNo = nullptr;
     QPushButton  *m_confirmYes = nullptr;
-    QString       m_pendingTextFile;
+    QString       m_pendingTextFile, m_pendingBookConfirmation;
     bool          m_booksModified = false;
     bool          m_openHideImages = true, m_openHideText = true, m_openHideDotfiles = true;
     ChromeButton *m_prev = nullptr, *m_next = nullptr;
-    QLabel *m_pageLabel = nullptr;
+    QPushButton *m_pageLabel = nullptr;
+    QWidget *m_pagePad = nullptr;
+    QString m_pageInput;
     FooterCountsButton *m_countLabel = nullptr;
     int m_fileCount = 0, m_dirCount = 0;
     QScrollArea *m_settingsScroll = nullptr;
