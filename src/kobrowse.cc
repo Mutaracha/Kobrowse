@@ -31,6 +31,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QPainter>
+#include <QPaintEvent>
 #include <QPainterPath>
 #include <QtMath>
 #include <QTextLayout>
@@ -113,6 +114,7 @@ static const int   LOG_TAPS     = 30;  // отладка: сколько кас�
 static const int   SWIPE_PX     = 40;  // сдвиг пальца больше этого — перетаскивание, а не нажатие
 static const char *KOBROWSE_TRASH   = "/mnt/onboard/.kobrowse_trash"; // корзина (папка с точкой — Nickel её не индексирует)
 static const char *KOBROWSE_LOG     = "/mnt/onboard/.adds/kobrowse/logs/kobrowse.log";
+static const char *KOBROWSE_SCREEN_LOG = "/mnt/onboard/.adds/kobrowse/logs/screen.log";
 static const char *KOBROWSE_SLEEP_LOG = "/mnt/onboard/.adds/kobrowse/logs/sleep.log";
 static const char *KOBROWSE_ERROR_LOG = "/mnt/onboard/.adds/kobrowse/logs/errors.log";
 static const int   LOG_EVENTS   = 0;   // сколько событий окна записать в лог (отладка)
@@ -152,6 +154,7 @@ static const CfgKey CFG_KEYS[] = {
     { "allow_adds_edit", "0",           "Разрешить изменение содержимого .adds: 1 — да, 0 — нет. Корень .adds защищён." },
     { "trash_enabled", "1",             "Корзина: 1 — перемещать в корзину, 0 — удалять после подтверждения." },
     { "logging_enabled", "0",           "Журнал отладки: 1 — включён, 0 — выключен. Старые записи могут содержать личные данные." },
+    { "screen_logging_enabled", "0", "Диагностика полных перерисовок областей интерфейса Qt." },
     { "sleep_logging_enabled", "0",     "Отдельный журнал сна и standby; записи могут содержать сведения о модулях." },
     { "show_hidden",   "1",             "Скрытые файлы и папки: 1 — показывать, 0 — скрывать." },
     { "archive_screenshots", "0", "Сохранять новые штатные скриншоты сразу в kobrowse_scr." },
@@ -383,6 +386,7 @@ static QVariant configValue(const QJsonObject &config, const QString &key, const
 
 static std::atomic<bool> g_loggingEnabled(false);
 static std::atomic<bool> g_sleepLoggingEnabled(false);
+static std::atomic<bool> g_screenLoggingEnabled(false);
 static std::atomic<bool> g_logFlagsInitialized(false);
 static const char *g_logFlagsJsonPtr = nullptr;
 #ifdef KOBROWSE_SETTINGS_TEST
@@ -417,6 +421,7 @@ static void syncNickelIndexFilterFlags(const QJsonObject &config, bool valid) {
 static void syncCachedLogFlags(const QJsonObject &config, bool valid) {
     g_loggingEnabled.store(valid && configOptionEnabled(config, u8("logging_enabled")));
     g_sleepLoggingEnabled.store(valid && configOptionEnabled(config, u8("sleep_logging_enabled")));
+    g_screenLoggingEnabled.store(valid && configOptionEnabled(config, u8("screen_logging_enabled")));
     syncNickelIndexFilterFlags(config, valid);
     g_logFlagsJsonPtr = KOBROWSE_JSON;
     g_logFlagsInitialized.store(true);
@@ -427,6 +432,7 @@ static void refreshCachedLogFlagsFromDisk() {
     if (!safeLocalPath(root, app) || !QFileInfo(app).isDir()) {
         g_loggingEnabled.store(false);
         g_sleepLoggingEnabled.store(false);
+        g_screenLoggingEnabled.store(false);
         syncNickelIndexFilterFlags(QJsonObject(), false);
         return; // onboard storage may not be mounted yet; retry once available
     }
@@ -559,6 +565,16 @@ static void appendLogLineToPath(const QString &path, const QString &msg) {
         f.write((QDateTime::currentDateTime().toString(u8("yyyy-MM-dd hh:mm:ss.zzz ")) + msg + u8("\n")).toUtf8());
         f.close();
     }
+}
+// Qt paint coverage is not an E-Ink waveform or a framebuffer ioctl trace.
+static void screenTrace(const char *type, const char *surface, const char *detail) {
+    if (!g_screenLoggingEnabled.load()) return;
+    appendLogLineToPath(u8(KOBROWSE_SCREEN_LOG), u8("%1 %2 %3").arg(u8(type), u8(surface), u8(detail)));
+}
+static void traceFullPaint(const char *surface, const QWidget *widget, const QPaintEvent *event) {
+    if (!g_screenLoggingEnabled.load() || widget->rect().isEmpty()) return;
+    if (QRegion(widget->rect()).subtracted(event->region()).isEmpty())
+        screenTrace("qt-full-paint", surface, "whole widget");
 }
 static void klog(const QString &msg) {
     if (!isGeneralLoggingEnabled()) return;
@@ -3031,6 +3047,7 @@ public:
         connect(this, &QTextEdit::cursorPositionChanged, this, [this]() {
             if (!m_updatingLayout && m_editMode) {
                 m_gutter->update();
+                screenTrace("action", "editor", "cursor-moved");
                 viewport()->update();
                 QTimer::singleShot(0, this, [this]() {
                     if (!m_updatingLayout && m_editMode) ensureWholeCursorLineVisible();
@@ -3129,6 +3146,10 @@ public:
         if (m_updatingLayout) return;
         m_updatingLayout = true;
         m_editMode = editMode;
+        const int editInset = editMode ? qMax(7, qRound(9 * SCREEN_DPI / 300.0)) : 0;
+        if (qRound(document()->documentMargin()) != editInset)
+            document()->setDocumentMargin(editInset);
+        screenTrace("action", "editor", editMode ? "edit-layout" : "view-pagination");
         updateGutterMetrics();
 
         if (editMode || !isVisible() || viewport()->width() < 120 || viewport()->height() < 60) {
@@ -3285,6 +3306,7 @@ protected:
     }
 
     void paintEvent(QPaintEvent *e) override {
+        traceFullPaint("editor-viewport", viewport(), e);
         QTextEdit::paintEvent(e);
         const int vpW = viewport()->width();
         const int vpH = viewport()->height();
@@ -3306,12 +3328,13 @@ protected:
             mask.fillRect(0, clipBottom, vpW, vpH - clipBottom, Qt::white);
         if (m_editMode && hasFocus() && !textCursor().hasSelection()) {
             const QRect caret = cursorRect();
-            const int wing = qMax(2, caret.height() / 9);
-            const int overhang = qMax(1, caret.height() / 16);
+            const int wing = qMax(2, caret.height() / 11);
+            const int cap = QFontMetrics(font()).tightBoundingRect(QLatin1String("H")).height();
+            const int caretHeight = qBound(1, cap + qMax(3, caret.height() / 10), qMax(1, caret.height()));
             const int x = caret.left();
             mask.setPen(QPen(Qt::black, qMax(1, qRound(2.0 * SCREEN_DPI / 300.0))));
-            const int top = caret.top() - overhang;
-            const int bottom = caret.bottom() + overhang;
+            const int top = qBound(0, caret.center().y() - caretHeight / 2, qMax(0, vpH - caretHeight));
+            const int bottom = top + caretHeight - 1;
             mask.drawLine(x, top, x, bottom);
             mask.drawLine(x - wing, top, x + wing, top);
             mask.drawLine(x - wing, bottom, x + wing, bottom);
@@ -4599,10 +4622,6 @@ public:
 
         m_barHeight = closeSize + 2 * vPad + 1;
         m_topBar->hide();
-        m_brightnessNoticeTimer.setSingleShot(true);
-        connect(&m_brightnessNoticeTimer, &QTimer::timeout, this, [this]() {
-            m_brightnessNotice.clear(); update();
-        });
         qApp->installEventFilter(this);
     }
 
@@ -4615,6 +4634,7 @@ public:
 
     void setTopBarVisible(bool visible) {
         if (!m_topBar) return;
+        screenTrace("action", "image-viewer", visible ? "show-title" : "hide-title");
         if (visible) {
             placeTopBar();
             m_topBar->show();
@@ -4651,7 +4671,8 @@ protected:
         placeTopBar();
     }
 
-    void paintEvent(QPaintEvent *) override {
+    void paintEvent(QPaintEvent *event) override {
+        traceFullPaint("image-viewer", this, event);
         QPainter painter(this);
         painter.fillRect(rect(), Qt::white);
         if (m_image.isNull() || width() <= 0 || height() <= 0) return;
@@ -4663,16 +4684,7 @@ protected:
         const int x = (width() - m_scaledPixmap.width()) / 2;
         const int y = (height() - m_scaledPixmap.height()) / 2;
         painter.drawPixmap(x, y, m_scaledPixmap);
-        if (!m_brightnessNotice.isEmpty()) {
-            QFont font = painter.font();
-            font.setPixelSize(qMax(16, FONT_MSG));
-            painter.setFont(font);
-            QRect notice(0, 0, width(), qMax(36, FONT_MSG * 2));
-            notice.moveBottom(height() - GAP);
-            painter.fillRect(notice, Qt::white);
-            painter.setPen(Qt::black);
-            painter.drawText(notice, Qt::AlignCenter, m_brightnessNotice);
-        }
+
     }
 
     bool event(QEvent *e) override {
@@ -4683,6 +4695,20 @@ protected:
     bool eventFilter(QObject *obj, QEvent *e) override {
         if (!isVisible()) return false;
         const QEvent::Type t = e->type();
+        if (t == QEvent::Show && obj->isWidgetType() && obj != this) {
+            QWidget *shown = static_cast<QWidget *>(obj);
+            if (!isAncestorOf(shown) && !m_usbProbePending) {
+                m_usbProbePending = true;
+                QTimer::singleShot(0, this, [this]() {
+                    m_usbProbePending = false;
+                    if (isVisible() && usbPluggedInViewVisible()) setupLifecycleSignals();
+                });
+            }
+        }
+        if (t == QEvent::TouchBegin && usbPluggedInViewVisible()) {
+            setupLifecycleSignals();
+            return false;
+        }
         if (!(t == QEvent::TouchBegin || t == QEvent::TouchUpdate
               || t == QEvent::TouchEnd || t == QEvent::TouchCancel)
             || obj == this || !obj->isWidgetType())
@@ -4724,6 +4750,7 @@ private:
         m_image = image;
         m_scaledPixmap = QPixmap();
         placeTopBar();
+        screenTrace("action", "image-viewer", direction > 0 ? "next-image" : "previous-image");
         update();
     }
 
@@ -4753,11 +4780,16 @@ private:
         const QPoint p = pts.isEmpty() ? QPoint() : mapFromGlobal(pts.first().screenPos().toPoint());
 
         const bool onImage = !isTopBarVisible() || !m_topBar->geometry().contains(p);
-        if (m_edgeBrightness.touch(t, p, pts.size(), size(), onImage, [this](int level) {
-                m_brightnessNotice = u8("Яркость: %1%").arg(level);
-                m_brightnessNoticeTimer.start(1500);
-                update();
-            })) {
+        if (t == QEvent::TouchBegin) m_swipeDirection = 0;
+        if ((t == QEvent::TouchUpdate || t == QEvent::TouchEnd) && m_touchActive && m_swipeImage && pts.size() == 1) {
+            const QPoint d = p - m_pressPos;
+            if (!m_swipeDirection && qAbs(d.x()) > SWIPE_PX && qAbs(d.x()) >= qAbs(d.y())) {
+                m_swipeDirection = d.x() < 0 ? 1 : -1;
+                m_edgeBrightness.cancel();
+            }
+        }
+        if (m_edgeBrightness.touch(t, p, pts.size(), size(), onImage && p.x() <= width() * 0.07,
+                [](int) { screenTrace("action", "image-viewer", "brightness-committed"); })) {
             m_touchActive = false;
             if (m_touchBtn) { m_touchBtn->setDown(false); m_touchBtn = nullptr; }
             e->accept();
@@ -4800,9 +4832,8 @@ private:
                 break;
             }
             const QPoint delta = p - m_pressPos;
-            if (m_swipeImage && !pts.isEmpty() && qAbs(delta.x()) > SWIPE_PX
-                && qAbs(delta.x()) > qAbs(delta.y())) {
-                stepImage(delta.x() < 0 ? 1 : -1);
+            if (m_swipeDirection) {
+                stepImage(m_swipeDirection);
                 break;
             }
             if (!m_moved && !pts.isEmpty() && delta.manhattanLength() <= SWIPE_PX) {
@@ -4827,8 +4858,7 @@ private:
     }
 
     EdgeBrightness m_edgeBrightness{this};
-    QTimer m_brightnessNoticeTimer;
-    QString m_brightnessNotice;
+    int m_swipeDirection = 0;
     QString m_path;
     QString m_fileName;
     QImage m_image;
@@ -4836,6 +4866,7 @@ private:
     QStringList m_images;
     int m_imageIndex = 0;
     bool m_swipeImage = false;
+    bool m_usbProbePending = false;
     QPixmap m_scaledPixmap;
     QSize m_cachedSize;
     int m_barHeight = 72;
@@ -4907,6 +4938,7 @@ static const SetItem SET_ITEMS[] = {
     { "allow_kobo_session", "Разрешить изменение .kobo", S_BOOL, 0, 0, 1, 0 },
     { "trash_enabled", "Перемещать удалённое в корзину", S_BOOL, 0, 0, 1, 0 },
     { "logging_enabled", "Записывать журнал отладки", S_BOOL, 0, 0, 1, 0 },
+    { "screen_logging_enabled", "Записывать журнал экрана", S_BOOL, 0, 0, 1, 0 },
     { "sleep_logging_enabled", "Записывать журнал сна", S_BOOL, 0, 0, 1, 0 },
     { "show_hidden",   "Показывать скрытые файлы", S_BOOL, 0, 0, 1, 0 },
     { "open_books",    "Открывать книги в читалке", S_BOOL, 0, 0, 1, 0 },
@@ -5324,6 +5356,8 @@ public:
         m_prev->setLargePlainIcon(true); m_next->setLargePlainIcon(true);
         m_pageLabel = new QPushButton(m_nav);
         m_pageLabel->setFocusPolicy(Qt::NoFocus);
+        m_pageLabel->setFixedHeight(chromeHeight);
+        m_pageLabel->setAttribute(Qt::WA_AcceptTouchEvents);
         m_pageLabel->setStyleSheet(u8("QPushButton{border:0;background:white;color:black;padding:0;}"));
         connect(m_pageLabel, &QPushButton::clicked, this, [this]() { openPageJump(); });
         m_pageLabel->setFont(footerFont);
@@ -5462,6 +5496,12 @@ protected:
     bool eventFilter(QObject *obj, QEvent *e) override {
         const QEvent::Type t = e->type();
         if (t == QEvent::ApplicationDeactivate) { setTouchButton(nullptr); cancelBrightness(); }
+        if (t == QEvent::Paint && g_screenLoggingEnabled.load()) {
+            if (m_list && obj == m_list->viewport())
+                traceFullPaint("browser-list", m_list->viewport(), static_cast<QPaintEvent *>(e));
+            if (m_settingsScroll && obj == m_settingsScroll->viewport())
+                traceFullPaint("settings-viewport", m_settingsScroll->viewport(), static_cast<QPaintEvent *>(e));
+        }
         if (m_list && obj == m_list->viewport() && t == QEvent::Resize) m_pageTimer.start(0);
         if (m_settingsScroll && obj == m_settingsScroll->viewport() && t == QEvent::Resize) updateResetGeometry();
         if (!(t == QEvent::TouchBegin || t == QEvent::TouchUpdate || t == QEvent::TouchEnd
@@ -5798,7 +5838,7 @@ private:
         m_confirmYes->setEnabled(page >= 1 && page <= total);
     }
     void openPageJump() {
-        if (m_pageStarts.size() <= 2 || m_confirm->isVisible()) return;
+        if (m_pageStarts.size() < 2 || m_confirm->isVisible()) return;
         if (!m_pagePad) {
             m_pagePad = new QWidget(m_confirm);
             QGridLayout *keys = new QGridLayout(m_pagePad);
@@ -5819,6 +5859,7 @@ private:
         }
         m_pageInput.clear();
         m_pendingDelete = 12;
+        screenTrace("action", "browser", "open-page-keypad");
         updatePageJump();
         showConfirmation(QString(), u8("Перейти"));
     }
@@ -6969,6 +7010,7 @@ private:
     }
     void applyPage() {
         if (m_pageStarts.size() < 2) return;
+        screenTrace("action", "browser", "apply-page");
         m_pageIndex = qBound(0, m_pageIndex, int(m_pageStarts.size()) - 2);
         const int begin = m_pageStarts[m_pageIndex], end = m_pageStarts[m_pageIndex + 1];
         for (int i = 0; i < m_list->topLevelItemCount(); ++i) {
@@ -7374,6 +7416,7 @@ private:
                         : key == u8("hide_kobo_text") ? u8("Не добавлять файлы .txt, .log, .md, .json и .ini в библиотеку Kobo; в Kobrowse они открываются редактором.")
                         : key == u8("hide_kobo_dotfiles") ? u8("Не сканировать скрытые папки и файлы .*, кроме .kobo, .kobo-* (включая .kobo-images) и .adobe-digital-editions; прямой доступ сохраняется.")
                         : key == u8("logging_enabled") ? u8("Журнал операций; старые записи могут содержать личные данные.")
+                        : key == u8("screen_logging_enabled") ? u8("Записывает полные перерисовки областей Qt и связанные действия в screen.log.")
                         : key == u8("sleep_logging_enabled") ? u8("Отдельный журнал сна; может содержать имена модулей. Включается независимо.") : QString();
                     if (!hint.isEmpty()) {
                         QLabel *description = new QLabel(hint, line); description->setWordWrap(true);
@@ -7610,7 +7653,7 @@ private:
                 const QString key = QString::fromLatin1(SET_ITEMS[i].key);
                 shown = key == u8("trash_enabled")
                     ? (enabled ? u8("включена") : u8("отключена"))
-                    : (key == u8("logging_enabled") || key == u8("sleep_logging_enabled"))
+                    : (key == u8("logging_enabled") || key == u8("sleep_logging_enabled") || key == u8("screen_logging_enabled"))
                         ? (enabled ? u8("включён") : u8("выключен"))
                         : key == u8("archive_screenshots")
                         ? (enabled ? u8("отдельная папка") : u8("штатная папка"))

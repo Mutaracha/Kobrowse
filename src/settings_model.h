@@ -28,7 +28,7 @@ inline SettingGroup settingGroup(const QString &key) {
         {"open_books", GroupBooks},
         {"hide_kobo_images", GroupIndexing}, {"hide_kobo_text", GroupIndexing}, {"hide_kobo_dotfiles", GroupIndexing},
         {"logging_enabled", GroupLogging},
-        {"sleep_logging_enabled", GroupLogging},
+        {"sleep_logging_enabled", GroupLogging}, {"screen_logging_enabled", GroupLogging},
         {"list_pt", GroupListFont}, {"text_pt", GroupListFont}, {"list_font", GroupListFont}
     };
     for (const Mapping &m : map) if (key == QLatin1String(m.key)) return m.group;

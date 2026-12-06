@@ -230,7 +230,9 @@ class SettingsUiTest {
         require(w.m_countLabel->x() == countX && w.m_countLabel->width() == countWidth, "three-digit count table stays fixed");
         w.m_fileCount = 999999; w.updatePageInfo(); QApplication::processEvents();
         require(w.m_countLabel->width() > countWidth, "larger counts expand without clipping");
-        w.m_pageLabel->click();
+        const QPoint pageTap = w.m_pageLabel->mapTo(&w, w.m_pageLabel->rect().center());
+        touch(w, QEvent::TouchBegin, pageTap);
+        touch(w, QEvent::TouchEnd, pageTap);
         require(w.m_confirm->isVisible() && w.m_pagePad->isVisible() && !w.m_confirmYes->isEnabled(),
                 "page counter opens numeric card with empty input disabled");
         for (QPushButton *key : w.m_pagePad->findChildren<QPushButton *>()) {
@@ -240,6 +242,11 @@ class SettingsUiTest {
                 "numeric keypad accepts a valid page");
         w.m_confirmYes->click();
         require(!w.m_confirm->isVisible() && w.m_pageIndex == 1, "confirm jumps to page two");
+        w.m_pageStarts.assign(2, 0); w.m_pageIndex = 0;
+        w.updatePageInfo();
+        w.m_pageLabel->click();
+        require(w.m_confirm->isVisible(), "single page counter opens numeric card");
+        w.m_confirmNo->click();
         w.m_pageStarts = originalPages; w.m_pageIndex = originalIndex;
         w.m_fileCount = oldFiles; w.m_dirCount = oldDirs; w.updatePageInfo();
         // Сообщение не исчезает само: его снимает только новое касание.
@@ -1050,13 +1057,16 @@ class SettingsUiTest {
                     && g_imageViewer->m_topBar->geometry().width() == g_imageViewer->width(),
                     "tapping fullscreen image reveals Search-styled top bar");
 
-            const auto swipeImage = [&](int dx) {
+            const auto swipeImage = [&](int dx, bool emptyRelease = false) {
                 const QPoint end = centerGlobal + QPoint(dx, 0);
                 dispatchTouch(g_imageViewer.data(), QEvent::TouchBegin, centerGlobal);
                 dispatchTouch(g_imageViewer.data(), QEvent::TouchUpdate, end);
-                dispatchTouch(g_imageViewer.data(), QEvent::TouchEnd, end);
+                if (emptyRelease) {
+                    QTouchEvent release(QEvent::TouchEnd, nullptr, Qt::NoModifier, Qt::TouchPointReleased);
+                    g_imageViewer->handleTouch(&release);
+                } else dispatchTouch(g_imageViewer.data(), QEvent::TouchEnd, end);
             };
-            swipeImage(-(SWIPE_PX + 10));
+            swipeImage(-(SWIPE_PX + 10), true);
             require(g_imageViewer->m_path == nextImage && g_imageViewer->isTopBarVisible()
                     && g_imageViewer->m_titleLabel->text().startsWith(QString::fromUtf8("2 / 2")),
                     "left swipe loads neighbor and updates counter without toggling the top bar");
