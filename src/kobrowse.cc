@@ -76,7 +76,7 @@
 #include "sleep_lifecycle.h"
 #include "firmware_version.h"
 #include "file_policy.h"
-#include "screenshot_archive.h"
+#include "screenshot_path.h"
 #include "file_dates.h"
 #include "file_mutations.h"
 #include "paste_batch.h"
@@ -138,8 +138,8 @@ static int     SEARCH_LIST_PX = 42;
 static QString SEARCH_LIST_FONT;
 static bool    SHOW_HIDDEN = true, TRASH_ENABLED = true, ALLOW_ADDS = false, OPEN_BOOKS = true;
 static bool    USE_NATIVE_KEYBOARD = true;
-static bool g_archiveScreenshots = false;
-static void updateScreenshotArchive();
+static std::atomic<bool> g_redirectScreenshots(false);
+static QString (*g_originalScreenshotPath)(void *) = nullptr;
 static bool    HIDE_KOBO_IMAGES = true, HIDE_KOBO_TEXT = true, HIDE_KOBO_DOTFILES = true;
 
 // Ключи настроек kobrowse.json: имя, значение по умолчанию, пояснение
@@ -154,7 +154,7 @@ static const CfgKey CFG_KEYS[] = {
     { "logging_enabled", "0",           "Журнал отладки: 1 — включён, 0 — выключен. Старые записи могут содержать личные данные." },
     { "sleep_logging_enabled", "0",     "Отдельный журнал сна и standby; записи могут содержать сведения о модулях." },
     { "show_hidden",   "1",             "Скрытые файлы и папки: 1 — показывать, 0 — скрывать." },
-    { "archive_screenshots", "0", "Перемещать новые штатные скриншоты в kobrowse_scr." },
+    { "archive_screenshots", "0", "Сохранять новые штатные скриншоты сразу в kobrowse_scr." },
     { "use_native_keyboard", "1",      "Клавиатура: 1 — системная Kobo, 0 — собственная Kobrowse." },
     { "open_books",    "1",             "Открытие книг: 1 — открывать в читалке, 0 — не открывать." },
     { "hide_kobo_images", "1",          "Индексация Kobo: 1 — скрывать изображения, 0 — не скрывать." },
@@ -522,8 +522,7 @@ static void loadConfig() {
     ALLOW_ADDS = num("allow_adds_edit", 0, 0, 1) != 0;
     HIDE_KOBO_IMAGES = num("hide_kobo_images", 1, 0, 1) != 0;
     HIDE_KOBO_TEXT = num("hide_kobo_text", 1, 0, 1) != 0;
-    g_archiveScreenshots = num("archive_screenshots", 0, 0, 1) != 0;
-    updateScreenshotArchive();
+    g_redirectScreenshots.store(num("archive_screenshots", 0, 0, 1) != 0);
     USE_NATIVE_KEYBOARD = num("use_native_keyboard", 1, 0, 1) != 0;
     HIDE_KOBO_DOTFILES = num("hide_kobo_dotfiles", 1, 0, 1) != 0;
     setNickelIndexFilterOptions(HIDE_KOBO_IMAGES, HIDE_KOBO_TEXT, HIDE_KOBO_DOTFILES);
@@ -7368,7 +7367,7 @@ private:
                         : key == u8("allow_adds_edit") ? u8("Изменение файлов приложений может нарушить их работу.")
                         : key == u8("show_hidden") ? u8("Показывать имена, начинающиеся с точки.")
                         : key == u8("trash_enabled") ? u8("При выключенной корзине файлы удаляются безвозвратно после подтверждения.")
-                        : key == u8("archive_screenshots") ? u8("Штатные скриншоты включаются отдельно. Новые снимки перемещаются в kobrowse_scr.")
+                        : key == u8("archive_screenshots") ? u8("Штатные скриншоты включаются отдельно. Nickel сохраняет снимки сразу в kobrowse_scr, если доступен перехват.")
                         : key == u8("use_native_keyboard") ? u8("Использовать клавиатуру Kobo в поиске и редакторе. Если выключено — клавиатура Kobrowse.")
                         : key == u8("open_books") ? u8("Открывать книги по нажатию в списке файлов и поиске.")
                         : key == u8("hide_kobo_images") ? u8("Не добавлять изображения (JPG, PNG, GIF, BMP, TIFF, WebP, SVG) в библиотеку Kobo; в Kobrowse они остаются видны.")
@@ -7614,7 +7613,7 @@ private:
                     : (key == u8("logging_enabled") || key == u8("sleep_logging_enabled"))
                         ? (enabled ? u8("включён") : u8("выключен"))
                         : key == u8("archive_screenshots")
-                        ? (enabled ? u8("перемещать") : u8("не перемещать"))
+                        ? (enabled ? u8("отдельная папка") : u8("штатная папка"))
                     : key == u8("use_native_keyboard")
                             ? (enabled ? u8("системная") : u8("собственная"))
                         : key == u8("open_books")
@@ -7925,21 +7924,8 @@ static void attachSleepWindow(QWidget *window) {
         sleeplog(connected ? u8("sleep: lifecycle connected")
                            : u8("sleep: lifecycle signals or native queries unavailable"));
 }
-static QPointer<ScreenshotArchive> g_screenshotArchive;
-static QAction *g_screenshotUsbResume = nullptr;
-static bool g_screenshotUsbBlocked = false;
-static bool g_screenshotSleeping = false;
-static void updateScreenshotArchive() {
-    if (g_archiveScreenshots && !g_screenshotUsbBlocked && !g_screenshotSleeping && !usbPluggedInViewVisible()) {
-        if (!g_screenshotArchive)
-            g_screenshotArchive = new ScreenshotArchive(u8(KOBROWSE_ROOT), QCoreApplication::instance());
-        g_screenshotArchive->start();
-    } else if (g_screenshotArchive) g_screenshotArchive->stop();
-}
 static bool g_lifecycleStopLogged = false;
 static void closeForLifecycle(bool usbSignal) {
-    if (usbSignal) g_screenshotUsbBlocked = true;
-    if (g_screenshotArchive) g_screenshotArchive->stop();
     // При USB просим фоновые потоки остановиться в безопасной точке и закрываем
     // окна только после их выхода и очистки временных файлов. Сон обрабатывается
     // отдельно: сигнал лишь запрашивает отмену и не ждёт worker.
@@ -7993,8 +7979,6 @@ static void initSleepLifecycle() {
     // Пробуждение отмечается даже без окон: иначе сон виден только началом, и
     // по журналу не сказать, сколько устройство проспало посреди работы Kobalt.
     g_sleepLifecycle->woke = []() {
-        g_screenshotSleeping = false;
-        updateScreenshotArchive();
         if (isSleepLoggingEnabled())
             sleeplog(u8("sleep: resumed; slots=%1; %2").arg(describeCanSuspendSlots()).arg(standbyState()));
     };
@@ -8003,8 +7987,6 @@ static void initSleepLifecycle() {
             sleeplog(u8("sleep: restored after native views closed; slots=%1").arg(describeCanSuspendSlots()));
     };
     g_sleepLifecycle->willSleep = []() {
-        g_screenshotSleeping = true;
-        updateScreenshotArchive();
         // Реальный уход в сон отмечается рядом с последним решением canSuspend:
         // так видно, спрашивал ли Nickel вообще и что ему ответили.
         if (isSleepLoggingEnabled()) {
@@ -8042,19 +8024,6 @@ static void setupLifecycleSignals() {
         // AutoConnection вызывает слот синхронно на потоке GUI без постановки
         // в конец очереди событий, как делал QTimer::start().
         QObject::connect(p, SIGNAL(plugged()), usbAction, SLOT(trigger()), Qt::AutoConnection);
-        if (!g_screenshotUsbResume) {
-            g_screenshotUsbResume = new QAction(QCoreApplication::instance());
-            QObject::connect(g_screenshotUsbResume, &QAction::triggered, []() {
-                // Re-arm only when the volume is back, not while USB events are being delivered.
-                QTimer::singleShot(1500, QCoreApplication::instance(), []() {
-                    if (!usbPluggedInViewVisible()) {
-                        g_screenshotUsbBlocked = false;
-                        updateScreenshotArchive();
-                    }
-                });
-            });
-        }
-        QObject::connect(p, SIGNAL(unplugged()), g_screenshotUsbResume, SLOT(trigger()), Qt::AutoConnection);
     }
     // PlugWorkflowManager испускает aboutToConnect() перед передачей тома по USB
     // (и при диалоге, и при включённом Авто USB).
@@ -8407,8 +8376,7 @@ static int kobrowse_init() {
         tryBindSleepLifecycle(true);
         QJsonObject config;
         if (!usbPluggedInViewVisible() && configRead(config, true))
-            g_archiveScreenshots = configOptionEnabledDefault(config, u8("archive_screenshots"), false);
-        updateScreenshotArchive();
+            g_redirectScreenshots.store(configOptionEnabledDefault(config, u8("archive_screenshots"), false));
     });
     startupBind->start();
     // inotify на /tmp — основной путь; таймер раз в 700 мс — страховка от пропущенного сигнала
@@ -8622,7 +8590,20 @@ static struct nh_info kobrowse_info = {
     .failsafe_delay = 10,
 };
 
-static struct nh_hook  kobrowse_hook[]  = { {0} };
+// A C-linkage symbol with the same C++ QString return ABI and explicit this
+// argument as ScreenshotMaker::fileName(). The native function still owns the
+// counter; Nickel checks existence and saves using the returned path.
+extern "C" __attribute__((visibility("default"))) QString kobrowse_screenshot_path(void *maker) {
+    const QString original = g_originalScreenshotPath ? g_originalScreenshotPath(maker) : QString();
+    return screenshotPathInFolder(original, u8(KOBROWSE_ROOT), g_redirectScreenshots.load());
+}
+
+static struct nh_hook kobrowse_hook[] = {
+    { .sym = "_ZN15ScreenshotMaker8fileNameEv", .sym_new = "kobrowse_screenshot_path",
+      .lib = "libnickel.so.1.0.0", .out = nh_symoutptr(g_originalScreenshotPath),
+      .desc = "Optional native screenshot directory", .optional = true },
+    {0},
+};
 static struct nh_dlsym kobrowse_dlsym[] = {
     { .name = "_ZN20MainWindowController14sharedInstanceEv",
       .out = nh_symoutptr(MWC_sharedInstance), .desc = "", .optional = true },

@@ -461,31 +461,26 @@ class SettingsUiTest {
         g_win.clear(); testBookOpener = std::function<bool(const QString &, bool, QString &)>();
         OPEN_BOOKS = savedMode; QFile::remove(path);
     }
-    static void testScreenshotArchive() {
+    static void testScreenshotPath() {
         QTemporaryDir dir;
         require(dir.isValid(), "screenshot fixture root");
-        const QString old = dir.filePath("screen_002.png");
-        const QString fresh = dir.filePath("screen_001.png");
-        const QString dest = dir.filePath("kobrowse_scr/screen_001.png");
-        QImage png(8, 8, QImage::Format_RGB32);
-        png.fill(Qt::black);
-        require(png.save(old, "PNG"), "save preexisting screenshot fixture");
-        ScreenshotArchive archive(dir.path());
-        archive.start();
-        require(png.save(fresh, "PNG"), "save fresh screenshot fixture");
-        QApplication::processEvents();
-        require(QFile::exists(old) && !QFile::exists(fresh) && QFile::exists(dest),
-                "archive moves only new screenshot");
-        png.fill(Qt::white);
-        require(png.save(fresh, "PNG"), "save repeated screenshot index");
-        QApplication::processEvents();
-        require(QImage(dest).pixel(0, 0) == qRgb(0, 0, 0)
-                && QFile::exists(dir.filePath("kobrowse_scr/screen_001-2.png")),
-                "archive preserves previous screenshot on collision");
-        archive.stop();
-        require(png.save(fresh, "PNG"), "save screenshot while archive stopped");
-        QApplication::processEvents();
-        require(QFile::exists(fresh), "stopped archive leaves screenshot in root");
+        const QString original = dir.filePath("screen_001.png");
+        const QString target = dir.filePath("kobrowse_scr/screen_001.png");
+        require(screenshotPathInFolder(original, dir.path(), false) == original
+                && !QFileInfo::exists(dir.filePath("kobrowse_scr")), "disabled hook leaves original path and volume alone");
+        const QString other = dir.filePath("other.png");
+        require(screenshotPathInFolder(other, dir.path(), true) == other, "unexpected template is not redirected");
+        QFile obstruction(dir.filePath("kobrowse_scr"));
+        require(obstruction.open(QIODevice::WriteOnly), "create directory obstruction");
+        obstruction.close();
+        require(screenshotPathInFolder(original, dir.path(), true) == original, "blocked destination falls back");
+        require(obstruction.remove(), "remove directory obstruction");
+        require(screenshotPathInFolder(original, dir.path(), true) == target, "redirect creates folder and preserves index");
+        QFile occupied(target);
+        require(occupied.open(QIODevice::WriteOnly), "create occupied index");
+        occupied.close();
+        require(screenshotPathInFolder(original, dir.path(), true) == target,
+                "the existing path is still returned so Nickel can check its occupancy");
     }
     static void testLibraryRescanAndOpenBook() {
         QWidget host; host.resize(768, 1024); host.show();
@@ -3358,7 +3353,7 @@ public:
         w.close(); require(!w.m_allowKobo, "exit immediately revokes permission");
         KobrowseWindow fresh(nullptr);
         require(!fresh.m_allowKobo, "new browser starts without kobo permission");
-        testScreenshotArchive(); testSuccessfulBookHandoff(); testLibraryRescanAndOpenBook(); testMinimumFirmwareEnforcement();
+        testScreenshotPath(); testSuccessfulBookHandoff(); testLibraryRescanAndOpenBook(); testMinimumFirmwareEnforcement();
         testTextEditorAndCreateTextFile(); testCloseBrowserLibraryRescanPrompt();
         testExitCleanup(); testPendingWorkLifecycle(); testRunningWorkLifecycleOrdering();
     }
