@@ -245,8 +245,7 @@ class SettingsUiTest {
         w.m_pageStarts.assign(2, 0); w.m_pageIndex = 0;
         w.updatePageInfo();
         w.m_pageLabel->click();
-        require(w.m_confirm->isVisible(), "single page counter opens numeric card");
-        w.m_confirmNo->click();
+        require(!w.m_confirm->isVisible(), "single page counter does not open numeric card");
         w.m_pageStarts = originalPages; w.m_pageIndex = originalIndex;
         w.m_fileCount = oldFiles; w.m_dirCount = oldDirs; w.updatePageInfo();
         // Сообщение не исчезает само: его снимает только новое касание.
@@ -900,6 +899,26 @@ class SettingsUiTest {
                 }
             }
         }
+        {
+            CodeTextEdit *ce = g_editor->m_editor;
+            const QPoint counter = g_editor->m_pageLabel->mapToGlobal(g_editor->m_pageLabel->rect().center());
+            dispatchTouch(g_editor->m_pageLabel, QEvent::TouchBegin, counter);
+            dispatchTouch(g_editor->m_pageLabel, QEvent::TouchEnd, counter);
+            require(g_editor->m_pageJumpOpen && g_editor->m_confirm->isVisible(), "editor counter opens compact numeric card on tap");
+            require(g_editor->m_confirmText->text().contains("<u>"), "page input has an underlined field");
+            for (QPushButton *key : g_editor->m_pagePad->findChildren<QPushButton *>()) {
+                if (key->text() == QString::fromLatin1("2")) { key->click(); break; }
+            }
+            g_editor->m_confirmYes->click();
+            require(ce->currentPageIndex() == 1 && !g_editor->m_confirm->isVisible(), "editor jumps to requested page");
+            const int anchor = ce->cursorForPosition(QPoint(0, 2)).position();
+            require(anchor > 0, "page two starts after the beginning of the source");
+            g_editor->setEditMode(true);
+            QApplication::processEvents();
+            require(ce->textCursor().position() == anchor && ce->cursorRect().intersects(ce->viewport()->rect()),
+                    "edit mode anchors the visible source page instead of resetting to the start");
+        }
+
         g_editor->close();
         QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
 

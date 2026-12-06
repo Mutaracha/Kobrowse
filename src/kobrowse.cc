@@ -1948,11 +1948,12 @@ static ConfirmationCardUi buildConfirmationCard(QWidget *parent, const QFont &te
     return ui;
 }
 
-static void placeConfirmationCard(QWidget *owner, QWidget *card) {
+static void placeConfirmationCard(QWidget *owner, QWidget *card, bool compact = false) {
     if (!owner || !card) return;
     const int margin = qMax(16, GAP * 2);
     const int availableW = qMax(1, owner->width() - 2 * margin);
-    const int preferredW = qMax(qRound(380 * SCREEN_DPI / 300.0), qRound(owner->width() * 0.78));
+    const int preferredW = compact ? qMax(210, qRound(310 * SCREEN_DPI / 300.0))
+                                   : qMax(qRound(380 * SCREEN_DPI / 300.0), qRound(owner->width() * 0.78));
     const int w = qMin(availableW, qMax(240, preferredW));
     card->setFixedWidth(w);
     card->adjustSize();
@@ -1961,6 +1962,37 @@ static void placeConfirmationCard(QWidget *owner, QWidget *card) {
                            ? card->layout()->heightForWidth(w)
                            : card->sizeHint().height());
     card->setGeometry((owner->width() - w) / 2, (owner->height() - h) / 2, w, h);
+}
+
+static QWidget *buildPageKeypad(QWidget *card, const QFont &font, QString &input,
+                                const std::function<void()> &changed) {
+    QWidget *pad = new QWidget(card);
+    QGridLayout *keys = new QGridLayout(pad);
+    keys->setContentsMargins(0, 0, 0, 0);
+    keys->setSpacing(qMax(3, GAP / 2));
+    for (int i = 0; i < 11; ++i) {
+        const QString label = i == 10 ? u8("⌫") : QString::number((i + 1) % 10);
+        QPushButton *key = new QPushButton(label, pad);
+        key->setFont(font);
+        key->setMinimumHeight(qMax(30, qRound(BTN_HEIGHT * .72)));
+        key->setFocusPolicy(Qt::NoFocus);
+        keys->addWidget(key, i / 3, i % 3);
+        QObject::connect(key, &QPushButton::clicked, pad, [&input, changed, i, label]() {
+            if (i == 10) input.chop(1);
+            else if (input.size() < 9) input += label;
+            changed();
+        });
+    }
+    static_cast<QVBoxLayout *>(card->layout())->insertWidget(1, pad);
+    return pad;
+}
+
+static void updatePageKeypad(QLabel *text, QPushButton *go, const QString &input, int total) {
+    const int page = input.toInt();
+    // Only fixed text and numeric key input are inserted into this markup.
+    text->setText(u8("Страница (1–%1): <u>%2</u>")
+                  .arg(total).arg(input.isEmpty() ? u8("&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;") : input));
+    go->setEnabled(page >= 1 && page <= total);
 }
 
 class SearchWindow : public QWidget {
@@ -3047,7 +3079,6 @@ public:
         connect(this, &QTextEdit::cursorPositionChanged, this, [this]() {
             if (!m_updatingLayout && m_editMode) {
                 m_gutter->update();
-                screenTrace("action", "editor", "cursor-moved");
                 viewport()->update();
                 QTimer::singleShot(0, this, [this]() {
                     if (!m_updatingLayout && m_editMode) ensureWholeCursorLineVisible();
@@ -3149,7 +3180,6 @@ public:
         const int editInset = editMode ? qMax(7, qRound(9 * SCREEN_DPI / 300.0)) : 0;
         if (qRound(document()->documentMargin()) != editInset)
             document()->setDocumentMargin(editInset);
-        screenTrace("action", "editor", editMode ? "edit-layout" : "view-pagination");
         updateGutterMetrics();
 
         if (editMode || !isVisible() || viewport()->width() < 120 || viewport()->height() < 60) {
@@ -3306,7 +3336,6 @@ protected:
     }
 
     void paintEvent(QPaintEvent *e) override {
-        traceFullPaint("editor-viewport", viewport(), e);
         QTextEdit::paintEvent(e);
         const int vpW = viewport()->width();
         const int vpH = viewport()->height();
@@ -3328,13 +3357,12 @@ protected:
             mask.fillRect(0, clipBottom, vpW, vpH - clipBottom, Qt::white);
         if (m_editMode && hasFocus() && !textCursor().hasSelection()) {
             const QRect caret = cursorRect();
-            const int wing = qMax(2, caret.height() / 11);
-            const int cap = QFontMetrics(font()).tightBoundingRect(QLatin1String("H")).height();
-            const int caretHeight = qBound(1, cap + qMax(3, caret.height() / 10), qMax(1, caret.height()));
+            const int wing = qMax(2, caret.height() / 9);
+            const int overhang = qMax(1, caret.height() / 16);
             const int x = caret.left();
-            mask.setPen(QPen(Qt::black, qMax(1, qRound(2.0 * SCREEN_DPI / 300.0))));
-            const int top = qBound(0, caret.center().y() - caretHeight / 2, qMax(0, vpH - caretHeight));
-            const int bottom = top + caretHeight - 1;
+            mask.setPen(QPen(Qt::black, qMax(2, qRound(3.0 * SCREEN_DPI / 300.0))));
+            const int top = caret.top() - overhang;
+            const int bottom = caret.bottom() + overhang;
             mask.drawLine(x, top, x, bottom);
             mask.drawLine(x - wing, top, x + wing, top);
             mask.drawLine(x - wing, bottom, x + wing, bottom);
@@ -3642,10 +3670,14 @@ public:
         connect(m_prevPage, &QPushButton::clicked, this, [this]() { turnPage(-1); });
         foot->addWidget(m_prevPage);
 
-        m_pageLabel = new QLabel(u8("1 / 1"), m_footer);
+        m_pageLabel = new QPushButton(u8("1 / 1"), m_footer);
+        m_pageLabel->setFocusPolicy(Qt::NoFocus);
+        m_pageLabel->setFixedHeight(navBtnSize);
+        m_pageLabel->setAttribute(Qt::WA_AcceptTouchEvents);
+        m_pageLabel->setStyleSheet(u8("QPushButton{border:0;background:white;color:black;padding:0;}"));
+        connect(m_pageLabel, &QPushButton::clicked, this, [this]() { openPageJump(); });
         m_pageLabel->setObjectName(u8("textEditorPage"));
         m_pageLabel->setFont(fSmall);
-        m_pageLabel->setAlignment(Qt::AlignCenter);
         foot->addWidget(m_pageLabel);
 
         m_nextPage = new ChromeButton(I_CHEV_DOWN, QString(), m_footer);
@@ -3726,10 +3758,18 @@ public:
         connect(m_confirmNo, &QPushButton::clicked, this, [this]() {
             m_confirm->hide();
             m_confirmShade->hide();
+            m_pageJumpOpen = false;
         });
         connect(m_confirmYes, &QPushButton::clicked, this, [this]() {
             m_confirm->hide();
             m_confirmShade->hide();
+            if (m_pageJumpOpen) {
+                m_pageJumpOpen = false;
+                const int page = m_pageInput.toInt();
+                if (page >= 1 && page <= m_editor->pageCount()) m_editor->goToPage(page - 1);
+                updatePagination();
+                return;
+            }
             m_dirty = false;
             close();
         });
@@ -3766,6 +3806,9 @@ public:
             m_dirty = (m_rawText != m_savedText);
         }
         if (m_dirty) {
+            m_pageJumpOpen = false;
+            if (m_pagePad) m_pagePad->hide();
+            m_confirmYes->setEnabled(true);
             m_confirmText->setText(u8("В файле «%1» есть несохранённые изменения.\nЗакрыть без сохранения?")
                                    .arg(QFileInfo(m_path).fileName()));
             m_confirmNo->setText(u8("Отмена"));
@@ -3808,6 +3851,9 @@ public:
     void setEditMode(bool enable) {
         if (m_readOnly) enable = false;
         if (m_editMode == enable) return;
+        // Raw view and editor share character offsets, including wrapped lines.
+        const int sourceAnchor = m_editor->lineNumbersVisible()
+            ? m_editor->cursorForPosition(QPoint(0, 2)).position() : 0;
         if (!enable && m_editor) {
             m_rawText = m_editor->toPlainText();
             m_dirty = (m_rawText != m_savedText);
@@ -3820,10 +3866,14 @@ public:
             m_editor->setReadOnly(false);
             refreshDocumentContent(false);
             QTextCursor cur = m_editor->textCursor();
-            cur.movePosition(QTextCursor::Start);
+            cur.setPosition(qBound(0, sourceAnchor, m_editor->document()->characterCount() - 1));
             m_editor->setTextCursor(cur);
             activateEditorKeyboard();
             m_editor->rebuildPagination(true);
+            layout()->activate();
+            QScrollBar *scroll = m_editor->verticalScrollBar();
+            const int topInset = qRound(m_editor->document()->documentMargin());
+            scroll->setValue(scroll->value() + m_editor->cursorRect(cur).top() - topInset);
         } else {
             deactivateEditorKeyboard();
             m_editor->setReadOnly(true);
@@ -3896,7 +3946,7 @@ protected:
         QWidget::resizeEvent(e);
         if (m_confirm && m_confirm->isVisible()) {
             m_confirmShade->setGeometry(rect());
-            placeConfirmationCard(this, m_confirm);
+            placeConfirmationCard(this, m_confirm, m_pageJumpOpen);
         }
         if (m_editMode) {
             if (m_nativeActive && m_nativeKeyboard) {
@@ -4035,6 +4085,23 @@ private:
         m_pageLabel->setText(u8("%1 / %2").arg(curIdx + 1).arg(totalPages));
         m_prevPage->setEnabled(curIdx > 0);
         m_nextPage->setEnabled(curIdx + 1 < totalPages);
+    }
+
+    void openPageJump() {
+        if (m_editMode || m_editor->pageCount() <= 1 || m_confirm->isVisible()) return;
+        const auto update = [this]() {
+            updatePageKeypad(m_confirmText, m_confirmYes, m_pageInput, m_editor->pageCount());
+        };
+        if (!m_pagePad) m_pagePad = buildPageKeypad(m_confirm, m_confirmYes->font(), m_pageInput, update);
+        m_pageInput.clear();
+        m_pageJumpOpen = true;
+        m_pagePad->show();
+        m_confirmYes->setText(u8("Перейти"));
+        update();
+        m_confirmShade->setGeometry(rect());
+        m_confirmShade->show(); m_confirmShade->raise();
+        placeConfirmationCard(this, m_confirm, true);
+        m_confirm->show(); m_confirm->raise();
     }
 
     void turnPage(int direction) {
@@ -4407,7 +4474,10 @@ private:
     QWidget *m_footer = nullptr;
     ChromeButton *m_prevPage = nullptr;
     ChromeButton *m_nextPage = nullptr;
-    QLabel *m_pageLabel = nullptr;
+    QPushButton *m_pageLabel = nullptr;
+    QWidget *m_pagePad = nullptr;
+    QString m_pageInput;
+    bool m_pageJumpOpen = false;
     QLabel *m_encodingLabel = nullptr;
     QWidget *m_nativeSpace = nullptr;
     NativeKeyboard *m_nativeKeyboard = nullptr;
@@ -4634,7 +4704,6 @@ public:
 
     void setTopBarVisible(bool visible) {
         if (!m_topBar) return;
-        screenTrace("action", "image-viewer", visible ? "show-title" : "hide-title");
         if (visible) {
             placeTopBar();
             m_topBar->show();
@@ -4671,8 +4740,7 @@ protected:
         placeTopBar();
     }
 
-    void paintEvent(QPaintEvent *event) override {
-        traceFullPaint("image-viewer", this, event);
+    void paintEvent(QPaintEvent *) override {
         QPainter painter(this);
         painter.fillRect(rect(), Qt::white);
         if (m_image.isNull() || width() <= 0 || height() <= 0) return;
@@ -4750,7 +4818,6 @@ private:
         m_image = image;
         m_scaledPixmap = QPixmap();
         placeTopBar();
-        screenTrace("action", "image-viewer", direction > 0 ? "next-image" : "previous-image");
         update();
     }
 
@@ -4789,7 +4856,7 @@ private:
             }
         }
         if (m_edgeBrightness.touch(t, p, pts.size(), size(), onImage && p.x() <= width() * 0.07,
-                [](int) { screenTrace("action", "image-viewer", "brightness-committed"); })) {
+                [](int) {})) {
             m_touchActive = false;
             if (m_touchBtn) { m_touchBtn->setDown(false); m_touchBtn = nullptr; }
             e->accept();
@@ -5496,7 +5563,8 @@ protected:
     bool eventFilter(QObject *obj, QEvent *e) override {
         const QEvent::Type t = e->type();
         if (t == QEvent::ApplicationDeactivate) { setTouchButton(nullptr); cancelBrightness(); }
-        if (t == QEvent::Paint && g_screenLoggingEnabled.load()) {
+        if (t == QEvent::Paint && g_screenLoggingEnabled.load() && isVisible()
+            && !g_search && !g_editor && !g_imageViewer) {
             if (m_list && obj == m_list->viewport())
                 traceFullPaint("browser-list", m_list->viewport(), static_cast<QPaintEvent *>(e));
             if (m_settingsScroll && obj == m_settingsScroll->viewport())
@@ -5816,7 +5884,7 @@ private:
     }
 
     void placeConfirmation() {
-        placeConfirmationCard(this, m_confirm);
+        placeConfirmationCard(this, m_confirm, m_pendingDelete == 12);
     }
     void showConfirmation(const QString &text = QString(),
                           const QString &yesText = u8("Да"),
@@ -5832,31 +5900,12 @@ private:
         m_confirm->show(); m_confirm->raise();
     }
     void updatePageJump() {
-        const int total = int(m_pageStarts.size()) - 1;
-        const int page = m_pageInput.toInt();
-        m_confirmText->setText(u8("Страница (1–%1): %2").arg(total).arg(m_pageInput));
-        m_confirmYes->setEnabled(page >= 1 && page <= total);
+        updatePageKeypad(m_confirmText, m_confirmYes, m_pageInput, int(m_pageStarts.size()) - 1);
     }
     void openPageJump() {
-        if (m_pageStarts.size() < 2 || m_confirm->isVisible()) return;
-        if (!m_pagePad) {
-            m_pagePad = new QWidget(m_confirm);
-            QGridLayout *keys = new QGridLayout(m_pagePad);
-            for (int i = 0; i < 11; ++i) {
-                const QString label = i == 10 ? u8("⌫") : QString::number((i + 1) % 10);
-                QPushButton *key = new QPushButton(label, m_pagePad);
-                key->setFont(m_confirmYes->font());
-                key->setMinimumHeight(qMax(32, BTN_HEIGHT));
-                key->setFocusPolicy(Qt::NoFocus);
-                keys->addWidget(key, i / 3, i % 3);
-                connect(key, &QPushButton::clicked, this, [this, i, label]() {
-                    if (i == 10) m_pageInput.chop(1);
-                    else if (m_pageInput.size() < 9) m_pageInput += label;
-                    updatePageJump();
-                });
-            }
-            static_cast<QVBoxLayout *>(m_confirm->layout())->insertWidget(1, m_pagePad);
-        }
+        if (m_pageStarts.size() <= 2 || m_confirm->isVisible()) return;
+        if (!m_pagePad)
+            m_pagePad = buildPageKeypad(m_confirm, m_confirmYes->font(), m_pageInput, [this]() { updatePageJump(); });
         m_pageInput.clear();
         m_pendingDelete = 12;
         screenTrace("action", "browser", "open-page-keypad");
@@ -7010,7 +7059,8 @@ private:
     }
     void applyPage() {
         if (m_pageStarts.size() < 2) return;
-        screenTrace("action", "browser", "apply-page");
+        if (isVisible() && !g_search && !g_editor && !g_imageViewer)
+            screenTrace("action", "browser", "apply-page");
         m_pageIndex = qBound(0, m_pageIndex, int(m_pageStarts.size()) - 2);
         const int begin = m_pageStarts[m_pageIndex], end = m_pageStarts[m_pageIndex + 1];
         for (int i = 0; i < m_list->topLevelItemCount(); ++i) {
@@ -7416,7 +7466,7 @@ private:
                         : key == u8("hide_kobo_text") ? u8("Не добавлять файлы .txt, .log, .md, .json и .ini в библиотеку Kobo; в Kobrowse они открываются редактором.")
                         : key == u8("hide_kobo_dotfiles") ? u8("Не сканировать скрытые папки и файлы .*, кроме .kobo, .kobo-* (включая .kobo-images) и .adobe-digital-editions; прямой доступ сохраняется.")
                         : key == u8("logging_enabled") ? u8("Журнал операций; старые записи могут содержать личные данные.")
-                        : key == u8("screen_logging_enabled") ? u8("Записывает полные перерисовки областей Qt и связанные действия в screen.log.")
+                        : key == u8("screen_logging_enabled") ? u8("Записывает полные перерисовки списка и настроек браузера в screen.log.")
                         : key == u8("sleep_logging_enabled") ? u8("Отдельный журнал сна; может содержать имена модулей. Включается независимо.") : QString();
                     if (!hint.isEmpty()) {
                         QLabel *description = new QLabel(hint, line); description->setWordWrap(true);
