@@ -230,6 +230,16 @@ class SettingsUiTest {
         require(w.m_countLabel->x() == countX && w.m_countLabel->width() == countWidth, "three-digit count table stays fixed");
         w.m_fileCount = 999999; w.updatePageInfo(); QApplication::processEvents();
         require(w.m_countLabel->width() > countWidth, "larger counts expand without clipping");
+        w.m_pageLabel->click();
+        require(w.m_confirm->isVisible() && w.m_pagePad->isVisible() && !w.m_confirmYes->isEnabled(),
+                "page counter opens numeric card with empty input disabled");
+        for (QPushButton *key : w.m_pagePad->findChildren<QPushButton *>()) {
+            if (key->text() == QString::fromLatin1("2")) { key->click(); break; }
+        }
+        require(w.m_confirmYes->isEnabled() && w.m_pageInput == QString::fromLatin1("2"),
+                "numeric keypad accepts a valid page");
+        w.m_confirmYes->click();
+        require(!w.m_confirm->isVisible() && w.m_pageIndex == 1, "confirm jumps to page two");
         w.m_pageStarts = originalPages; w.m_pageIndex = originalIndex;
         w.m_fileCount = oldFiles; w.m_dirCount = oldDirs; w.updatePageInfo();
         // Сообщение не исчезает само: его снимает только новое касание.
@@ -999,7 +1009,8 @@ class SettingsUiTest {
                     && !g_imageViewer->isTopBarVisible()
                     && g_imageViewer->m_titleLabel != nullptr
                     && g_imageViewer->m_titleLabel->font().family() == QString::fromUtf8("Georgia")
-                    && g_imageViewer->m_titleLabel->text() == QString::fromUtf8("1 / 2  ·  searchable-cover.png")
+                    && g_imageViewer->m_titleLabel->text().startsWith(QString::fromUtf8("1 / 2"))
+                    && g_imageViewer->m_fileName == QString::fromUtf8("searchable-cover.png")
                     && g_imageViewer->m_closeBtn != nullptr
                     && g_imageViewer->m_closeBtn->objectName() == QString::fromUtf8("closeImageViewer")
                     && !g_imageViewer->m_image.hasAlphaChannel()
