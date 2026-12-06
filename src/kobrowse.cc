@@ -576,6 +576,12 @@ static void traceFullPaint(const char *surface, const QWidget *widget, const QPa
     if (QRegion(widget->rect()).subtracted(event->region()).isEmpty())
         screenTrace("qt-full-paint", surface, "whole widget");
 }
+// Application filters also receive Nickel's events. Only identify explicitly
+// Kobrowse-owned surfaces; never infer ownership from the host window.
+static void traceSurfacePaint(QObject *target, QEvent *event, const QWidget *surface, const char *name) {
+    if (surface && target == surface && event->type() == QEvent::Paint && surface->isVisible())
+        traceFullPaint(name, surface, static_cast<QPaintEvent *>(event));
+}
 static void klog(const QString &msg) {
     if (!isGeneralLoggingEnabled()) return;
     appendLogLineToPath(u8(KOBROWSE_LOG), msg);
@@ -2355,6 +2361,13 @@ protected:
     bool event(QEvent *e) override { if (handleTouch(e)) return true; return QWidget::event(e); }
     bool eventFilter(QObject *obj, QEvent *e) override {
         if (!isVisible()) return false;
+        if (e->type() == QEvent::Paint && g_screenLoggingEnabled.load()) {
+            traceSurfacePaint(obj, e, this, m_rename ? "name-input" : "search");
+            traceSurfacePaint(obj, e, m_entryPanel, "name-input-card");
+            traceSurfacePaint(obj, e, m_list->viewport(), "search-results");
+            traceSurfacePaint(obj, e, m_kbBox, "search-keyboard");
+            traceSurfacePaint(obj, e, m_rescanCard.card, "search-confirmation");
+        }
         const QEvent::Type t = e->type();
         if (!(t == QEvent::TouchBegin || t == QEvent::TouchUpdate || t == QEvent::TouchEnd
               || t == QEvent::TouchCancel) || obj == this || !obj->isWidgetType()) return false;
@@ -3858,6 +3871,7 @@ public:
             m_rawText = m_editor->toPlainText();
             m_dirty = (m_rawText != m_savedText);
         }
+        screenTrace("action", "text-editor", enable ? "edit-mode" : "view-mode");
         m_editMode = enable;
         m_layoutMenu->hide();
         applyDocumentFont();
@@ -3968,6 +3982,13 @@ protected:
 
     bool eventFilter(QObject *obj, QEvent *e) override {
         if (!isVisible()) return false;
+        if (e->type() == QEvent::Paint && g_screenLoggingEnabled.load()) {
+            traceSurfacePaint(obj, e, this, "text-editor");
+            traceSurfacePaint(obj, e, m_editor->viewport(), "editor-viewport");
+            traceSurfacePaint(obj, e, m_editor->gutterWidget(), "editor-gutter");
+            traceSurfacePaint(obj, e, m_kbBox, "editor-keyboard");
+            traceSurfacePaint(obj, e, m_confirm, "editor-confirmation");
+        }
         const QEvent::Type t = e->type();
         if (!(t == QEvent::TouchBegin || t == QEvent::TouchUpdate || t == QEvent::TouchEnd
               || t == QEvent::TouchCancel) || obj == this || !obj->isWidgetType())
@@ -4095,6 +4116,7 @@ private:
         if (!m_pagePad) m_pagePad = buildPageKeypad(m_confirm, m_confirmYes->font(), m_pageInput, update);
         m_pageInput.clear();
         m_pageJumpOpen = true;
+        screenTrace("action", "text-editor", "open-page-keypad");
         m_pagePad->show();
         m_confirmYes->setText(u8("Перейти"));
         update();
@@ -4109,6 +4131,7 @@ private:
         m_editor->rebuildPagination(m_editMode);
         const int totalPages = m_editor->pageCount();
         const int nextIdx = qBound(0, m_editor->currentPageIndex() + (direction > 0 ? 1 : -1), totalPages - 1);
+        if (nextIdx != m_editor->currentPageIndex()) screenTrace("action", "text-editor", "turn-page");
         m_editor->goToPage(nextIdx);
         updatePagination();
     }
@@ -4704,6 +4727,7 @@ public:
 
     void setTopBarVisible(bool visible) {
         if (!m_topBar) return;
+        screenTrace("action", "image-viewer", visible ? "show-title" : "hide-title");
         if (visible) {
             placeTopBar();
             m_topBar->show();
@@ -4762,6 +4786,10 @@ protected:
 
     bool eventFilter(QObject *obj, QEvent *e) override {
         if (!isVisible()) return false;
+        if (e->type() == QEvent::Paint && g_screenLoggingEnabled.load()) {
+            traceSurfacePaint(obj, e, this, "image-viewer");
+            traceSurfacePaint(obj, e, m_topBar, "image-title");
+        }
         const QEvent::Type t = e->type();
         if (t == QEvent::Show && obj->isWidgetType() && obj != this) {
             QWidget *shown = static_cast<QWidget *>(obj);
@@ -4812,6 +4840,7 @@ private:
             klog(error);
             return;
         }
+        screenTrace("action", "image-viewer", direction > 0 ? "next-image" : "previous-image");
         m_imageIndex = next;
         m_path = m_images.at(next);
         m_fileName = QFileInfo(m_path).fileName();
@@ -5565,10 +5594,12 @@ protected:
         if (t == QEvent::ApplicationDeactivate) { setTouchButton(nullptr); cancelBrightness(); }
         if (t == QEvent::Paint && g_screenLoggingEnabled.load() && isVisible()
             && !g_search && !g_editor && !g_imageViewer) {
-            if (m_list && obj == m_list->viewport())
-                traceFullPaint("browser-list", m_list->viewport(), static_cast<QPaintEvent *>(e));
-            if (m_settingsScroll && obj == m_settingsScroll->viewport())
-                traceFullPaint("settings-viewport", m_settingsScroll->viewport(), static_cast<QPaintEvent *>(e));
+            traceSurfacePaint(obj, e, this, "browser");
+            traceSurfacePaint(obj, e, m_list ? m_list->viewport() : nullptr, "browser-list");
+            traceSurfacePaint(obj, e, m_settingsScroll ? m_settingsScroll->viewport() : nullptr, "settings-viewport");
+            traceSurfacePaint(obj, e, m_confirm, "browser-confirmation");
+            traceSurfacePaint(obj, e, m_workCard, "browser-progress");
+            traceSurfacePaint(obj, e, m_operationInfo, "browser-operation-report");
         }
         if (m_list && obj == m_list->viewport() && t == QEvent::Resize) m_pageTimer.start(0);
         if (m_settingsScroll && obj == m_settingsScroll->viewport() && t == QEvent::Resize) updateResetGeometry();
@@ -7466,7 +7497,7 @@ private:
                         : key == u8("hide_kobo_text") ? u8("Не добавлять файлы .txt, .log, .md, .json и .ini в библиотеку Kobo; в Kobrowse они открываются редактором.")
                         : key == u8("hide_kobo_dotfiles") ? u8("Не сканировать скрытые папки и файлы .*, кроме .kobo, .kobo-* (включая .kobo-images) и .adobe-digital-editions; прямой доступ сохраняется.")
                         : key == u8("logging_enabled") ? u8("Журнал операций; старые записи могут содержать личные данные.")
-                        : key == u8("screen_logging_enabled") ? u8("Записывает полные перерисовки списка и настроек браузера в screen.log.")
+                        : key == u8("screen_logging_enabled") ? u8("Записывает полные перерисовки окон Kobrowse в screen.log; системные окна не журналируются.")
                         : key == u8("sleep_logging_enabled") ? u8("Отдельный журнал сна; может содержать имена модулей. Включается независимо.") : QString();
                     if (!hint.isEmpty()) {
                         QLabel *description = new QLabel(hint, line); description->setWordWrap(true);
