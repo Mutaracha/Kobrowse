@@ -5,6 +5,13 @@
 
 // Source catalogue (Russian fallback). Keep keys/protocol strings out of it.
 namespace KobrowseUi {
+inline QString confirmationCancel() {
+    return QCoreApplication::translate("ConfirmationCard", "Отмена");
+}
+inline QString confirmationYes() {
+    return QCoreApplication::translate("ConfirmationCard", "Да");
+}
+
 inline QString unsupportedFile() {
     return QCoreApplication::translate("FileOpen", "Формат файла не поддерживается");
 }

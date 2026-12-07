@@ -66,6 +66,8 @@
 #include <atomic>   // счётчики защиты от standby читаются из хука
 #include <dlfcn.h>  // dlsym — функции Nickel
 #include <cstring>
+#include "confirmation_card.h"
+#include "viewer_image_loader.h"
 #include "builtin_keyboard_view.h"
 #include "can_suspend_elf.h"
 #include "hook_chain.h"
@@ -1711,127 +1713,8 @@ static void restoreBrowserAfterBookRescan(bool wasVisible);
 static void browserClosed(QWidget *window);
 static void openNonBookSearchResult(QWidget *fallbackHost, const QString &path);
 
-struct ConfirmationCardUi {
-    QWidget *card = nullptr;
-    QLabel *text = nullptr;
-    QPushButton *noButton = nullptr;
-    QPushButton *yesButton = nullptr;
-};
-
-// Карточка подтверждения в едином стиле с окном прогресса копирования (m_workCard / m_workCancel):
-// слева — «Отмена» (confirmNo), справа — основное действие подтверждения (confirmYes).
-static ConfirmationCardUi buildConfirmationCard(QWidget *parent, const QFont &textFont, const QFont &buttonFont) {
-    ConfirmationCardUi ui;
-    ui.card = new QWidget(parent);
-    ui.card->setObjectName(u8("confirm"));
-    ui.card->setAttribute(Qt::WA_StyledBackground, true);
-    ui.card->setAutoFillBackground(true);
-    ui.card->setStyleSheet(u8("QWidget#confirm{background:white;border:2px solid black;}"));
-
-    QVBoxLayout *cardLayout = new QVBoxLayout(ui.card);
-    const int cardPadH = qMax(20, qRound(32 * SCREEN_DPI / 300.0));
-    const int cardPadV = qMax(18, qRound(26 * SCREEN_DPI / 300.0));
-    cardLayout->setContentsMargins(cardPadH, cardPadV, cardPadH, cardPadV);
-    cardLayout->setSpacing(qMax(14, qRound(20 * SCREEN_DPI / 300.0)));
-
-    ui.text = new QLabel(ui.card);
-    ui.text->setFont(textFont);
-    ui.text->setAlignment(Qt::AlignCenter);
-    ui.text->setWordWrap(true);
-    ui.text->setStyleSheet(u8("border:none;background:transparent;padding:0;"));
-    cardLayout->addWidget(ui.text);
-
-    QHBoxLayout *btnRow = new QHBoxLayout();
-    btnRow->setContentsMargins(0, 0, 0, 0);
-    btnRow->setSpacing(qMax(12, qRound(18 * SCREEN_DPI / 300.0)));
-
-    QFont btnFont = buttonFont;
-    btnFont.setBold(true);
-    const int btnMinH = qMax(44, qRound(BTN_HEIGHT * 1.15));
-
-    ui.noButton = new QPushButton(u8("Отмена"), ui.card);
-    ui.noButton->setObjectName(u8("confirmNo"));
-    ui.noButton->setFont(btnFont);
-    ui.noButton->setFocusPolicy(Qt::NoFocus);
-    ui.noButton->setAutoDefault(false);
-    ui.noButton->setMinimumHeight(btnMinH);
-    ui.noButton->setStyleSheet(u8(
-        "QPushButton#confirmNo{background:white;color:black;border:2px solid black;border-radius:6px;padding:10px 18px;}"
-        "QPushButton#confirmNo:pressed{background:black;color:white;}"));
-
-    ui.yesButton = new QPushButton(u8("Да"), ui.card);
-    ui.yesButton->setObjectName(u8("confirmYes"));
-    ui.yesButton->setFont(btnFont);
-    ui.yesButton->setFocusPolicy(Qt::NoFocus);
-    ui.yesButton->setAutoDefault(false);
-    ui.yesButton->setMinimumHeight(btnMinH);
-    ui.yesButton->setStyleSheet(u8(
-        "QPushButton#confirmYes{background:black;color:white;border:2px solid black;border-radius:6px;padding:10px 18px;}"
-        "QPushButton#confirmYes:pressed{background:white;color:black;}"));
-
-    btnRow->addWidget(ui.noButton, 1);
-    btnRow->addWidget(ui.yesButton, 1);
-    cardLayout->addLayout(btnRow);
-    ui.card->hide();
-    return ui;
-}
-
-static void placeConfirmationCard(QWidget *owner, QWidget *card, bool compact = false) {
-    if (!owner || !card) return;
-    const int margin = qMax(16, GAP * 2);
-    const int availableW = qMax(1, owner->width() - 2 * margin);
-    int preferredW = compact ? qMax(240, qRound(400 * SCREEN_DPI / 300.0))
-                                   : qMax(qRound(380 * SCREEN_DPI / 300.0), qRound(owner->width() * 0.78));
-    if (compact) {
-        const auto *cancel = card->findChild<QPushButton *>(u8("confirmNo"));
-        const auto *go = card->findChild<QPushButton *>(u8("confirmYes"));
-        if (cancel && go && card->layout()) {
-            const auto margins = card->layout()->contentsMargins();
-            preferredW = qMax(preferredW, margins.left() + margins.right() + qMax(12, qRound(18 * SCREEN_DPI / 300.0))
-                              + 2 * qMax(cancel->sizeHint().width(), go->sizeHint().width()));
-        }
-    }
-    const int w = qMin(availableW, qMax(240, preferredW));
-    card->setFixedWidth(w);
-    card->adjustSize();
-    const int h = qMin(qMax(1, owner->height() - 2 * margin),
-                       card->layout() && card->layout()->hasHeightForWidth()
-                           ? card->layout()->heightForWidth(w)
-                           : card->sizeHint().height());
-    card->setGeometry((owner->width() - w) / 2, (owner->height() - h) / 2, w, h);
-}
-
-static QWidget *buildPageKeypad(QWidget *card, const QFont &font, QString &input,
-                                const std::function<void()> &changed, const std::function<int()> &pageCount) {
-    QWidget *pad = new QWidget(card);
-    QGridLayout *keys = new QGridLayout(pad);
-    keys->setContentsMargins(0, 0, 0, 0);
-    keys->setSpacing(qMax(3, GAP / 2));
-    for (int i = 0; i < 11; ++i) {
-        const QString label = i == 10 ? u8("⌫") : QString::number((i + 1) % 10);
-        QPushButton *key = new QPushButton(label, pad);
-        QFont digitFont = font;
-        if (font.pixelSize() > 0) digitFont.setPixelSize(qRound(font.pixelSize() * 1.12));
-        key->setFont(digitFont);
-        key->setMinimumHeight(qMax(38, BTN_HEIGHT));
-        key->setFocusPolicy(Qt::NoFocus);
-        keys->addWidget(key, i / 3, i % 3);
-        QObject::connect(key, &QPushButton::clicked, pad, [&input, changed, pageCount, i, label]() {
-            if (i == 10) input.chop(1);
-            else if (input.size() < QString::number(qMax(1, pageCount())).size()) input += label;
-            changed();
-        });
-    }
-    static_cast<QVBoxLayout *>(card->layout())->insertWidget(1, pad);
-    return pad;
-}
-
-static void updatePageKeypad(QLabel *text, QPushButton *go, const QString &input, int total) {
-    const int page = input.toInt();
-    // Only fixed text and numeric key input are inserted into this markup.
-    text->setText(KobrowseUi::pagePrompt()
-                  .arg(total).arg(input.isEmpty() ? u8("&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;") : input));
-    go->setEnabled(page >= 1 && page <= total);
+static ConfirmationMetrics confirmationMetrics() {
+    return {SCREEN_DPI, GAP, BTN_HEIGHT};
 }
 
 class SearchWindow : public QWidget {
@@ -2048,7 +1931,7 @@ public:
         m_rescanShade = new QWidget(this);
         m_rescanShade->setStyleSheet(u8("background-color:rgba(0,0,0,50);"));
         m_rescanShade->hide();
-        m_rescanCard = buildConfirmationCard(this, fList, fList);
+        m_rescanCard = buildConfirmationCard(this, fList, fList, confirmationMetrics());
         m_rescanCard.yesButton->setText(u8("Обновить и открыть"));
         connect(m_rescanCard.noButton, &QPushButton::clicked, this, [this]() { hideRescanMenu(); });
         connect(m_rescanCard.yesButton, &QPushButton::clicked, this,
@@ -2558,7 +2441,7 @@ private:
     void placeRescanMenu() {
         if (m_rescanCard.card->isHidden()) return;
         m_rescanShade->setGeometry(rect());
-        placeConfirmationCard(this, m_rescanCard.card);
+        placeConfirmationCard(this, m_rescanCard.card, confirmationMetrics());
     }
     void hideRescanMenu() {
         m_pendingRescanBook.clear();
@@ -3547,7 +3430,7 @@ public:
         confirmTextFont.setPixelSize(FONT_BTN);
         QFont confirmBtnFont = confirmTextFont;
         confirmBtnFont.setPixelSize(FONT_BTN + ptToPx(2));
-        const ConfirmationCardUi confirmUi = buildConfirmationCard(this, confirmTextFont, confirmBtnFont);
+        const ConfirmationCardUi confirmUi = buildConfirmationCard(this, confirmTextFont, confirmBtnFont, confirmationMetrics());
         m_confirm = confirmUi.card;
         preferPartialEink(m_confirm);
         m_confirmText = confirmUi.text;
@@ -3614,7 +3497,7 @@ public:
             m_confirmShade->setGeometry(rect());
             m_confirmShade->show();
             m_confirmShade->raise();
-            placeConfirmationCard(this, m_confirm);
+            placeConfirmationCard(this, m_confirm, confirmationMetrics());
             m_confirm->show();
             m_confirm->raise();
             return;
@@ -3745,7 +3628,7 @@ protected:
         QWidget::resizeEvent(e);
         if (m_confirm && m_confirm->isVisible()) {
             m_confirmShade->setGeometry(rect());
-            placeConfirmationCard(this, m_confirm, m_pageJumpOpen);
+            placeConfirmationCard(this, m_confirm, confirmationMetrics(), m_pageJumpOpen);
         }
         if (m_editMode) {
             if (m_nativeActive && m_nativeKeyboard) {
@@ -3899,7 +3782,7 @@ private:
             updatePageKeypad(m_confirmText, m_confirmYes, m_pageInput, m_editor->pageCount());
         };
         if (!m_pagePad) m_pagePad = buildPageKeypad(m_confirm, m_confirmYes->font(), m_pageInput, update,
-                                                      [this]() { return m_editor->pageCount(); });
+                                                      [this]() { return m_editor->pageCount(); }, confirmationMetrics());
         m_pageInput.clear();
         m_pageJumpOpen = true;
         screenTrace("action", "text-editor", "open-page-keypad");
@@ -3908,7 +3791,7 @@ private:
         update();
         m_confirmShade->setGeometry(rect());
         m_confirmShade->show(); m_confirmShade->raise();
-        placeConfirmationCard(this, m_confirm, true);
+        placeConfirmationCard(this, m_confirm, confirmationMetrics(), true);
         m_confirm->show(); m_confirm->raise();
     }
 
@@ -4269,124 +4152,6 @@ private:
     QTimer m_longTimer;
     QTimer m_noticeTimer;
 };
-
-static bool loadViewerImage(const QString &root, const QString &trash, const QString &path,
-                            QImage &outImage, QString &errorOut) {
-    if (path.endsWith(QLatin1String(".webp"), Qt::CaseInsensitive)) {
-        errorOut = KobrowseUi::unsupportedWebp();
-        return false;
-    }
-    const QString cleanRoot = QDir::cleanPath(QFileInfo(root).absoluteFilePath());
-    const QString cleanTrash = trash.isEmpty() ? QString() : QDir::cleanPath(QFileInfo(trash).absoluteFilePath());
-    const QString cleanPath = QDir::cleanPath(QFileInfo(path).absoluteFilePath());
-    if ((!cleanTrash.isEmpty() && pathWithin(cleanPath, cleanTrash)) || trashSubtreePath(cleanRoot, cleanPath)) {
-        errorOut = u8("Открытие и распаковка файлов в корзине недоступны");
-        return false;
-    }
-    if (!safeLocalPath(cleanRoot, cleanPath)) {
-        errorOut = u8("Файл недоступен для просмотра");
-        return false;
-    }
-    const QFileInfo fi(cleanPath);
-    const QByteArray encodedName = QFile::encodeName(fi.fileName());
-    if (encodedName.isEmpty() || QFile::decodeName(encodedName) != fi.fileName()) {
-        errorOut = u8("Недопустимое имя файла");
-        return false;
-    }
-    const int dirFd = openLocalDirectoryFd(cleanRoot, fi.absolutePath());
-    if (dirFd < 0) {
-        errorOut = u8("Нет доступа к папке файла");
-        return false;
-    }
-    const int fd = ::openat(dirFd, encodedName.constData(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
-    ::close(dirFd);
-    if (fd < 0) {
-        errorOut = u8("Не удалось открыть файл изображения");
-        return false;
-    }
-    struct stat st;
-    if (::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
-        ::close(fd);
-        errorOut = u8("Выбранный объект не является обычным файлом");
-        return false;
-    }
-    if (st.st_size <= 0) {
-        ::close(fd);
-        errorOut = u8("Файл изображения пуст");
-        return false;
-    }
-    if (st.st_size > 64LL * 1024 * 1024) {
-        ::close(fd);
-        errorOut = u8("Файл изображения слишком большой (макс. 64 МБ)");
-        return false;
-    }
-
-    QFile file;
-    if (!file.open(fd, QIODevice::ReadOnly, QFileDevice::AutoCloseHandle)) {
-        ::close(fd);
-        errorOut = u8("Не удалось открыть файл изображения");
-        return false;
-    }
-
-    const QString suffix = fi.suffix().toLower();
-    QImageReader reader(&file);
-    if (reader.format().isEmpty() && !suffix.isEmpty()) {
-        file.seek(0);
-        reader.setDevice(&file);
-        reader.setFormat(suffix.toLatin1());
-    }
-
-    const QSize origSize = reader.size();
-    if (origSize.isValid()) {
-        if (origSize.width() <= 0 || origSize.height() <= 0
-            || qint64(origSize.width()) * qint64(origSize.height()) > 64LL * 1000 * 1000) {
-            file.close();
-            errorOut = u8("Слишком большое разрешение изображения");
-            return false;
-        }
-
-    }
-
-    QImage decoded = reader.read();
-    file.close();
-    if (!decoded.isNull() && qint64(decoded.width()) * decoded.height() > 64000000) {
-        errorOut = u8("Слишком большое разрешение изображения");
-        return false;
-    }
-    if (decoded.isNull()) {
-        if (!suffix.isEmpty()) {
-            const QList<QByteArray> supported = QImageReader::supportedImageFormats();
-            bool formatSupported = false;
-            const QByteArray suffixBytes = suffix.toLatin1();
-            for (int i = 0; i < supported.size(); ++i) {
-                if (supported.at(i).toLower() == suffixBytes
-                    || (suffixBytes == "jpg" && supported.at(i).toLower() == "jpeg")
-                    || (suffixBytes == "tif" && supported.at(i).toLower() == "tiff")) {
-                    formatSupported = true;
-                    break;
-                }
-            }
-            if (!formatSupported) {
-                errorOut = u8("Формат изображения «.%1» не поддерживается").arg(suffix);
-                return false;
-            }
-        }
-        errorOut = u8("Не удалось загрузить изображение");
-        return false;
-    }
-
-    if (decoded.hasAlphaChannel()) {
-        QImage composited(decoded.size(), QImage::Format_RGB32);
-        composited.fill(Qt::white);
-        QPainter painter(&composited);
-        painter.drawImage(0, 0, decoded);
-        painter.end();
-        outImage = composited;
-    } else {
-        outImage = decoded;
-    }
-    return true;
-}
 
 class ImageViewerWindow : public QWidget {
 #ifdef KOBROWSE_SETTINGS_TEST
@@ -5193,7 +4958,7 @@ public:
 
         // Подтверждение операций — карточка в стиле окна копирования (m_workCard / m_workCancel):
         // слева — «Отмена» (confirmNo), справа — подтверждение действия (confirmYes).
-        const ConfirmationCardUi confirmUi = buildConfirmationCard(this, settingsText, settingsButton);
+        const ConfirmationCardUi confirmUi = buildConfirmationCard(this, settingsText, settingsButton, confirmationMetrics());
         m_confirm = confirmUi.card;
         preferPartialEink(m_confirm);
         m_confirmText = confirmUi.text;
@@ -5775,7 +5540,7 @@ private:
     }
 
     void placeConfirmation() {
-        placeConfirmationCard(this, m_confirm, m_pendingDelete == 12);
+        placeConfirmationCard(this, m_confirm, confirmationMetrics(), m_pendingDelete == 12);
     }
     void showConfirmation(const QString &text = QString(),
                           const QString &yesText = u8("Да"),
@@ -5797,7 +5562,7 @@ private:
         if (m_pageStarts.size() <= 2 || m_confirm->isVisible()) return;
         if (!m_pagePad)
             m_pagePad = buildPageKeypad(m_confirm, m_confirmYes->font(), m_pageInput, [this]() { updatePageJump(); },
-                                        [this]() { return int(m_pageStarts.size()) - 1; });
+                                        [this]() { return int(m_pageStarts.size()) - 1; }, confirmationMetrics());
         m_pageInput.clear();
         m_pendingDelete = 12;
         screenTrace("action", "browser", "open-page-keypad");
