@@ -33,6 +33,11 @@ inline bool isImageFileName(const QString &name) {
     return false;
 }
 
+// WebP is still an image for classification/indexing, but not for the viewer.
+inline bool isViewerImageFileName(const QString &name) {
+    return isImageFileName(name) && !fileKindBaseNameLower(name).endsWith(QLatin1String(".webp"));
+}
+
 inline bool hasNoFileExtension(const QString &name) {
     const QString lower = fileKindBaseNameLower(name);
     if (lower.isEmpty() || lower == QLatin1String(".") || lower == QLatin1String("..")) return false;

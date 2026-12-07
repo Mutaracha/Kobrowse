@@ -146,12 +146,12 @@ static bool    USE_NATIVE_KEYBOARD = true;
 static std::atomic<bool> g_redirectScreenshots(false);
 static bool g_screenshotsRequested = false, g_screenshotRestorePending = false;
 static bool g_screenshotConfigPending = false;
-static int g_screenshotReadyTicks = 0;
+static int g_screenshotReadyTicks = 0, g_screenshotRestoreAttempts = 0;
 static QElapsedTimer g_screenshotRestoreDelay;
 static void queueScreenshotRestore() {
     if (!g_screenshotsRequested) return;
     g_screenshotRestorePending = true;
-    g_screenshotReadyTicks = 0;
+    g_screenshotReadyTicks = g_screenshotRestoreAttempts = 0;
     g_screenshotRestoreDelay.restart();
     g_redirectScreenshots.store(false);
 }
@@ -175,7 +175,7 @@ static const CfgKey CFG_KEYS[] = {
     { "use_native_keyboard", "1",      "Клавиатура: 1 — системная Kobo, 0 — собственная Kobrowse." },
     { "open_books",    "1",             "Открытие книг: 1 — открывать в читалке, 0 — не открывать." },
     { "hide_kobo_images", "1",          "Индексация Kobo: 1 — скрывать изображения, 0 — не скрывать." },
-    { "hide_kobo_text", "1",            "Индексация Kobo: 1 — скрывать текстовые файлы редактора (.txt, .log, .md, .json, .ini), 0 — не скрывать." },
+    { "hide_kobo_text", "1",            "Индексация Kobo: 1 — скрывать текстовые файлы редактора (.txt, .log, .md, .json, .ini, .conf), 0 — не скрывать." },
     { "hide_kobo_dotfiles", "1",        "Индексация Kobo: 1 — скрывать папки и файлы с точкой (кроме .kobo, .kobo-* (включая .kobo-images) и .adobe-digital-editions), 0 — не скрывать." },
 };
 
@@ -4882,8 +4882,7 @@ private:
         const QDir dir = QFileInfo(m_path).absoluteDir();
         const auto entries = browserQtEntries(dir, SHOW_HIDDEN);
         for (const QFileInfo &entry : entries) {
-            if (!entry.isSymLink() && entry.isFile() && isImageFileName(entry.fileName())
-                && entry.suffix().compare(QLatin1String("webp"), Qt::CaseInsensitive) != 0)
+            if (!entry.isSymLink() && entry.isFile() && isViewerImageFileName(entry.fileName()))
                 m_images.append(entry.absoluteFilePath());
         }
         if (!m_images.contains(m_path)) m_images.append(m_path);
@@ -7971,7 +7970,7 @@ private:
             g_redirectScreenshots.store(enabled && applied);
             g_screenshotRestorePending = !applied;
             if (!applied) {
-                g_screenshotReadyTicks = 0;
+                g_screenshotReadyTicks = g_screenshotRestoreAttempts = 0;
                 g_screenshotRestoreDelay.restart();
             }
         }
@@ -8141,6 +8140,7 @@ static QTimer              *g_poll = nullptr;  // страховка: inotify н
 // Signals and read-only queries do not replace Kobalt's NickelHook entries.
 static QTimer *g_lifecycleClose = nullptr;
 static QAction *g_usbPlugAction = nullptr;
+static QAction *g_usbUnplugAction = nullptr;
 static SleepLifecycle *g_sleepLifecycle = nullptr;
 static QPointer<QObject> g_plugManager;
 static QPointer<QObject> g_plugWorkflow;
@@ -8285,6 +8285,12 @@ static void setupLifecycleSignals() {
         // AutoConnection вызывает слот синхронно на потоке GUI без постановки
         // в конец очереди событий, как делал QTimer::start().
         QObject::connect(p, SIGNAL(plugged()), usbAction, SLOT(trigger()), Qt::AutoConnection);
+        if (!g_usbUnplugAction) {
+            g_usbUnplugAction = new QAction(QCoreApplication::instance());
+            QObject::connect(g_usbUnplugAction, &QAction::triggered, []() { queueScreenshotRestore(); });
+        }
+        if (p->metaObject()->indexOfSignal("unplugged()") >= 0)
+            QObject::connect(p, SIGNAL(unplugged()), g_usbUnplugAction, SLOT(trigger()), Qt::AutoConnection);
     }
     // PlugWorkflowManager испускает aboutToConnect() перед передачей тома по USB
     // (и при диалоге, и при включённом Авто USB).
@@ -8520,7 +8526,8 @@ static void kobrowse_font_diag() {
 // так как inotify на /tmp после долгого сна может не доставить событие.
 static int g_sleepBindTicks = 0;
 static void checkKobrowseTriggers() {
-    if (g_win || g_search || g_editor || g_imageViewer) setupLifecycleSignals();
+    if (g_win || g_search || g_editor || g_imageViewer
+        || (g_screenshotsRequested && (!g_plugManager || !g_plugWorkflow))) setupLifecycleSignals();
     if (g_sleepLifecycle) {
         if (g_win || g_search || g_editor || g_imageViewer) {
             if (!g_sleepLifecycle->connected()) tryBindSleepLifecycle(false);
@@ -8672,6 +8679,9 @@ static int kobrowse_init() {
                 if (widget->objectName() != QLatin1String("kobrowseDeviceStatus")) continue;
                 if (auto status = dynamic_cast<DeviceStatusBar *>(widget)) status->refreshScreenshot();
             }
+        } else if (++g_screenshotRestoreAttempts >= 8) {
+            g_screenshotRestorePending = false;
+            klog(KobrowseUi::screenshotUnavailable());
         }
     });
     g_poll->start();

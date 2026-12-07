@@ -1174,6 +1174,10 @@ class SettingsUiTest {
                 "files with extensions do not offer Открыть как текст");
         browser->clearSelection();
 
+        require(isTextFileName("app.CONF") && !isBookFileName("app.CONF"), ".conf belongs to editor, not books");
+        require(isImageFileName("cover.WebP") && !isViewerImageFileName("cover.WebP"),
+                "WebP remains classified as image but is not a viewer format");
+
         // 6. SearchWindow: header/scope UI, all-files vs books-only filtering, hidden respect, and non-book handoff.
         require(!SearchWindow::isBook(createdTxt) && !SearchWindow::isBook(mdPath)
                 && !SearchWindow::isBook(bigLog) && !SearchWindow::isBook(jsonPath)
