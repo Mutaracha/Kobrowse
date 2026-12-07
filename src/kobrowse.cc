@@ -66,7 +66,7 @@
 #include <atomic>   // счётчики защиты от standby читаются из хука
 #include <dlfcn.h>  // dlsym — функции Nickel
 #include <cstring>
-#include "builtin_keyboard_layout.h"
+#include "builtin_keyboard_view.h"
 #include "can_suspend_elf.h"
 #include "hook_chain.h"
 #include <functional>
@@ -1514,32 +1514,6 @@ static const char *KSEARCH_TRIGGER = "/tmp/ksearch.open";
 using namespace BuiltinKeyboard;
 static BuiltinKeyboard::Session g_keyboardSession;
 
-static QString roleLabel(const QString &role) {
-    if (role == "Sft") return u8("Shift");
-    if (role == "Ret") return u8("Return");
-    if (role == "Symbols") return u8("?123");
-    if (role == "More") return u8("=\\<");
-    if (role == "Comma") return u8(",");
-    if (role == "Period") return u8(".");
-    if (role == "Alt") return u8("Alt");
-    if (role == "Cmb") return u8("Cmb");
-    if (role == "Spc") return u8("Space");
-    if (role == "DB")  return u8("DelBwd");
-    if (role == "DF")  return u8("DelFwd");
-    if (role == "MB")  return u8("MoveBwd");
-    if (role == "MF")  return u8("MoveFwd");
-    return role;
-}
-
-static bool hasLongAction(const QString &role) {
-    return role == "DB" || role == "DF" || role == "MB" || role == "MF";
-}
-
-static bool isIconRole(const QString &role) {
-    return role == "DB" || role == "DF" || role == "MB" || role == "MF" ||
-           role == "Sft" || role == "Ret" || role == "Cls" || role == "Book" || role == "Lang";
-}
-
 // Полная таблица DEFAULT_COMBINATIONS из Plato (doc/MANUAL.md, keyboard.rs).
 static const QHash<QString, QString> &combinations() {
     static QHash<QString, QString> m;
@@ -1578,167 +1552,6 @@ static const QHash<QString, QString> &combinations() {
     return m;
 }
 
-// Клавиша с векторной иконкой вместо длинной подписи. Фон/рамку рисует QSS,
-// иконку — QPainter в том же цвете, что и текст (жёсткая инверсия при pressed/locked).
-class KeyButton : public QPushButton {
-public:
-    explicit KeyButton(QWidget *parent = nullptr) : QPushButton(parent) {}
-protected:
-    void paintEvent(QPaintEvent *e) override {
-        QPushButton::paintEvent(e);
-        const QString role = property("role").toString();
-        const QString digit = property("holdDigit").toString();
-        if (!digit.isEmpty()) {
-            QPainter p(this);
-            QFont hint(font());
-            hint.setPixelSize(qMax(8, qRound(height() * .23)));
-            p.setFont(hint);
-            p.setPen(isDown() ? QColor(220, 220, 220) : QColor(95, 95, 95));
-            const int inset = qMax(2, qRound(height() * .06));
-            p.drawText(rect().adjusted(inset, inset, -inset, -inset), Qt::AlignTop | Qt::AlignRight, digit);
-        }
-        if (!isIconRole(role) || (role == u8("Ret") && !text().isEmpty())) return;
-
-        const bool inverted = isDown() || property("locked").toBool();
-        const QColor ink = inverted ? QColor(Qt::white) : QColor(Qt::black);
-
-        QPainter p(this);
-        p.setRenderHint(QPainter::Antialiasing, false);
-        QPen pen(ink);
-        pen.setWidthF(qMax(2.5, height() * .055));
-        pen.setJoinStyle(Qt::MiterJoin);
-        pen.setCapStyle(Qt::SquareCap);
-        p.setPen(pen);
-        p.setBrush(Qt::NoBrush);
-
-        const qreal w = qreal(width());
-        const qreal h = qreal(height());
-        const qreal cx = w / 2.0;
-        const qreal cy = h / 2.0;
-
-        if (role == "Lang") {
-            const qreal r = qMin(w, h) * .29;
-            p.drawEllipse(QPointF(cx, cy), r, r);
-            p.drawEllipse(QPointF(cx, cy), r * .45, r);
-            p.drawLine(QPointF(cx - r, cy), QPointF(cx + r, cy));
-            return;
-        }
-
-        if (role == "Cls") {
-            const qreal m = qMin(w, h) * 0.28;
-            p.drawLine(QPointF(m, m), QPointF(w - m, h - m));
-            p.drawLine(QPointF(w - m, m), QPointF(m, h - m));
-            return;
-        }
-
-        if (role == "MB" || role == "MF") {
-            const bool left = (role == "MB");
-            const qreal xa = w * 0.20;
-            const qreal xb = w * 0.80;
-            const qreal tipX = left ? xa : xb;
-            const qreal tailX = left ? xb : xa;
-            p.drawLine(QPointF(tailX, cy), QPointF(tipX, cy));
-            const qreal wing = w * 0.15;
-            const qreal dy = h * 0.17;
-            const qreal bx = left ? (tipX + wing) : (tipX - wing);
-            p.drawLine(QPointF(tipX, cy), QPointF(bx, cy - dy));
-            p.drawLine(QPointF(tipX, cy), QPointF(bx, cy + dy));
-            return;
-        }
-
-        if (role == "Book") {
-            const qreal s = qMin(w, h) * 0.54;
-            const qreal ox = (w - s) / 2.0;
-            const qreal oy = (h - s) / 2.0;
-            p.save();
-            p.setRenderHint(QPainter::Antialiasing, true);
-            p.translate(ox, oy);
-            p.scale(s / 24.0, s / 24.0);
-            p.setPen(QPen(ink, 1.8, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-            QPainterPath leftPage;
-            leftPage.moveTo(3.5, 5.5);
-            leftPage.quadTo(8.0, 4.7, 12.0, 6.8);
-            leftPage.lineTo(12.0, 19.2);
-            leftPage.quadTo(8.0, 17.1, 3.5, 17.9);
-            leftPage.closeSubpath();
-            p.drawPath(leftPage);
-            QPainterPath rightPage;
-            rightPage.moveTo(12.0, 6.8);
-            rightPage.quadTo(16.0, 4.7, 20.5, 5.5);
-            rightPage.lineTo(20.5, 17.9);
-            rightPage.quadTo(16.0, 17.1, 12.0, 19.2);
-            rightPage.closeSubpath();
-            p.drawPath(rightPage);
-            p.restore();
-            return;
-        }
-
-        if (role == "DB" || role == "DF") {
-            const bool back = (role == "DB");
-            const bool barCell = property("barCell").toBool();
-            const qreal boxW = barCell ? qMin(w, h) * 0.72 : w;
-            const qreal boxH = barCell ? qMin(w, h) * 0.72 : h;
-            const qreal ox = (w - boxW) / 2.0;
-            const qreal oy = (h - boxH) / 2.0;
-            const qreal midY = oy + boxH * 0.50;
-            if (barCell) {
-                p.setRenderHint(QPainter::Antialiasing, true);
-                pen.setWidthF(qMax(2.5, qMin(w, h) * 0.055));
-                pen.setJoinStyle(Qt::RoundJoin);
-                pen.setCapStyle(Qt::RoundCap);
-                p.setPen(pen);
-            }
-            QPolygonF poly;
-            if (back) {
-                poly << QPointF(ox + boxW * 0.80, oy + boxH * 0.24)
-                     << QPointF(ox + boxW * 0.42, oy + boxH * 0.24)
-                     << QPointF(ox + boxW * 0.16, midY)
-                     << QPointF(ox + boxW * 0.42, oy + boxH * 0.76)
-                     << QPointF(ox + boxW * 0.80, oy + boxH * 0.76);
-            } else {
-                poly << QPointF(ox + boxW * 0.20, oy + boxH * 0.24)
-                     << QPointF(ox + boxW * 0.58, oy + boxH * 0.24)
-                     << QPointF(ox + boxW * 0.84, midY)
-                     << QPointF(ox + boxW * 0.58, oy + boxH * 0.76)
-                     << QPointF(ox + boxW * 0.20, oy + boxH * 0.76);
-            }
-            p.drawPolygon(poly);
-            const qreal xx = ox + (back ? boxW * 0.61 : boxW * 0.39);
-            const qreal r = qMin(boxW * 0.095, boxH * 0.12);
-            p.drawLine(QPointF(xx - r, midY - r), QPointF(xx + r, midY + r));
-            p.drawLine(QPointF(xx + r, midY - r), QPointF(xx - r, midY + r));
-            return;
-        }
-
-        if (role == "Sft") {
-            QPolygonF arrow;
-            arrow << QPointF(cx, h * 0.16)
-                  << QPointF(w * 0.76, h * 0.48)
-                  << QPointF(w * 0.62, h * 0.48)
-                  << QPointF(w * 0.62, h * 0.80)
-                  << QPointF(w * 0.38, h * 0.80)
-                  << QPointF(w * 0.38, h * 0.48)
-                  << QPointF(w * 0.24, h * 0.48);
-            if (property("locked").toBool()) {
-                p.setBrush(QBrush(ink));
-                p.drawPolygon(arrow);
-                p.setBrush(Qt::NoBrush);
-            } else {
-                p.drawPolygon(arrow);
-            }
-            return;
-        }
-
-        if (role == "Ret") {
-            p.drawLine(QPointF(w * 0.78, h * 0.28), QPointF(w * 0.78, h * 0.62));
-            p.drawLine(QPointF(w * 0.78, h * 0.62), QPointF(w * 0.24, h * 0.62));
-            p.drawLine(QPointF(w * 0.24, h * 0.62), QPointF(w * 0.38, h * 0.48));
-            p.drawLine(QPointF(w * 0.24, h * 0.62), QPointF(w * 0.38, h * 0.76));
-        }
-    }
-};
-
-// Строка запроса: свой виджет, курсор виден, тап ставит курсор в позицию.
 class QueryField : public QWidget {
 public:
     QueryField(QWidget *parent, const QFont &f) : QWidget(parent), m_f(f), m_cursor(0) {
@@ -1885,15 +1698,6 @@ static void setupResultList(QTreeWidget *list, const QFont &f, int padH = 16) {
 
 // E-Ink: строгий монохром. Прямоугольные клавиши, рамка 1px, жёсткая инверсия
 // при нажатии и при зафиксированном модификаторе — как у Plato.
-static QString keyQss() {
-    return QString::fromUtf8(
-        "QPushButton{background-color:#FFFFFF;color:#000000;border:1px solid #000000;"
-        "border-radius:0px;padding:0px;}"
-        "QPushButton:pressed{background-color:#000000;color:#FFFFFF;}"
-        "QPushButton[locked=\"true\"]{background-color:#000000;color:#FFFFFF;}"
-    );
-}
-
 class SearchWindow;
 class TextEditorWindow;
 class ImageViewerWindow;
@@ -2627,13 +2431,9 @@ private:
         screenTrace("action", m_rename ? "name-input" : "search", "build-keyboard");
         // Удаляем старые ряды и кнопки, чтобы не оставалось дублей.
         m_longTimer.stop(); m_longBtn = nullptr; m_longFired = false;
-        while (m_kbLay->count() > 0) { QLayoutItem *it = m_kbLay->takeAt(0); delete it; }
-        for (int i = 0; i < m_btns.size(); ++i) delete m_btns.at(i);
-        m_btns.clear();
+        clearKeyRows(m_kbLay, m_btns);
 
-        const KbLayout &L = KB[m_layout];
         const int availW = qMax(240, this->width() - 24);
-        const double unit = double(availW) / maxLayoutWidth(L);
         const int kh = qMax(24, qRound(height() * 0.069));
         const int pad = qMax(2, qRound(availW * PADDING_RATIO / maxLayoutWidth(KB[0])));
         m_lastKbWidth = availW;
@@ -2655,85 +2455,13 @@ private:
             }
         }
 
-        m_kbLay->setSpacing(pad);
-        for (int r = -1; r < 4; ++r) {
-            if (r < 0 && m_layout != 2) continue;
-            const QVector<KeyDef> &defs = r < 0 ? KB_DIGITS : L.keys[r];
-            if (defs.isEmpty()) continue;
-            const double rowUnit = r == 3 ? keyboardRowUnit(defs, availW, pad) : unit;
-            QVector<int> widths;
-            int sumW = 0;
-            for (int i = 0; i < defs.size(); ++i) {
-                const int wi = qMax(8, qRound(defs.at(i).stretch * rowUnit));
-                widths << wi;
-                sumW += wi;
-            }
-            // Центрируем ряд в availW: отступ = зазор + свободное место пополам.
-            const int used = sumW + (defs.size() + 1) * pad;
-            const int side = pad + qMax(0, (availW - used) / 2);
-
-            QHBoxLayout *row = new QHBoxLayout();
-            row->setContentsMargins(side, 0, side, 0);
-            row->setSpacing(pad);
-            int outIdx = 0;
-            for (int i = 0; i < defs.size(); ++i) {
-                const KeyDef &d = defs.at(i);
-                QPushButton *b;
-                const QString holdDigit = keyboardHoldDigit(m_layout, r, i);
-                if (isIconRole(d.role) || !holdDigit.isEmpty()) {
-                    KeyButton *ib = new KeyButton(m_kbBox);
-                    ib->setText(QString());
-                    b = ib;
-                } else {
-                    b = new QPushButton(m_kbBox);
-                }
-                b->setFont(isIconRole(d.role) ? m_fFunc : (d.role == "out" ? m_fKey : m_fFunc));
-                b->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
-                b->setFixedSize(widths.at(i), kh);
-                b->setFocusPolicy(Qt::NoFocus);
-                b->setStyleSheet(keyQss());
-                b->setProperty("role", d.role);
-                b->setProperty("row", r);
-                if (!holdDigit.isEmpty()) b->setProperty("holdDigit", holdDigit);
-                if (r < 0) b->setProperty("digit", i);
-                b->setProperty("out", outIdx);
-                if (d.role == "out") ++outIdx;
-                connect(b, &QPushButton::clicked, this, [this, b]() { onKeyClick(b); });
-                row->addWidget(b);
-                m_btns << b;
-            }
-            m_kbLay->addLayout(row);
-        }
+        buildKeyRows(m_kbBox, m_kbLay, m_btns, m_layout, availW, kh, pad, m_fKey, m_fFunc,
+                     this, [this](QPushButton *button) { onKeyClick(button); });
         updateKeys();
     }
 
     void updateKeys() {
-        const KbLayout &L = KB[m_layout];
-        const int lv = level();
-        for (int i = 0; i < m_btns.size(); ++i) {
-            QPushButton *b = m_btns.at(i);
-            const QString role = b->property("role").toString();
-            if (role == "out") {
-                const int r = b->property("row").toInt();
-                const int idx = b->property("out").toInt();
-                const QString s = L.outputs[lv][r];
-                b->setText(idx < s.length() ? (s.at(idx) == QLatin1Char('&') ? u8("&&") : QString(s.at(idx))) : QString());
-            } else if (role == u8("Ret") && m_rename) {
-                b->setText(m_actionText);
-            } else if (role == "Digit") {
-                b->setText(keyboardDigit(b->property("digit").toInt()));
-            } else if (role == "Spc" || isIconRole(role)) {
-                b->setText(QString());
-            } else {
-                b->setText(roleLabel(role));
-            }
-            const bool locked = (role == "Sft" && m_shift == 2) ||
-                                (role == "Alt" && m_alt == 2) ||
-                                (role == "Cmb" && m_combine);
-            b->setProperty("locked", locked);
-            b->style()->unpolish(b);
-            b->style()->polish(b);
-        }
+        updateKeyFaces(m_btns, m_layout, level(), m_shift, m_alt, m_combine, m_rename ? &m_actionText : nullptr);
     }
     void setLayoutIndex(int i) {
         m_layout = g_keyboardSession.select(i);
@@ -4307,13 +4035,9 @@ private:
         const bool updatesEnabled = m_kbBox->updatesEnabled();
         if (updatesEnabled) m_kbBox->setUpdatesEnabled(false);
         m_longTimer.stop(); m_longBtn = nullptr; m_longFired = false;
-        while (m_kbLay->count() > 0) { QLayoutItem *it = m_kbLay->takeAt(0); delete it; }
-        for (int i = 0; i < m_btns.size(); ++i) delete m_btns.at(i);
-        m_btns.clear();
+        clearKeyRows(m_kbLay, m_btns);
 
-        const KbLayout &L = KB[m_layout];
         const int availW = qMax(240, width() - 2 * GAP);
-        const double unit = double(availW) / maxLayoutWidth(L);
         const int kh = qMax(24, qRound(height() * 0.069));
         // All four layouts have four rows; keep the editor viewport fixed.
         // Spacing is based on the viewport width, not the selected layout.
@@ -4337,77 +4061,14 @@ private:
             mbs.at(i)->setFont(mf);
         }
 
-        m_kbLay->setSpacing(pad);
         m_kbLay->setAlignment(Qt::AlignBottom);
-        for (int r = -1; r < 4; ++r) {
-            if (r < 0 && m_layout != 2) continue;
-            const QVector<KeyDef> &defs = r < 0 ? KB_DIGITS : L.keys[r];
-            if (defs.isEmpty()) continue;
-            const double rowUnit = r == 3 ? keyboardRowUnit(defs, availW, pad) : unit;
-            QVector<int> widths;
-            int sumW = 0;
-            for (int i = 0; i < defs.size(); ++i) {
-                const int wi = qMax(8, qRound(defs.at(i).stretch * rowUnit));
-                widths << wi;
-                sumW += wi;
-            }
-            const int used = sumW + (defs.size() + 1) * pad;
-            const int side = pad + qMax(0, (availW - used) / 2);
-
-            QHBoxLayout *row = new QHBoxLayout();
-            row->setContentsMargins(side, 0, side, 0);
-            row->setSpacing(pad);
-            int outIdx = 0;
-            for (int i = 0; i < defs.size(); ++i) {
-                const KeyDef &d = defs.at(i);
-                const QString holdDigit = keyboardHoldDigit(m_layout, r, i);
-                QPushButton *b = (isIconRole(d.role) || !holdDigit.isEmpty()) ? static_cast<QPushButton *>(new KeyButton(m_kbBox))
-                                                    : new QPushButton(m_kbBox);
-                b->setFont(isIconRole(d.role) ? m_fFunc : (d.role == u8("out") ? m_fKey : m_fFunc));
-                b->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
-                b->setFixedSize(widths.at(i), kh);
-                b->setFocusPolicy(Qt::NoFocus);
-                b->setStyleSheet(keyQss());
-                b->setProperty("role", d.role);
-                b->setProperty("row", r);
-                if (!holdDigit.isEmpty()) b->setProperty("holdDigit", holdDigit);
-                if (r < 0) b->setProperty("digit", i);
-                b->setProperty("out", outIdx);
-                if (d.role == u8("out")) ++outIdx;
-                connect(b, &QPushButton::clicked, this, [this, b]() { onKeyClick(b); });
-                row->addWidget(b);
-                m_btns << b;
-            }
-            m_kbLay->addLayout(row);
-        }
+        buildKeyRows(m_kbBox, m_kbLay, m_btns, m_layout, availW, kh, pad, m_fKey, m_fFunc,
+                     this, [this](QPushButton *button) { onKeyClick(button); });
         updateFallbackKeys();
         if (updatesEnabled) m_kbBox->setUpdatesEnabled(true);
     }
     void updateFallbackKeys() {
-        const KbLayout &L = KB[m_layout];
-        const int lv = level();
-        for (int i = 0; i < m_btns.size(); ++i) {
-            QPushButton *b = m_btns.at(i);
-            const QString role = b->property("role").toString();
-            if (role == u8("out")) {
-                const int r = b->property("row").toInt();
-                const int idx = b->property("out").toInt();
-                const QString s = L.outputs[lv][r];
-                b->setText(idx < s.length() ? (s.at(idx) == QLatin1Char('&') ? u8("&&") : QString(s.at(idx))) : QString());
-            } else if (role == u8("Digit")) {
-                b->setText(keyboardDigit(b->property("digit").toInt()));
-            } else if (role == u8("Spc") || isIconRole(role)) {
-                b->setText(QString());
-            } else {
-                b->setText(roleLabel(role));
-            }
-            const bool locked = (role == u8("Sft") && m_shift == 2)
-                             || (role == u8("Alt") && m_alt == 2)
-                             || (role == u8("Cmb") && m_combine);
-            b->setProperty("locked", locked);
-            b->style()->unpolish(b);
-            b->style()->polish(b);
-        }
+        updateKeyFaces(m_btns, m_layout, level(), m_shift, m_alt, m_combine);
     }
 
     QPushButton *buttonAt(const QPoint &p) const {

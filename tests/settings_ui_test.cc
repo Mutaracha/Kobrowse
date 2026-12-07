@@ -701,7 +701,10 @@ class SettingsUiTest {
         const QSize editorViewport = g_editor->m_editor->viewport()->size();
         const int keyboardHeight = g_editor->m_kbBox->height();
         for (int layout : {1, 2, 3, 0}) {
+            require(!g_editor->m_btns.isEmpty(), "fallback keyboard has keys before switching");
+            QPointer<QPushButton> oldKey = g_editor->m_btns.first();
             g_editor->setLayoutIndex(layout);
+            require(oldKey.isNull(), "rebuilding shared keyboard destroys old keys immediately");
             QApplication::processEvents();
             require(g_editor->m_kbBox->height() == keyboardHeight
                     && g_editor->m_editor->viewport()->size() == editorViewport,
