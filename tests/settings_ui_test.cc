@@ -2899,7 +2899,7 @@ public:
         tapLayoutKey("Symbols"); require(input->m_layout == 2, "?123 opens first symbol page");
         tapLayoutKey("More"); require(input->m_layout == 3, "more opens second symbol page");
         tapLayoutKey("Symbols"); require(input->m_layout == 2, "?123 returns to first symbol page");
-        tapLayoutKey("ABC"); require(input->m_layout == 1 && g_keyboardLayout == 1, "ABC restores last language in session");
+        tapLayoutKey("ABC"); require(input->m_layout == 1 && g_keyboardSession.layout() == 1, "ABC restores last language in session");
         input->setLayoutIndex(0);
         input->m_field->setText(QString::fromUtf8("A😀B")); input->setCursorPos(3); input->backspace();
         require(input->m_field->text() == "AB" && input->cursorPos() == 1, "fallback backspace removes full Unicode grapheme");

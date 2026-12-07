@@ -66,6 +66,7 @@
 #include <atomic>   // счётчики защиты от standby читаются из хука
 #include <dlfcn.h>  // dlsym — функции Nickel
 #include <cstring>
+#include "builtin_keyboard_layout.h"
 #include "can_suspend_elf.h"
 #include "hook_chain.h"
 #include <functional>
@@ -1510,67 +1511,8 @@ static bool enforceMinimumFirmware();
 // Открывается кнопкой «Поиск» в окне kobrowse (и по сигналу /tmp/ksearch.open).
 static const char *KSEARCH_TRIGGER = "/tmp/ksearch.open";
 
-// ---- раскладки в стиле Plato: 2 языка × 4 уровня (обычный, Shift, Alt, Shift+Alt) ----
-struct KeyDef {
-    QString role;   // out, Sft, Ret, Alt, Cmb, Spc, DB, DF, MB, MF
-    double stretch;
-};
-
-struct KbLayout {
-    QString name;
-    QString outputs[4][3];   // [уровень][ряд]
-    QVector<KeyDef> keys[4];
-};
-
-static KeyDef KD(const char *role, double stretch = 1.0) {
-    KeyDef d; d.role = QString::fromUtf8(role); d.stretch = stretch; return d;
-}
-
-static QVector<KbLayout> makeLayouts() {
-    QVector<KbLayout> layouts(4);
-    const char *names[] = {"Русская · ЙЦУКЕН", "English · QWERTY", "?123", "=\\<"};
-    const char *rows[4][3] = {
-        {"йцукенгшщзх", "фывапролджэ", "ячсмитьбю"},
-        {"qwertyuiop", "asdfghjkl", "zxcvbnm"},
-        {"@#$_&-+()/", "*\"':;!?", ""},
-        {"~`|•√π÷×§∆", "£¢€¥^°={}\\", "%©®™✓[]"}
-    };
-    for (int mode = 0; mode < layouts.size(); ++mode) {
-        KbLayout &l = layouts[mode];
-        l.name = u8(names[mode]);
-        for (int r = 0; r < 3; ++r) {
-            const QString chars = u8(rows[mode][r]);
-            for (int level = 0; level < 4; ++level)
-                l.outputs[level][r] = (mode < 2 && level % 2) ? chars.toUpper() : chars;
-            if ((mode < 2 && r == 2) || (mode >= 2 && chars.size() == 7))
-                l.keys[r] << KD(mode < 2 ? "Sft" : (mode == 2 ? "More" : "Symbols"), mode == 0 ? 1.0 : 1.53);
-            for (int i = 0; i < chars.size(); ++i) l.keys[r] << KD("out");
-            if ((mode < 2 && r == 2) || (mode >= 2 && chars.size() == 7)) l.keys[r] << KD("DB", mode == 0 ? 1.0 : 1.53);
-        }
-        if (mode < 2) {
-            l.keys[3] << KD("Symbols", 1.25) << KD("Comma") << KD("Lang") << KD("MB")
-                      << KD("Spc", 4.78) << KD("MF") << KD("Period") << KD("Ret", 1.25);
-        } else {
-            l.keys[3] << KD("ABC", 1.25) << KD("MB") << KD("Spc", 5.8) << KD("MF") << KD("Ret", 1.25);
-        }
-    }
-    return layouts;
-}
-
-static int g_keyboardLayout = 0, g_keyboardLanguage = 0;
-static int keyboardLayoutForRole(const QString &role) {
-    if (role == "Symbols") return 2;
-    if (role == "More") return 3;
-    if (role == "ABC") return g_keyboardLanguage;
-    return -1;
-}
-static const QVector<KbLayout> KB = makeLayouts();
-static const QVector<KeyDef> KB_DIGITS(10, KD("Digit"));
-static QString keyboardDigit(int column) { return QString::number((column + 1) % 10); }
-static QString keyboardHoldDigit(int layout, int row, int column) {
-    return layout < 2 && row == 0 && column >= 0 && column < 10 ? keyboardDigit(column) : QString();
-}
-
+using namespace BuiltinKeyboard;
+static BuiltinKeyboard::Session g_keyboardSession;
 
 static QString roleLabel(const QString &role) {
     if (role == "Sft") return u8("Shift");
@@ -1952,25 +1894,6 @@ static QString keyQss() {
     );
 }
 
-// Геометрия Plato: зазор между клавишами равен 0.06 от высоты клавиши.
-static const double PADDING_RATIO = 0.06;
-static double maxLayoutWidth(const KbLayout &L) {
-    double m = 0;
-    for (int r = 0; r < 3; ++r) {
-        const QVector<KeyDef> &row = L.keys[r];
-        double s = (row.size() + 1) * PADDING_RATIO;
-        for (int i = 0; i < row.size(); ++i) s += row.at(i).stretch;
-        m = qMax(m, s);
-    }
-    return m;
-}
-
-static double keyboardRowUnit(const QVector<KeyDef> &row, int available, int gap) {
-    double width = 0;
-    for (const KeyDef &key : row) width += key.stretch;
-    return qMax(1, available - (row.size() + 1) * gap) / width;
-}
-
 class SearchWindow;
 class TextEditorWindow;
 class ImageViewerWindow;
@@ -2112,7 +2035,7 @@ class SearchWindow : public QWidget {
     friend class SettingsUiTest;
 #endif
 public:
-    explicit SearchWindow(QWidget *parent) : QWidget(parent), m_layout(g_keyboardLayout), m_shift(0), m_alt(0), m_combine(false) {
+    explicit SearchWindow(QWidget *parent) : QWidget(parent), m_layout(g_keyboardSession.layout()), m_shift(0), m_alt(0), m_combine(false) {
         setAttribute(Qt::WA_DeleteOnClose);
         setAttribute(Qt::WA_AcceptTouchEvents);
         setAutoFillBackground(true);
@@ -2673,7 +2596,7 @@ private:
         if (role == "Cmb") { m_combine = !m_combine; m_combineBuf.clear(); updateKeys(); return; }
         if (role == "Digit") { insertText(b->text()); return; }
         if (role == "Comma" || role == "Period") { insertText(roleLabel(role)); return; }
-        const int nextLayout = role == "Lang" ? 1 - m_layout : keyboardLayoutForRole(role);
+        const int nextLayout = g_keyboardSession.destination(m_layout, role);
         if (nextLayout >= 0) { QTimer::singleShot(0, this, [this, nextLayout]() { setLayoutIndex(nextLayout); }); return; }
         if (role == "Spc") { insertChar(QLatin1Char(' ')); return; }
         if (role == "Ret") {
@@ -2813,8 +2736,7 @@ private:
         }
     }
     void setLayoutIndex(int i) {
-        m_layout = g_keyboardLayout = qBound(0, i, KB.size() - 1);
-        if (m_layout < 2) g_keyboardLanguage = m_layout;
+        m_layout = g_keyboardSession.select(i);
         m_shift = 0; m_alt = 0; m_combine = false; m_combineBuf.clear();
         m_menu->hide();
         buildKeyboard();
@@ -3877,7 +3799,7 @@ public:
         ml->setContentsMargins(4, 4, 4, 4);
         ml->setSpacing(4);
         for (int i = 0; i < KB.size(); ++i) {
-            QPushButton *b = new QPushButton(KB.at(i).name, m_layoutMenu);
+            QPushButton *b = new QPushButton(layoutName(i), m_layoutMenu);
             b->setFocusPolicy(Qt::NoFocus);
             b->setStyleSheet(keyQss());
             b->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
@@ -4343,7 +4265,7 @@ private:
         if (role == u8("Cmb")) { m_combine = !m_combine; m_combineBuf.clear(); updateFallbackKeys(); return; }
         if (role == u8("Digit")) { insertEditorText(b->text()); return; }
         if (role == "Comma" || role == "Period") { insertEditorText(roleLabel(role)); return; }
-        const int nextLayout = role == "Lang" ? 1 - m_layout : keyboardLayoutForRole(role);
+        const int nextLayout = g_keyboardSession.destination(m_layout, role);
         if (nextLayout >= 0) { QTimer::singleShot(0, this, [this, nextLayout]() { setLayoutIndex(nextLayout); }); return; }
         if (role == u8("Spc")) { insertEditorText(u8(" ")); return; }
         if (role == u8("Ret")) { insertEditorText(u8("\n")); return; }
@@ -4375,8 +4297,7 @@ private:
         if (role == u8("MF")) { cur.movePosition(QTextCursor::NextWord); m_editor->setTextCursor(cur); }
     }
     void setLayoutIndex(int i) {
-        m_layout = g_keyboardLayout = qBound(0, i, KB.size() - 1);
-        if (m_layout < 2) g_keyboardLanguage = m_layout;
+        m_layout = g_keyboardSession.select(i);
         m_shift = 0; m_alt = 0; m_combine = false; m_combineBuf.clear();
         m_layoutMenu->hide();
         buildFallbackKeyboard();
@@ -4665,7 +4586,7 @@ private:
     QWidget *m_layoutMenu = nullptr;
     QVector<QPushButton *> m_btns;
     QFont m_fKey, m_fFunc;
-    int m_layout = g_keyboardLayout, m_shift = 0, m_alt = 0;
+    int m_layout = g_keyboardSession.layout(), m_shift = 0, m_alt = 0;
     bool m_combine = false;
     QString m_combineBuf;
     int m_lastKbWidth = 0, m_kh = 40;
