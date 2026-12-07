@@ -89,6 +89,7 @@ public:
         QHBoxLayout *row = new QHBoxLayout(this); row->setContentsMargins(0, 0, 0, 0);
         m_clock = new QLabel(this); m_clock->setObjectName(QLatin1String("statusClock")); row->addWidget(m_clock);
         m_screenshotBox = new QWidget(this);
+        m_screenshotBox->setFixedSize(36, 20);
         m_screenshot = new ScreenshotStatusIcon(m_screenshotBox);
         m_screenshot->setObjectName(QLatin1String("statusScreenshotIcon"));
         m_screenshot->setFixedSize(24, 20);
@@ -115,7 +116,6 @@ public:
     }
     void refreshScreenshot() {
         const bool visible = screenshotEnabled && screenshotEnabled();
-        if (m_screenshotBox->isHidden() == visible) m_screenshotBox->setVisible(visible);
         if (m_screenshot->isHidden() == visible) m_screenshot->setVisible(visible);
     }
     void showBrightness(int percent) {
@@ -152,8 +152,10 @@ public:
     }
     void setScale(qreal scale) {
         m_icon->setScale(scale);
-        m_screenshotBox->layout()->setContentsMargins(qRound(12 * scale), 0, 0, 0);
+        const int gap = qRound(12 * scale);
+        m_screenshotBox->layout()->setContentsMargins(gap, 0, 0, 0);
         m_screenshot->setFixedSize(qMax(1, qRound(24 * scale)), qMax(1, qRound(20 * scale)));
+        m_screenshotBox->setFixedSize(m_screenshot->width() + gap, m_screenshot->height());
         layout()->setSpacing(qMax(2, qRound(5 * scale)));
         // The outer window already supplies one unit of margin.
         layout()->setContentsMargins(qRound(32 * scale), 0, qRound(32 * scale), qMax(2, qRound(3 * scale)));

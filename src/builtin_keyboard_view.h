@@ -33,7 +33,7 @@ inline bool hasLongAction(const QString &role) {
 
 inline bool isIconRole(const QString &role) {
     return role == "DB" || role == "DF" || role == "MB" || role == "MF" ||
-           role == "Sft" || role == "Ret" || role == "Cls" || role == "Book" || role == "Lang";
+           role == "Sft" || role == "Ret" || role == "Cls" || role == "Book" || role == "Lang" || role == "ClearInput";
 }
 
 // Клавиша с векторной иконкой вместо длинной подписи. Фон/рамку рисует QSS,
@@ -55,7 +55,7 @@ protected:
             const int inset = qMax(2, qRound(height() * .06));
             p.drawText(rect().adjusted(inset, inset, -inset, -inset), Qt::AlignTop | Qt::AlignRight, digit);
         }
-        if (!isIconRole(role) || (role == QString::fromUtf8("Ret") && !text().isEmpty())) return;
+        if (!isIconRole(role)) return;
 
         const bool inverted = isDown() || property("locked").toBool();
         const QColor ink = inverted ? QColor(Qt::white) : QColor(Qt::black);
@@ -79,6 +79,14 @@ protected:
             p.drawEllipse(QPointF(cx, cy), r, r);
             p.drawEllipse(QPointF(cx, cy), r * .45, r);
             p.drawLine(QPointF(cx - r, cy), QPointF(cx + r, cy));
+            return;
+        }
+
+        if (role == "ClearInput") {
+            p.drawRoundedRect(QRectF(w * .24, h * .27, w * .52, h * .46), h * .07, h * .07);
+            const qreal r = h * .12;
+            p.drawLine(QPointF(cx-r, cy-r), QPointF(cx+r, cy+r));
+            p.drawLine(QPointF(cx-r, cy+r), QPointF(cx+r, cy-r));
             return;
         }
 
@@ -188,6 +196,20 @@ protected:
         }
 
         if (role == "Ret") {
+            const QString action = property("returnAction").toString();
+            if (action == "search") {
+                const qreal r = qMin(w, h) * .16;
+                const QPointF center(cx - r * .3, cy - r * .3);
+                p.drawEllipse(center, r, r);
+                p.drawLine(center + QPointF(r * .71, r * .71), center + QPointF(r * 1.6, r * 1.6));
+                return;
+            }
+            if (action == "confirm") {
+                p.drawPolyline(QPolygonF() << QPointF(w * .27, h * .51) << QPointF(w * .44, h * .67)
+                                          << QPointF(w * .73, h * .33));
+                return;
+            }
+
             p.drawLine(QPointF(w * 0.78, h * 0.28), QPointF(w * 0.78, h * 0.62));
             p.drawLine(QPointF(w * 0.78, h * 0.62), QPointF(w * 0.24, h * 0.62));
             p.drawLine(QPointF(w * 0.24, h * 0.62), QPointF(w * 0.38, h * 0.48));
@@ -270,7 +292,7 @@ inline void buildKeyRows(QWidget *box, QVBoxLayout *layout, QVector<QPushButton 
 }
 
 inline void updateKeyFaces(const QVector<QPushButton *> &buttons, int index, int level,
-                           int shift, int alt, bool combine, const QString *returnText = nullptr) {
+                           int shift, int alt, bool combine, const char *returnAction = nullptr, const QString &returnName = QString()) {
     const KbLayout &L = KB[index];
     for (int i = 0; i < buttons.size(); ++i) {
         QPushButton *b = buttons.at(i);
@@ -280,8 +302,10 @@ inline void updateKeyFaces(const QVector<QPushButton *> &buttons, int index, int
             const int idx = b->property("out").toInt();
             const QString s = L.outputs[level][r];
             b->setText(idx < s.length() ? (s.at(idx) == QLatin1Char('&') ? QString::fromUtf8("&&") : QString(s.at(idx))) : QString());
-        } else if (role == QString::fromUtf8("Ret") && returnText) {
-            b->setText(*returnText);
+        } else if (role == "Ret" && returnAction) {
+            b->setProperty("returnAction", QLatin1String(returnAction));
+            b->setAccessibleName(returnName);
+            b->setText(QString());
         } else if (role == "Digit") {
             b->setText(keyboardDigit(b->property("digit").toInt()));
         } else if (role == "Spc" || isIconRole(role)) {

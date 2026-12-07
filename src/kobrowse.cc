@@ -1829,7 +1829,7 @@ public:
         m_backspaceBtn = new KeyButton(m_inputBar);
         m_backspaceBtn->setObjectName(u8("nameBackspace"));
         m_backspaceBtn->setAccessibleName(u8("Очистить поле"));
-        m_backspaceBtn->setProperty("role", "DB");
+        m_backspaceBtn->setProperty("role", "ClearInput");
         m_backspaceBtn->setProperty("barCell", true);
         m_backspaceBtn->setFocusPolicy(Qt::NoFocus);
         m_backspaceBtn->setStyleSheet(barCellQss);
@@ -2344,7 +2344,8 @@ private:
     }
 
     void updateKeys() {
-        updateKeyFaces(m_btns, m_layout, level(), m_shift, m_alt, m_combine, m_rename ? &m_actionText : nullptr);
+        updateKeyFaces(m_btns, m_layout, level(), m_shift, m_alt, m_combine, m_rename ? "confirm" : "search",
+                       m_rename ? m_actionText : u8("Поиск"));
     }
     void setLayoutIndex(int i) {
         m_layout = g_keyboardSession.select(i);
@@ -3239,7 +3240,8 @@ public:
         titleFont.setBold(false);
         m_titleLabel->setFont(titleFont);
         m_titleLabel->setTextFormat(Qt::PlainText);
-        m_titleLabel->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+        m_titleLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+        m_titleBaseFont = titleFont;
         head->addWidget(m_titleLabel, 1);
 
         QFont pillFont = fBtn;
@@ -3744,10 +3746,6 @@ private:
         QString baseTitle = QFileInfo(m_path).fileName();
         if (m_dirty) baseTitle.prepend(u8("* "));
         if (m_readOnly) baseTitle += u8(" [чтение]");
-        const int rightReserve = (m_readOnly ? 100 : 380) + (m_isMarkdown && !m_editMode ? 140 : 0);
-        const int maxTitleW = qMax(80, width() - rightReserve);
-        m_titleLabel->setText(QFontMetrics(m_titleLabel->font()).elidedText(baseTitle, Qt::ElideMiddle, maxTitleW));
-
         m_mdToggleBtn->setVisible(m_isMarkdown && !m_editMode);
         if (m_isMarkdown)
             m_mdToggleBtn->setText(m_renderMarkdown ? u8("Исходник") : u8("Чтение MD"));
@@ -3757,6 +3755,17 @@ private:
 
         m_saveBtn->setVisible(!m_readOnly);
         m_saveBtn->setEnabled(m_dirty);
+
+        // Measure the actual space after the visible buttons have been laid out.
+        m_header->layout()->activate();
+        const int titleWidth = qMax(1, m_titleLabel->contentsRect().width());
+        QFont titleFont = m_titleBaseFont;
+        const int minimumPx = qMax(18, qRound(titleFont.pixelSize() * .72));
+        while (titleFont.pixelSize() > minimumPx && QFontMetrics(titleFont).width(baseTitle) > titleWidth)
+            titleFont.setPixelSize(titleFont.pixelSize() - 1);
+        if (m_titleLabel->font() != titleFont) m_titleLabel->setFont(titleFont);
+        m_titleLabel->setText(QFontMetrics(titleFont).elidedText(baseTitle, Qt::ElideMiddle, titleWidth));
+        m_titleLabel->setToolTip(baseTitle);
 
         updateStatusLine();
     }
@@ -4109,6 +4118,7 @@ private:
     QWidget *m_header = nullptr;
     ChromeButton *m_closeBtn = nullptr;
     QLabel *m_titleLabel = nullptr;
+    QFont m_titleBaseFont;
     QPushButton *m_mdToggleBtn = nullptr;
     QPushButton *m_editBtn = nullptr;
     QPushButton *m_saveBtn = nullptr;
@@ -6582,14 +6592,23 @@ private:
         showMessage(message);
     }
 
+    static QDateTime trashListDate(const QFileInfo &entry) {
+        const QDateTime deletion = legacyTrashDeletionTime(entry.fileName());
+        return deletion.isValid() ? deletion : entry.lastModified();
+    }
+
     void updateSortHeader() {
+        const BrowserSort sort = inTrashView() ? m_trashSort : m_sort;
+        const bool ascending = inTrashView() ? m_trashSortAscending : m_sortAscending;
         const char *labels[] = { "Название", "Дата", "Размер" };
         for (int n = 0; n < m_sortButtons.size(); ++n)
-            m_sortButtons[n]->setText((n == int(m_sort) ? (m_sortAscending ? u8("↑  ") : u8("↓  ")) : QString()) + u8(labels[n]));
+            m_sortButtons[n]->setText((n == int(sort) ? (ascending ? u8("↑  ") : u8("↓  ")) : QString()) + u8(labels[n]));
     }
     void setSort(BrowserSort column) {
-        if (column == m_sort) m_sortAscending = !m_sortAscending;
-        else { m_sort = column; m_sortAscending = true; }
+        BrowserSort &sort = inTrashView() ? m_trashSort : m_sort;
+        bool &ascending = inTrashView() ? m_trashSortAscending : m_sortAscending;
+        if (column == sort) ascending = !ascending;
+        else { sort = column; ascending = true; }
         updateSortHeader(); load();
     }
 
@@ -6626,7 +6645,10 @@ private:
             if (hideRootBrowserDirectory(m_root, entries.at(i))
                 || (m_path == m_trash && isTrashMetadataPath(m_trash, entries.at(i).absoluteFilePath())))
                 entries.removeAt(i);
-        sortBrowserEntries(entries, m_sort, m_sortAscending);
+        sortBrowserEntries(entries, inTrashView() ? m_trashSort : m_sort,
+                           inTrashView() ? m_trashSortAscending : m_sortAscending,
+                           m_path == m_trash ? &trashListDate : nullptr);
+        updateSortHeader();
         if (m_path == m_root && !m_rootDiagLogged) {
             m_rootDiagLogged = true;
             bool qtAdds = false, qtDisabled = false, shownAdds = false, shownDisabled = false;
@@ -6671,11 +6693,7 @@ private:
             if (isDir) ++m_dirCount; else ++m_fileCount;
             const QString path = fi.absoluteFilePath();
             it->setText(0, fi.fileName()); // имя целиком, с расширением; папки — полужирным
-            QDateTime displayedDate = fi.lastModified();
-            if (m_path == m_trash) {
-                const QDateTime legacyDate = legacyTrashDeletionTime(fi.fileName());
-                if (legacyDate.isValid()) displayedDate = legacyDate;
-            }
+            const QDateTime displayedDate = m_path == m_trash ? trashListDate(fi) : fi.lastModified();
             QString detail = displayedDate.toString(u8("dd.MM.yyyy hh:mm"));
             if (!isDir && !fi.isSymLink()) detail += u8("  ·  ") + humanSize(fi.size());
             if (fi.isSymLink()) detail += u8("  ·  → ") + fi.symLinkTarget();
@@ -7585,6 +7603,8 @@ private:
     QVector<QPushButton *> m_sortButtons;
     BrowserSort m_sort = SortName;
     bool m_sortAscending = true;
+    BrowserSort m_trashSort = SortDate;
+    bool m_trashSortAscending = false;
     QLabel       *m_info = nullptr;
     QTextEdit    *m_operationInfo = nullptr;
     bool          m_operationInfoTouch = false;

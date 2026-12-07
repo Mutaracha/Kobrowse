@@ -70,7 +70,8 @@ inline ConfirmationCardUi buildConfirmationCard(QWidget *parent, const QFont &te
     ui.yesButton->setMinimumHeight(btnMinH);
     ui.yesButton->setStyleSheet(QString::fromUtf8(
         "QPushButton#confirmYes{background:black;color:white;border:2px solid black;border-radius:6px;padding:10px 18px;}"
-        "QPushButton#confirmYes:pressed{background:white;color:black;}"));
+        "QPushButton#confirmYes:pressed{background:white;color:black;}"
+        "QPushButton#confirmYes:disabled{background:#eee;color:#666;border-color:#888;}"));
 
     btnRow->addWidget(ui.noButton, 1);
     btnRow->addWidget(ui.yesButton, 1);
@@ -133,8 +134,11 @@ inline QWidget *buildPageKeypad(QWidget *card, const QFont &font, QString &input
 inline void updatePageKeypad(QLabel *text, QPushButton *go, const QString &input, int total) {
     const int page = input.toInt();
     // Only fixed text and numeric key input are inserted into this markup.
+    const int fieldWidth = QString::number(qMax(1, total)).size();
+    QString field = input;
+    for (int i = input.size(); i < fieldWidth; ++i) field += QStringLiteral("&nbsp;");
     text->setText(KobrowseUi::pagePrompt()
-                  .arg(total).arg(input.isEmpty() ? QString::fromUtf8("&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;") : input));
+                  .arg(total).arg(QStringLiteral("<span style='font-family:monospace'>%1</span>").arg(field)));
     go->setEnabled(page >= 1 && page <= total);
 }
 

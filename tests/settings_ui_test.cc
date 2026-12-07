@@ -943,6 +943,8 @@ class SettingsUiTest {
                 if (key->text() == QString::fromUtf8("⌫")) erase = key;
             }
             require(two && erase, "fixture has digit and erase keys");
+            require(g_editor->m_confirmText->text().contains("font-family:monospace")
+                    && !g_editor->m_confirmYes->isEnabled(), "page field reserves fixed-width space before input");
             const int digits = QString::number(ce->pageCount()).size();
             for (int i = 0; i <= digits; ++i) two->click();
             require(g_editor->m_pageInput.size() == digits, "input is capped by the page counter digit count");
@@ -1259,7 +1261,7 @@ class SettingsUiTest {
                 && !search->m_msg->isVisible()
                 && search->m_title->text() == QString::fromUtf8("Поиск")
                 && search->m_closeBtn != nullptr && search->m_closeBtn->objectName() == "closeSearch"
-                && search->m_backspaceBtn != nullptr && search->m_backspaceBtn->property("role").toString() == "DB"
+                && search->m_backspaceBtn != nullptr && search->m_backspaceBtn->property("role").toString() == "ClearInput"
                 && search->m_bookModeBtn != nullptr && search->m_bookModeBtn->property("role").toString() == "Book"
                 && !search->m_booksOnly
                 && search->m_scopeLabel->text() == QString::fromUtf8("ОБЛАСТЬ ПОИСКА: ВСЕ ФАЙЛЫ")
@@ -1691,6 +1693,9 @@ class SettingsUiTest {
             if (w.m_list->topLevelItem(i)->text(0) == "System Volume Information") found = true;
         require(found, "similarly named nested user folder remains visible");
         w.m_path = w.m_root; w.openTrash();
+        require(w.m_trashSort == SortDate && !w.m_trashSortAscending
+                && w.m_sortButtons[1]->text().contains(QString::fromUtf8("↓")) && w.m_sort == SortName,
+                "trash defaults to newest first without changing browser sort");
         found = false;
         for (int i = 0; i < w.m_list->topLevelItemCount(); ++i)
             if (w.m_list->topLevelItem(i)->text(0) == "recover.txt") found = true;
@@ -2693,9 +2698,14 @@ public:
         DeviceStatusBar missing(nullptr, w.m_root + "/missing-power", w.m_root + "/missing-storage");
         QWidget *screenshotIcon = missing.findChild<QWidget *>("statusScreenshotIcon");
         require(screenshotIcon && screenshotIcon->isHidden(), "screenshot icon is hidden by default");
+        missing.resize(768, 50); missing.show(); missing.layout()->activate();
+        QLabel *testBuild = missing.findChild<QLabel *>("statusBuild");
+        const QRect hiddenBuild = testBuild->geometry();
         bool screenshotMode = true;
         missing.setScreenshotProvider([&]() { return screenshotMode; });
         require(!screenshotIcon->isHidden(), "screenshot icon appears when mode is active");
+        missing.layout()->activate();
+        require(testBuild->geometry() == hiddenBuild, "screenshot icon does not shift status text");
         require(screenshotIcon->parentWidget()->layout()->contentsMargins().left() == 12,
                 "screenshot icon has a dedicated gap from the clock");
         screenshotMode = false;
@@ -2826,7 +2836,7 @@ public:
         require(input->m_title->mapTo(input, QPoint()).y() > input->height() / 4, "name entry controls sit above keyboard, not at top");
         require(input->m_closeBtn->mapTo(input, QPoint()).y() < input->m_nativeField->mapTo(input, QPoint()).y(),
                 "close button is in the form header above the input");
-        require(input->m_backspaceBtn->property("role").toString() == "DB" && input->m_backspaceBtn->isVisible()
+        require(input->m_backspaceBtn->property("role").toString() == "ClearInput" && input->m_backspaceBtn->isVisible()
                 && input->m_backspaceBtn->mapTo(input, QPoint()).y() >= input->m_nativeField->mapTo(input, QPoint()).y(),
                 "backspace with fallback keyboard icon is beside the field");
         require(input->m_entryPanel->testAttribute(Qt::WA_StyledBackground)
@@ -2857,7 +2867,8 @@ public:
         input->finishInputProbe(); QApplication::processEvents();
         bool hasAction = false;
         for (QPushButton *button : input->m_btns)
-            if (button->property("role").toString() == "Ret" && button->text() == QString::fromUtf8("Готово")) hasAction = true;
+            if (button->property("role").toString() == "Ret" && button->property("returnAction").toString() == "confirm"
+                && button->accessibleName() == QString::fromUtf8("Готово")) hasAction = true;
         require(hasAction, "fallback name input uses action label");
         require(input->m_field->font().pixelSize() == ptToPx(12) && input->m_field->height() >= 56
                 && input->m_backspaceBtn->height() == input->m_field->height(), "fallback keeps name font and enlarged controls");

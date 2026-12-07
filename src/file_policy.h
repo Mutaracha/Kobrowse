@@ -56,14 +56,16 @@ inline QFileInfoList completeBrowserEntries(const QDir &dir, const QFileInfoList
 
 // Directories stay above files in both directions; ties are deterministic.
 enum BrowserSort { SortName, SortDate, SortSize };
-inline void sortBrowserEntries(QFileInfoList &entries, BrowserSort sort, bool ascending) {
-    std::stable_sort(entries.begin(), entries.end(), [sort, ascending](const QFileInfo &a, const QFileInfo &b) {
+inline void sortBrowserEntries(QFileInfoList &entries, BrowserSort sort, bool ascending,
+                               QDateTime (*dateForEntry)(const QFileInfo &) = nullptr) {
+    std::stable_sort(entries.begin(), entries.end(), [sort, ascending, dateForEntry](const QFileInfo &a, const QFileInfo &b) {
         if (a.isDir() != b.isDir()) return a.isDir();
         // A size sort never calculates directory sizes: always use ascending names.
         if (sort == SortSize && a.isDir()) return browserEntryLess(a, b);
         int cmp = 0;
         if (sort == SortDate) {
-            const QDateTime aa = a.lastModified(), bb = b.lastModified();
+            const QDateTime aa = dateForEntry ? dateForEntry(a) : a.lastModified();
+            const QDateTime bb = dateForEntry ? dateForEntry(b) : b.lastModified();
             cmp = aa < bb ? -1 : aa > bb ? 1 : 0;
         } else if (sort == SortSize && !a.isDir()) {
             cmp = a.size() < b.size() ? -1 : a.size() > b.size() ? 1 : 0;
