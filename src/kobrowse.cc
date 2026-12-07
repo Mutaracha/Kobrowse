@@ -145,6 +145,7 @@ static bool    SHOW_HIDDEN = true, TRASH_ENABLED = true, ALLOW_ADDS = false, OPE
 static bool    USE_NATIVE_KEYBOARD = true;
 static std::atomic<bool> g_redirectScreenshots(false);
 static bool g_screenshotsRequested = false, g_screenshotRestorePending = false;
+static bool g_screenshotConfigPending = false;
 static int g_screenshotReadyTicks = 0;
 static QElapsedTimer g_screenshotRestoreDelay;
 static void queueScreenshotRestore() {
@@ -546,7 +547,8 @@ static void loadConfig() {
         g_screenshotsRequested = true;
         queueScreenshotRestore();
     } else if (!requested) {
-        g_screenshotsRequested = g_screenshotRestorePending = false;
+        if (g_screenshotsRequested) g_screenshotRestorePending = false;
+        g_screenshotsRequested = false;
         g_redirectScreenshots.store(false);
     }
     USE_NATIVE_KEYBOARD = num("use_native_keyboard", 1, 0, 1) != 0;
@@ -2877,11 +2879,6 @@ private:
             return;
         }
         if (!isBook(path)) {
-            if (!isTextFileName(path) && !isImageFileName(path)) {
-                showMsg(hasNoFileExtension(path)
-                    ? KobrowseUi::extensionlessOpenHint() : KobrowseUi::unsupportedFile());
-                return;
-            }
             QWidget *fallbackHost = parentWidget();
             close();
             openNonBookSearchResult(fallbackHost, path);
@@ -4804,6 +4801,8 @@ protected:
         m_edgeBrightness.cancel();
         m_touchActive = false;
         m_moved = false;
+        m_twist = false;
+        m_lastCenterTap.invalidate();
         if (m_touchBtn) { m_touchBtn->setDown(false); m_touchBtn = nullptr; }
         QWidget::hideEvent(e);
     }
@@ -4940,13 +4939,13 @@ private:
         const QPoint p = pts.isEmpty() ? QPoint() : mapFromGlobal(pts.first().screenPos().toPoint());
 
         // Track the relative angle by touch ID, not Qt's point ordering.
-        if (t == QEvent::TouchBegin) { m_twist = false; m_twistAngle = 0; }
+        if (t == QEvent::TouchBegin) { m_twist = false; m_twistStart = -1; m_twistAngle = 0; }
         if ((t == QEvent::TouchBegin || t == QEvent::TouchUpdate) && pts.size() == 2) {
             auto a = pts.at(0), b = pts.at(1);
             if (a.id() > b.id()) qSwap(a, b);
             const QLineF axis(a.screenPos(), b.screenPos());
             if (axis.length() >= 20) {
-                if (!m_twist) m_twistStart = axis.angle();
+                if (m_twistStart < 0) m_twistStart = axis.angle();
                 qreal delta = axis.angle() - m_twistStart;
                 if (delta > 180) delta -= 360;
                 if (delta < -180) delta += 360;
@@ -7970,8 +7969,11 @@ private:
             const bool applied = !usbPluggedInViewVisible() && (!enabled || g_originalScreenshotPath)
                 && setNativeScreenshotsEnabled(enabled);
             g_redirectScreenshots.store(enabled && applied);
-            g_screenshotRestorePending = enabled && !applied;
-            if (!applied) showMessage(KobrowseUi::screenshotUnavailable());
+            g_screenshotRestorePending = !applied;
+            if (!applied) {
+                g_screenshotReadyTicks = 0;
+                g_screenshotRestoreDelay.restart();
+            }
         }
         if (m_deviceStatus) m_deviceStatus->refresh();
         m_nativeBrightness.setLogger(isGeneralLoggingEnabled()
@@ -7989,6 +7991,8 @@ private:
         m_resetHomeDraft = false; updateHomeDraft();
         clearSelection(); load();
         klog(u8("settings applied"));
+        if (screenshotChange >= 0 && g_screenshotRestorePending)
+            showMessage(KobrowseUi::screenshotUnavailable());
         if (homeResetFailed) {
             errlog(u8("settings home reset failed"));
             showMessage(u8("Настройки сохранены, но домашнюю папку сбросить не удалось"));
@@ -8634,13 +8638,7 @@ static int kobrowse_init() {
         if (!enforceMinimumFirmware() || uninstallRequested(u8(KOBROWSE_ROOT))) return;
         setupLifecycleSignals();
         tryBindSleepLifecycle(true);
-        QJsonObject config;
-        if (!usbPluggedInViewVisible() && configRead(config, true)
-            && configOptionEnabledDefault(config, u8("archive_screenshots"), false)
-            && !g_screenshotsRequested) {
-            g_screenshotsRequested = true;
-            queueScreenshotRestore();
-        }
+        g_screenshotConfigPending = true;
     });
     startupBind->start();
     // inotify на /tmp — основной путь; таймер раз в 700 мс — страховка от пропущенного сигнала
@@ -8651,16 +8649,25 @@ static int kobrowse_init() {
     g_poll->setInterval(700);
     QObject::connect(g_poll, &QTimer::timeout, []() {
         checkKobrowseTriggers();
-        if (!g_screenshotRestorePending || !g_originalScreenshotPath) return;
+        if (g_screenshotConfigPending && !usbPluggedInViewVisible()) {
+            g_screenshotConfigPending = false;
+            QJsonObject config;
+            if (!g_screenshotsRequested && configRead(config, true)
+                && configOptionEnabledDefault(config, u8("archive_screenshots"), false)) {
+                g_screenshotsRequested = true;
+                queueScreenshotRestore();
+            }
+        }
+        if (!g_screenshotRestorePending || (g_screenshotsRequested && !g_originalScreenshotPath)) return;
         if (usbPluggedInViewVisible()) { g_screenshotReadyTicks = 0; return; }
         // Wait for several consecutive polls after USB/startup, then retry
         // only on a bounded cadence if Nickel is not yet ready.
         if (++g_screenshotReadyTicks < 3 || g_screenshotRestoreDelay.elapsed() < 2000) return;
         g_screenshotReadyTicks = 0;
         g_screenshotRestoreDelay.restart();
-        if (setNativeScreenshotsEnabled(true)) {
+        if (setNativeScreenshotsEnabled(g_screenshotsRequested)) {
             g_screenshotRestorePending = false;
-            g_redirectScreenshots.store(true);
+            g_redirectScreenshots.store(g_screenshotsRequested);
             for (QWidget *widget : QApplication::allWidgets()) {
                 if (widget->objectName() != QLatin1String("kobrowseDeviceStatus")) continue;
                 if (auto status = dynamic_cast<DeviceStatusBar *>(widget)) status->refreshScreenshot();

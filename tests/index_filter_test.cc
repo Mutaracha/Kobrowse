@@ -116,7 +116,7 @@ int main(int argc, char **argv) {
             "image extension classifier");
     require(indexFilterIsEditorTextName("notes.TXT") && indexFilterIsEditorTextName("README.md")
             && indexFilterIsEditorTextName("kobrowse.json") && indexFilterIsEditorTextName("app.log")
-            && indexFilterIsEditorTextName("Kobo.ini") && !indexFilterIsEditorTextName(".txt")
+            && indexFilterIsEditorTextName("Kobo.ini") && indexFilterIsEditorTextName("app.CONF") && !indexFilterIsEditorTextName(".txt")
             && !indexFilterIsEditorTextName("book.fb2"),
             "editor text extension classifier");
     require(indexFilterPathInProtectedSystemDir("/mnt/onboard/.kobo")

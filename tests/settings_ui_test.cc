@@ -1142,6 +1142,27 @@ class SettingsUiTest {
             require(g_imageViewer.isNull() && browser->isVisible(),
                     "tapping close X closes ImageViewerWindow and returns to KobrowseWindow");
             require(QFile::remove(nextImage), "remove temporary neighboring image");
+            browser->openFile(imgInSub);
+            QApplication::processEvents();
+            require(!g_imageViewer.isNull(), "reopen viewer for gestures");
+            QTouchDevice twistDevice; twistDevice.setType(QTouchDevice::TouchScreen);
+            const auto twist = [&](QEvent::Type type, Qt::TouchPointState state, const QPoint &offset) {
+                QTouchEvent::TouchPoint a(0), b(1);
+                a.setState(state); b.setState(state);
+                a.setScreenPos(centerGlobal - offset); b.setScreenPos(centerGlobal + offset);
+                QTouchEvent event(type, &twistDevice, Qt::NoModifier, state, QList<QTouchEvent::TouchPoint>() << a << b);
+                g_imageViewer->handleTouch(&event);
+            };
+            twist(QEvent::TouchBegin, Qt::TouchPointPressed, QPoint(40, 0));
+            twist(QEvent::TouchUpdate, Qt::TouchPointMoved, QPoint(0, 40));
+            twist(QEvent::TouchEnd, Qt::TouchPointReleased, QPoint(0, 40));
+            require(g_imageViewer->m_rotation == 90, "two-finger clockwise twist rotates 90 degrees");
+            dispatchTouch(g_imageViewer.data(), QEvent::TouchBegin, centerGlobal);
+            dispatchTouch(g_imageViewer.data(), QEvent::TouchUpdate, centerGlobal + QPoint(0, 150));
+            dispatchTouch(g_imageViewer.data(), QEvent::TouchEnd, centerGlobal + QPoint(0, 150));
+            require(g_imageViewer.isNull(), "downward swipe closes viewer");
+            QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+
         }
         browser->m_path = workDir;
         browser->load();
@@ -2598,6 +2619,14 @@ public:
         QLabel *free = w.m_deviceStatus->findChild<QLabel *>("statusFree");
         require(free && !free->text().contains("--") && free->font().pixelSize() == clock->font().pixelSize(), "available storage in status row");
         DeviceStatusBar missing(nullptr, w.m_root + "/missing-power", w.m_root + "/missing-storage");
+        QWidget *screenshotIcon = missing.findChild<QWidget *>("statusScreenshotIcon");
+        require(screenshotIcon && screenshotIcon->isHidden(), "screenshot icon is hidden by default");
+        bool screenshotMode = true;
+        missing.setScreenshotProvider([&]() { return screenshotMode; });
+        require(!screenshotIcon->isHidden(), "screenshot icon appears when mode is active");
+        screenshotMode = false;
+        missing.refreshScreenshot();
+        require(screenshotIcon->isHidden(), "screenshot icon disappears when mode is disabled");
         require(missing.findChild<QLabel *>("statusFree")->text().contains("--"), "unavailable storage reported without bogus value");
         require(clock->font().family() == batteryLabel->font().family() && build->font().family() == clock->font().family() && !clock->styleSheet().isEmpty(),
                 "status labels use the same explicit sans font and override inherited stylesheet");
@@ -2766,6 +2795,22 @@ public:
         input->m_backspaceBtn->click();
         require(input->m_field->text().isEmpty() && input->cursorPos() == 0,
                 "clear empties fallback field");
+        const auto tapLayoutKey = [&](const QString &role) {
+            for (QPushButton *button : input->m_btns) {
+                if (button->property("role").toString() != role) continue;
+                input->onKeyClick(button);
+                QApplication::processEvents();
+                return;
+            }
+            require(false, "expected keyboard layout key");
+        };
+        input->setLayoutIndex(0);
+        tapLayoutKey("Lang"); require(input->m_layout == 1, "globe switches RU to EN");
+        tapLayoutKey("Symbols"); require(input->m_layout == 2, "?123 opens first symbol page");
+        tapLayoutKey("More"); require(input->m_layout == 3, "more opens second symbol page");
+        tapLayoutKey("Symbols"); require(input->m_layout == 2, "?123 returns to first symbol page");
+        tapLayoutKey("ABC"); require(input->m_layout == 1 && g_keyboardLayout == 1, "ABC restores last language in session");
+        input->setLayoutIndex(0);
         input->m_field->setText(QString::fromUtf8("A😀B")); input->setCursorPos(3); input->backspace();
         require(input->m_field->text() == "AB" && input->cursorPos() == 1, "fallback backspace removes full Unicode grapheme");
         input->insertText(QString::fromUtf8("private-input-marker"));
