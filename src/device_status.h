@@ -9,6 +9,7 @@
 #include <QTimer>
 #include <sys/statvfs.h>
 #include <QGuiApplication>
+#include <functional>
 
 #ifndef KOBROWSE_BUILD_NUMBER
 #define KOBROWSE_BUILD_NUMBER "local"
@@ -60,13 +61,31 @@ protected:
 private:
     BatteryStatus status = { -1, false };
 };
+class ScreenshotStatusIcon : public QWidget {
+public:
+    explicit ScreenshotStatusIcon(QWidget *parent) : QWidget(parent) {}
+protected:
+    void paintEvent(QPaintEvent *) override {
+        QPainter p(this);
+        p.scale(width() / 24.0, height() / 20.0);
+        p.setPen(QPen(Qt::black, 1.5));
+        p.drawRect(QRectF(1, 5, 22, 13));
+        p.drawEllipse(QPointF(12, 11.5), 4, 4);
+        p.fillRect(QRectF(4, 2, 6, 3), Qt::black);
+    }
+};
 class DeviceStatusBar : public QWidget {
 public:
     explicit DeviceStatusBar(QWidget *parent = nullptr, const QString &powerDirectory = QString::fromLatin1("/sys/class/power_supply"),
                              const QString &storageDirectory = QString::fromLatin1("/mnt/onboard"))
         : QWidget(parent), powerDirectory(powerDirectory), storageDirectory(storageDirectory) {
+        setObjectName(QLatin1String("kobrowseDeviceStatus"));
         QHBoxLayout *row = new QHBoxLayout(this); row->setContentsMargins(0, 0, 0, 0);
-        m_clock = new QLabel(this); m_clock->setObjectName(QLatin1String("statusClock")); row->addWidget(m_clock); row->addStretch(1);
+        m_clock = new QLabel(this); m_clock->setObjectName(QLatin1String("statusClock")); row->addWidget(m_clock);
+        m_screenshot = new ScreenshotStatusIcon(this);
+        m_screenshot->setObjectName(QLatin1String("statusScreenshotIcon"));
+        m_screenshot->setFixedSize(24, 20);
+        row->addWidget(m_screenshot); row->addStretch(1);
         m_build = new QLabel(QString::fromLatin1("#%1 %2").arg(QLatin1String(KOBROWSE_BUILD_NUMBER), QLatin1String(KOBROWSE_BUILD_COMMIT)), this);
         m_build->setObjectName(QLatin1String("statusBuild")); row->addWidget(m_build);
         m_free = new QLabel(this); m_free->setObjectName(QLatin1String("statusFree")); row->addWidget(m_free); row->addStretch(1);
@@ -79,6 +98,14 @@ public:
         timer.start(60000); refresh();
         brightnessTimer.setSingleShot(true);
         connect(&brightnessTimer, &QTimer::timeout, this, [this]() { clearBrightness(); });
+    }
+    void setScreenshotProvider(const std::function<bool()> &provider) {
+        screenshotEnabled = provider;
+        refreshScreenshot();
+    }
+    void refreshScreenshot() {
+        const bool visible = screenshotEnabled && screenshotEnabled();
+        if (m_screenshot->isHidden() == visible) m_screenshot->setVisible(visible);
     }
     void showBrightness(int percent) {
         brightnessTimer.stop(); brightnessActive = true; brightnessPercent = percent;
@@ -114,11 +141,13 @@ public:
     }
     void setScale(qreal scale) {
         m_icon->setScale(scale);
+        m_screenshot->setFixedSize(qMax(1, qRound(24 * scale)), qMax(1, qRound(20 * scale)));
         layout()->setSpacing(qMax(2, qRound(5 * scale)));
         // The outer window already supplies one unit of margin.
         layout()->setContentsMargins(qRound(32 * scale), 0, qRound(32 * scale), qMax(2, qRound(3 * scale)));
     }
     void refresh() {
+        refreshScreenshot();
         const QString now = QTime::currentTime().toString(QLatin1String("H:mm"));
         if (m_clock->text() != now) m_clock->setText(now);
         const BatteryStatus battery = readBatteryStatus(powerDirectory);
@@ -156,6 +185,8 @@ private:
     bool brightnessActive = false;
     QString statusOverride;
     QString powerDirectory, storageDirectory;
+    ScreenshotStatusIcon *m_screenshot = nullptr;
+    std::function<bool()> screenshotEnabled;
     QLabel *m_clock = nullptr, *m_build = nullptr, *m_free = nullptr, *m_battery = nullptr;
     BatteryIcon *m_icon = nullptr;
     QTimer timer, brightnessTimer;

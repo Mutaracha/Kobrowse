@@ -5,6 +5,16 @@
 
 // Source catalogue (Russian fallback). Keep keys/protocol strings out of it.
 namespace KobrowseUi {
+inline QString unsupportedFile() {
+    return QCoreApplication::translate("FileOpen", "Формат файла не поддерживается");
+}
+inline QString extensionlessOpenHint() {
+    return QCoreApplication::translate("FileOpen", "Файл без расширения: используйте «Открыть как текст» в меню файла");
+}
+inline QString unsupportedWebp() {
+    return QCoreApplication::translate("ImageViewer", "Просмотр изображений WebP не поддерживается");
+}
+
 inline QString screenshotLabel() {
     return QCoreApplication::translate("KobrowseSettings", "Скриншоты кнопкой питания");
 }

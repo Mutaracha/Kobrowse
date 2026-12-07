@@ -632,7 +632,7 @@ inline bool createLocalTextFile(const QString &root, const QString &parent, cons
         return false;
     }
     if (!isTextFileName(finalName)) {
-        errorOut = QString::fromUtf8("Разрешены только расширения .txt, .log, .md, .json, .ini");
+        errorOut = QString::fromUtf8("Разрешены только расширения .txt, .log, .md, .json, .ini, .conf");
         return false;
     }
     if (!safeLocalPath(root, parent) || !QFileInfo(parent).isDir()

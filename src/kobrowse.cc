@@ -30,6 +30,7 @@
 #include <QHeaderView>
 #include <QLabel>
 #include <QLineEdit>
+#include <QLineF>
 #include <QPainter>
 #include <QPaintEvent>
 #include <QPainterPath>
@@ -143,6 +144,16 @@ static QString SEARCH_LIST_FONT;
 static bool    SHOW_HIDDEN = true, TRASH_ENABLED = true, ALLOW_ADDS = false, OPEN_BOOKS = true;
 static bool    USE_NATIVE_KEYBOARD = true;
 static std::atomic<bool> g_redirectScreenshots(false);
+static bool g_screenshotsRequested = false, g_screenshotRestorePending = false;
+static int g_screenshotReadyTicks = 0;
+static QElapsedTimer g_screenshotRestoreDelay;
+static void queueScreenshotRestore() {
+    if (!g_screenshotsRequested) return;
+    g_screenshotRestorePending = true;
+    g_screenshotReadyTicks = 0;
+    g_screenshotRestoreDelay.restart();
+    g_redirectScreenshots.store(false);
+}
 static QString (*g_originalScreenshotPath)(void *) = nullptr;
 static bool    HIDE_KOBO_IMAGES = true, HIDE_KOBO_TEXT = true, HIDE_KOBO_DOTFILES = true;
 
@@ -530,7 +541,14 @@ static void loadConfig() {
     ALLOW_ADDS = num("allow_adds_edit", 0, 0, 1) != 0;
     HIDE_KOBO_IMAGES = num("hide_kobo_images", 1, 0, 1) != 0;
     HIDE_KOBO_TEXT = num("hide_kobo_text", 1, 0, 1) != 0;
-    g_redirectScreenshots.store(num("archive_screenshots", 0, 0, 1) != 0);
+    const bool requested = num("archive_screenshots", 0, 0, 1) != 0;
+    if (requested && !g_screenshotsRequested) {
+        g_screenshotsRequested = true;
+        queueScreenshotRestore();
+    } else if (!requested) {
+        g_screenshotsRequested = g_screenshotRestorePending = false;
+        g_redirectScreenshots.store(false);
+    }
     USE_NATIVE_KEYBOARD = num("use_native_keyboard", 1, 0, 1) != 0;
     HIDE_KOBO_DOTFILES = num("hide_kobo_dotfiles", 1, 0, 1) != 0;
     setNickelIndexFilterOptions(HIDE_KOBO_IMAGES, HIDE_KOBO_TEXT, HIDE_KOBO_DOTFILES);
@@ -1453,55 +1471,43 @@ static KeyDef KD(const char *role, double stretch = 1.0) {
 }
 
 static QVector<KbLayout> makeLayouts() {
-    QVector<KbLayout> L(2);
-
-    // Русская ЙЦУКЕН: 11 / 11 / 9 букв, нижний функциональный ряд
-    L[0].name = u8("Русская · ЙЦУКЕН");
-    L[0].outputs[0][0] = u8("йцукенгшщзх");
-    L[0].outputs[0][1] = u8("фывапролджэ");
-    L[0].outputs[0][2] = u8("ячсмитьбю");
-    L[0].outputs[1][0] = u8("ЙЦУКЕНГШЩЗХ");
-    L[0].outputs[1][1] = u8("ФЫВАПРОЛДЖЭ");
-    L[0].outputs[1][2] = u8("ЯЧСМИТЬБЮ");
-    L[0].outputs[2][0] = u8("1234567890№");
-    L[0].outputs[2][1] = u8("ё\\=,'_\".*/ъ");
-    L[0].outputs[2][2] = u8("₽!-():+?§");
-    L[0].outputs[3][0] = u8("·“%^#$~×”°≠");
-    L[0].outputs[3][1] = u8("Ё‘@[`|…]&’Ъ");
-    L[0].outputs[3][2] = u8("≤–<{;}>—≥");
-    for (int i = 0; i < 11; ++i) L[0].keys[0] << KD("out");
-    for (int i = 0; i < 11; ++i) L[0].keys[1] << KD("out");
-    L[0].keys[2] << KD("Sft", 2.0);
-    for (int i = 0; i < 9; ++i) L[0].keys[2] << KD("out");
-    L[0].keys[2] << KD("Ret", 2.0);
-    L[0].keys[3] << KD("Lang", 1.25) << KD("Cmb", 1.53)
-                 << KD("Spc", 3.12) << KD("MB", 1.53) << KD("MF", 1.53) << KD("Alt", 1.53) << KD("DF");
-
-    // English QWERTY: 10 / 9 / 7 букв (как в эталонных JSON Plato)
-    L[1].name = u8("English · QWERTY");
-    L[1].outputs[0][0] = u8("qwertyuiop");
-    L[1].outputs[0][1] = u8("asdfghjkl");
-    L[1].outputs[0][2] = u8("zxcvbnm");
-    L[1].outputs[1][0] = u8("QWERTYUIOP");
-    L[1].outputs[1][1] = u8("ASDFGHJKL");
-    L[1].outputs[1][2] = u8("ZXCVBNM");
-    L[1].outputs[2][0] = u8("1234567890");
-    L[1].outputs[2][1] = u8("\\=,'_\".*/");
-    L[1].outputs[2][2] = u8("!-():+?");
-    L[1].outputs[3][0] = u8("·“%^#$~×”°");
-    L[1].outputs[3][1] = u8("'@[`|:]&'");
-    L[1].outputs[3][2] = u8("-<{;}>—");
-    for (int i = 0; i < 10; ++i) L[1].keys[0] << KD("out");
-    for (int i = 0; i < 9; ++i) L[1].keys[1] << KD("out");
-    L[1].keys[1] << KD("DF");
-    L[1].keys[2] << KD("Sft", 2.06);
-    for (int i = 0; i < 7; ++i) L[1].keys[2] << KD("out");
-    L[1].keys[2] << KD("Ret", 2.06);
-    L[1].keys[3] << KD("Lang", 1.25) << KD("Cmb", 1.53) << KD("Spc", 3.12)
-                 << KD("MB", 1.53) << KD("MF", 1.53) << KD("Alt", 1.53);
-    return L;
+    QVector<KbLayout> layouts(4);
+    const char *names[] = {"Русская · ЙЦУКЕН", "English · QWERTY", "?123", "=\\<"};
+    const char *rows[4][3] = {
+        {"йцукенгшщзх", "фывапролджэ", "ячсмитьбю"},
+        {"qwertyuiop", "asdfghjkl", "zxcvbnm"},
+        {"@#$_&-+()/", "*\"':;!?", ""},
+        {"~`|•√π÷×§∆", "£¢€¥^°={}\\", "%©®™✓[]"}
+    };
+    for (int mode = 0; mode < layouts.size(); ++mode) {
+        KbLayout &l = layouts[mode];
+        l.name = u8(names[mode]);
+        for (int r = 0; r < 3; ++r) {
+            const QString chars = u8(rows[mode][r]);
+            for (int level = 0; level < 4; ++level)
+                l.outputs[level][r] = (mode < 2 && level % 2) ? chars.toUpper() : chars;
+            if ((mode < 2 && r == 2) || (mode >= 2 && chars.size() == 7))
+                l.keys[r] << KD(mode < 2 ? "Sft" : (mode == 2 ? "More" : "Symbols"), 1.55);
+            for (int i = 0; i < chars.size(); ++i) l.keys[r] << KD("out");
+            if ((mode < 2 && r == 2) || (mode >= 2 && chars.size() == 7)) l.keys[r] << KD("DB", 1.55);
+        }
+        if (mode < 2) {
+            l.keys[3] << KD("Symbols", 1.55) << KD("Comma") << KD("Lang") << KD("MB")
+                      << KD("Spc", 2.1) << KD("MF") << KD("Period") << KD("Ret", 1.55);
+        } else {
+            l.keys[3] << KD("ABC", 1.55) << KD("MB") << KD("Spc", 5.3) << KD("MF") << KD("Ret", 1.55);
+        }
+    }
+    return layouts;
 }
 
+static int g_keyboardLayout = 0, g_keyboardLanguage = 0;
+static int keyboardLayoutForRole(const QString &role) {
+    if (role == "Symbols") return 2;
+    if (role == "More") return 3;
+    if (role == "ABC") return g_keyboardLanguage;
+    return -1;
+}
 static const QVector<KbLayout> KB = makeLayouts();
 static const QVector<KeyDef> KB_DIGITS(10, KD("Digit"));
 static QString keyboardDigit(int column) { return QString::number((column + 1) % 10); }
@@ -1510,6 +1516,10 @@ static QString keyboardDigit(int column) { return QString::number((column + 1) %
 static QString roleLabel(const QString &role) {
     if (role == "Sft") return u8("Shift");
     if (role == "Ret") return u8("Return");
+    if (role == "Symbols") return u8("?123");
+    if (role == "More") return u8("=\\<");
+    if (role == "Comma") return u8(",");
+    if (role == "Period") return u8(".");
     if (role == "Alt") return u8("Alt");
     if (role == "Cmb") return u8("Cmb");
     if (role == "Spc") return u8("Space");
@@ -1521,12 +1531,12 @@ static QString roleLabel(const QString &role) {
 }
 
 static bool hasLongAction(const QString &role) {
-    return role == "Spc" || role == "DB" || role == "DF" || role == "MB" || role == "MF";
+    return role == "DB" || role == "DF" || role == "MB" || role == "MF";
 }
 
 static bool isIconRole(const QString &role) {
     return role == "DB" || role == "DF" || role == "MB" || role == "MF" ||
-           role == "Sft" || role == "Ret" || role == "Cls" || role == "Book";
+           role == "Sft" || role == "Ret" || role == "Cls" || role == "Book" || role == "Lang";
 }
 
 // Полная таблица DEFAULT_COMBINATIONS из Plato (doc/MANUAL.md, keyboard.rs).
@@ -1594,6 +1604,14 @@ protected:
         const qreal h = qreal(height());
         const qreal cx = w / 2.0;
         const qreal cy = h / 2.0;
+
+        if (role == "Lang") {
+            const qreal r = qMin(w, h) * .29;
+            p.drawEllipse(QPointF(cx, cy), r, r);
+            p.drawEllipse(QPointF(cx, cy), r * .45, r);
+            p.drawLine(QPointF(cx - r, cy), QPointF(cx + r, cy));
+            return;
+        }
 
         if (role == "Cls") {
             const qreal m = qMin(w, h) * 0.28;
@@ -2019,7 +2037,7 @@ class SearchWindow : public QWidget {
     friend class SettingsUiTest;
 #endif
 public:
-    explicit SearchWindow(QWidget *parent) : QWidget(parent), m_layout(0), m_shift(0), m_alt(0), m_combine(false) {
+    explicit SearchWindow(QWidget *parent) : QWidget(parent), m_layout(g_keyboardLayout), m_shift(0), m_alt(0), m_combine(false) {
         setAttribute(Qt::WA_DeleteOnClose);
         setAttribute(Qt::WA_AcceptTouchEvents);
         setAutoFillBackground(true);
@@ -2050,6 +2068,7 @@ public:
         statusLay->setContentsMargins(GAP, 0, GAP, 0);
         statusLay->setSpacing(0);
         m_deviceStatus = new DeviceStatusBar(m_deviceStatusBox, u8("/sys/class/power_supply"), u8(KOBROWSE_ROOT));
+        m_deviceStatus->setScreenshotProvider([]() { return g_redirectScreenshots.load(); });
         QFont statusFont = avenirFont();
         statusFont.setPixelSize(qMax(12, qRound(26 * uiScale)));
         m_deviceStatus->setStatusFont(statusFont);
@@ -2124,15 +2143,16 @@ public:
 
         m_backspaceBtn = new KeyButton(m_inputBar);
         m_backspaceBtn->setObjectName(u8("nameBackspace"));
-        m_backspaceBtn->setAccessibleName(u8("Удалить предыдущий символ"));
+        m_backspaceBtn->setAccessibleName(u8("Очистить поле"));
         m_backspaceBtn->setProperty("role", "DB");
         m_backspaceBtn->setProperty("barCell", true);
         m_backspaceBtn->setFocusPolicy(Qt::NoFocus);
         m_backspaceBtn->setStyleSheet(barCellQss);
         m_backspaceBtn->setFixedSize(cellW, barH);
         connect(m_backspaceBtn, &QPushButton::clicked, this, [this]() {
-            if (m_nativeField->isVisible()) m_nativeField->backspace();
-            else backspace();
+            m_nativeField->clear();
+            m_field->setText(QString());
+            setCursorPos(0);
             if (!m_rename && !isSearchKeyboardVisible()) beginInputProbe();
         });
         top->addWidget(m_backspaceBtn);
@@ -2575,7 +2595,9 @@ private:
         if (role == "Alt") { m_alt = (m_alt + 1) % 3; updateKeys(); return; }
         if (role == "Cmb") { m_combine = !m_combine; m_combineBuf.clear(); updateKeys(); return; }
         if (role == "Digit") { insertText(b->text()); return; }
-        if (role == "Lang") { QTimer::singleShot(0, this, [this]() { setLayoutIndex((m_layout + 1) % KB.size()); }); return; }
+        if (role == "Comma" || role == "Period") { insertText(roleLabel(role)); return; }
+        const int nextLayout = role == "Lang" ? 1 - m_layout : keyboardLayoutForRole(role);
+        if (nextLayout >= 0) { QTimer::singleShot(0, this, [this, nextLayout]() { setLayoutIndex(nextLayout); }); return; }
         if (role == "Spc") { insertChar(QLatin1Char(' ')); return; }
         if (role == "Ret") {
             submitInput(); return;
@@ -2632,7 +2654,9 @@ private:
 
         m_kbLay->setSpacing(pad);
         for (int r = -1; r < 4; ++r) {
+            if (r < 0 && m_layout == 3) continue;
             const QVector<KeyDef> &defs = r < 0 ? KB_DIGITS : L.keys[r];
+            if (defs.isEmpty()) continue;
             QVector<int> widths;
             int sumW = 0;
             for (int i = 0; i < defs.size(); ++i) {
@@ -2692,8 +2716,6 @@ private:
                 b->setText(m_actionText);
             } else if (role == "Digit") {
                 b->setText(keyboardDigit(b->property("digit").toInt()));
-            } else if (role == "Lang") {
-                b->setText(m_layout == 0 ? u8("RU") : u8("EN"));
             } else if (role == "Spc" || isIconRole(role)) {
                 b->setText(QString());
             } else {
@@ -2708,7 +2730,8 @@ private:
         }
     }
     void setLayoutIndex(int i) {
-        m_layout = qBound(0, i, KB.size() - 1);
+        m_layout = g_keyboardLayout = qBound(0, i, KB.size() - 1);
+        if (m_layout < 2) g_keyboardLanguage = m_layout;
         m_shift = 0; m_alt = 0; m_combine = false; m_combineBuf.clear();
         m_menu->hide();
         buildKeyboard();
@@ -2854,6 +2877,11 @@ private:
             return;
         }
         if (!isBook(path)) {
+            if (!isTextFileName(path) && !isImageFileName(path)) {
+                showMsg(hasNoFileExtension(path)
+                    ? KobrowseUi::extensionlessOpenHint() : KobrowseUi::unsupportedFile());
+                return;
+            }
             QWidget *fallbackHost = parentWidget();
             close();
             openNonBookSearchResult(fallbackHost, path);
@@ -3574,6 +3602,7 @@ public:
         lay->setSpacing(qMax(6, GAP / 2));
 
         m_deviceStatus = new DeviceStatusBar(this, u8("/sys/class/power_supply"), m_root);
+        m_deviceStatus->setScreenshotProvider([]() { return g_redirectScreenshots.load(); });
         QFont statusFont = avenirFont();
         statusFont.setPixelSize(qMax(12, qRound(26 * uiScale)));
         m_deviceStatus->setStatusFont(statusFont);
@@ -4093,7 +4122,7 @@ private:
 
     void updateHeaderAndFooter() {
         QString baseTitle = QFileInfo(m_path).fileName();
-        if (m_dirty) baseTitle.prepend(u8("• "));
+        if (m_dirty) baseTitle.prepend(u8("* "));
         if (m_readOnly) baseTitle += u8(" [чтение]");
         const int rightReserve = (m_readOnly ? 100 : 380) + (m_isMarkdown && !m_editMode ? 140 : 0);
         const int maxTitleW = qMax(80, width() - rightReserve);
@@ -4225,7 +4254,9 @@ private:
         if (role == u8("Alt")) { m_alt = (m_alt + 1) % 3; updateFallbackKeys(); return; }
         if (role == u8("Cmb")) { m_combine = !m_combine; m_combineBuf.clear(); updateFallbackKeys(); return; }
         if (role == u8("Digit")) { insertEditorText(b->text()); return; }
-        if (role == u8("Lang")) { QTimer::singleShot(0, this, [this]() { setLayoutIndex((m_layout + 1) % KB.size()); }); return; }
+        if (role == "Comma" || role == "Period") { insertEditorText(roleLabel(role)); return; }
+        const int nextLayout = role == "Lang" ? 1 - m_layout : keyboardLayoutForRole(role);
+        if (nextLayout >= 0) { QTimer::singleShot(0, this, [this, nextLayout]() { setLayoutIndex(nextLayout); }); return; }
         if (role == u8("Spc")) { insertEditorText(u8(" ")); return; }
         if (role == u8("Ret")) { insertEditorText(u8("\n")); return; }
         QTextCursor cur = m_editor->textCursor();
@@ -4254,7 +4285,8 @@ private:
         if (role == u8("MF")) { cur.movePosition(QTextCursor::NextWord); m_editor->setTextCursor(cur); }
     }
     void setLayoutIndex(int i) {
-        m_layout = qBound(0, i, KB.size() - 1);
+        m_layout = g_keyboardLayout = qBound(0, i, KB.size() - 1);
+        if (m_layout < 2) g_keyboardLanguage = m_layout;
         m_shift = 0; m_alt = 0; m_combine = false; m_combineBuf.clear();
         m_layoutMenu->hide();
         buildFallbackKeyboard();
@@ -4288,7 +4320,9 @@ private:
 
         m_kbLay->setSpacing(pad);
         for (int r = -1; r < 4; ++r) {
+            if (r < 0 && m_layout == 3) continue;
             const QVector<KeyDef> &defs = r < 0 ? KB_DIGITS : L.keys[r];
+            if (defs.isEmpty()) continue;
             QVector<int> widths;
             int sumW = 0;
             for (int i = 0; i < defs.size(); ++i) {
@@ -4338,8 +4372,6 @@ private:
                 b->setText(idx < s.length() ? QString(s.at(idx)) : QString());
             } else if (role == u8("Digit")) {
                 b->setText(keyboardDigit(b->property("digit").toInt()));
-            } else if (role == u8("Lang")) {
-                b->setText(m_layout == 0 ? u8("RU") : u8("EN"));
             } else if (role == u8("Spc") || isIconRole(role)) {
                 b->setText(QString());
             } else {
@@ -4530,7 +4562,7 @@ private:
     QWidget *m_layoutMenu = nullptr;
     QVector<QPushButton *> m_btns;
     QFont m_fKey, m_fFunc;
-    int m_layout = 0, m_shift = 0, m_alt = 0;
+    int m_layout = g_keyboardLayout, m_shift = 0, m_alt = 0;
     bool m_combine = false;
     QString m_combineBuf;
     int m_lastKbWidth = 0, m_kh = 40;
@@ -4555,6 +4587,10 @@ private:
 
 static bool loadViewerImage(const QString &root, const QString &trash, const QString &path,
                             const QSize &screenHint, QImage &outImage, QString &errorOut) {
+    if (path.endsWith(QLatin1String(".webp"), Qt::CaseInsensitive)) {
+        errorOut = KobrowseUi::unsupportedWebp();
+        return false;
+    }
     const QString cleanRoot = QDir::cleanPath(QFileInfo(root).absoluteFilePath());
     const QString cleanTrash = trash.isEmpty() ? QString() : QDir::cleanPath(QFileInfo(trash).absoluteFilePath());
     const QString cleanPath = QDir::cleanPath(QFileInfo(path).absoluteFilePath());
@@ -4789,13 +4825,16 @@ protected:
         painter.fillRect(rect(), Qt::white);
         if (m_image.isNull() || width() <= 0 || height() <= 0) return;
         if (m_cachedSize != size() || m_scaledPixmap.isNull()) {
-            const QImage scaled = m_image.scaled(size(), Qt::KeepAspectRatio, Qt::SmoothTransformation);
+            const QSize target = (m_rotation % 180) ? QSize(height(), width()) : size();
+            const QImage scaled = m_image.scaled(target, Qt::KeepAspectRatio, Qt::SmoothTransformation);
             m_scaledPixmap = QPixmap::fromImage(scaled);
             m_cachedSize = size();
         }
-        const int x = (width() - m_scaledPixmap.width()) / 2;
-        const int y = (height() - m_scaledPixmap.height()) / 2;
-        painter.drawPixmap(x, y, m_scaledPixmap);
+        painter.translate(width() / 2.0, height() / 2.0);
+        painter.rotate(m_rotation);
+        painter.scale(m_zoom, m_zoom);
+        painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
+        painter.drawPixmap(-m_scaledPixmap.width() / 2, -m_scaledPixmap.height() / 2, m_scaledPixmap);
 
     }
 
@@ -4844,7 +4883,8 @@ private:
         const QDir dir = QFileInfo(m_path).absoluteDir();
         const auto entries = browserQtEntries(dir, SHOW_HIDDEN);
         for (const QFileInfo &entry : entries) {
-            if (!entry.isSymLink() && entry.isFile() && isImageFileName(entry.fileName()))
+            if (!entry.isSymLink() && entry.isFile() && isImageFileName(entry.fileName())
+                && entry.suffix().compare(QLatin1String("webp"), Qt::CaseInsensitive) != 0)
                 m_images.append(entry.absoluteFilePath());
         }
         if (!m_images.contains(m_path)) m_images.append(m_path);
@@ -4852,19 +4892,23 @@ private:
     }
 
     void stepImage(int direction) {
-        const int next = m_imageIndex + direction;
-        if (next < 0 || next >= m_images.size()) return;
+        int next = m_imageIndex + direction;
         QImage image;
-        QString error;
-        if (!loadViewerImage(m_root, m_trash, m_images.at(next), size(), image, error)) {
+        for (; next >= 0 && next < m_images.size(); next += direction) {
+            if (m_unreadable.contains(m_images.at(next))) continue;
+            QString error;
+            if (loadViewerImage(m_root, m_trash, m_images.at(next), size(), image, error)) break;
+            m_unreadable.insert(m_images.at(next));
             klog(error);
-            return;
         }
+        if (image.isNull()) return;
         screenTrace("action", "image-viewer", direction > 0 ? "next-image" : "previous-image");
         m_imageIndex = next;
         m_path = m_images.at(next);
         m_fileName = QFileInfo(m_path).fileName();
         m_image = image;
+        m_rotation = 0; m_zoom = 1.0;
+        m_lastCenterTap.invalidate();
         m_scaledPixmap = QPixmap();
         placeTopBar();
         update();
@@ -4895,13 +4939,43 @@ private:
         const QList<QTouchEvent::TouchPoint> pts = static_cast<QTouchEvent *>(e)->touchPoints();
         const QPoint p = pts.isEmpty() ? QPoint() : mapFromGlobal(pts.first().screenPos().toPoint());
 
+        // Track the relative angle by touch ID, not Qt's point ordering.
+        if (t == QEvent::TouchBegin) { m_twist = false; m_twistAngle = 0; }
+        if ((t == QEvent::TouchBegin || t == QEvent::TouchUpdate) && pts.size() == 2) {
+            auto a = pts.at(0), b = pts.at(1);
+            if (a.id() > b.id()) qSwap(a, b);
+            const QLineF axis(a.screenPos(), b.screenPos());
+            if (axis.length() >= 20) {
+                if (!m_twist) m_twistStart = axis.angle();
+                qreal delta = axis.angle() - m_twistStart;
+                if (delta > 180) delta -= 360;
+                if (delta < -180) delta += 360;
+                if (qAbs(delta) > qAbs(m_twistAngle)) m_twistAngle = delta;
+            }
+            m_twist = true;
+            m_edgeBrightness.cancel(); m_touchActive = false;
+            m_lastCenterTap.invalidate();
+            if (m_touchBtn) { m_touchBtn->setDown(false); m_touchBtn = nullptr; }
+            e->accept(); return true;
+        }
+        if (m_twist && t != QEvent::TouchBegin) {
+            if (t == QEvent::TouchEnd && qAbs(m_twistAngle) >= 35) {
+                m_rotation = (m_rotation + (m_twistAngle < 0 ? 90 : 270)) % 360;
+                m_cachedSize = QSize();
+                update();
+            }
+            if (t == QEvent::TouchEnd || t == QEvent::TouchCancel) m_twist = false;
+            e->accept(); return true;
+        }
         const bool onImage = !isTopBarVisible() || !m_topBar->geometry().contains(p);
-        if (t == QEvent::TouchBegin) m_swipeDirection = 0;
+        if (t == QEvent::TouchBegin) { m_swipeDirection = 0; m_swipeDown = false; }
         if ((t == QEvent::TouchUpdate || t == QEvent::TouchEnd) && m_touchActive && m_swipeImage && pts.size() == 1) {
             const QPoint d = p - m_pressPos;
             if (!m_swipeDirection && qAbs(d.x()) > SWIPE_PX && qAbs(d.x()) >= qAbs(d.y())) {
                 m_swipeDirection = d.x() < 0 ? 1 : -1;
                 m_edgeBrightness.cancel();
+            } else if (!m_swipeDirection && d.y() > SWIPE_PX && d.y() > qAbs(d.x())) {
+                m_swipeDown = true;
             }
         }
         if (m_edgeBrightness.touch(t, p, pts.size(), size(), onImage && p.x() <= width() * 0.07,
@@ -4952,13 +5026,23 @@ private:
                 stepImage(m_swipeDirection);
                 break;
             }
+            if (m_swipeDown) { close(); break; }
             if (!m_moved && !pts.isEmpty() && delta.manhattanLength() <= SWIPE_PX) {
-                if (!isTopBarVisible()) {
-                    setTopBarVisible(true);
-                } else if (!m_topBar->geometry().contains(p)) {
-                    setTopBarVisible(false);
+                if (p.y() < height() / 4) {
+                    m_lastCenterTap.invalidate();
+                    if (!isTopBarVisible() || !m_topBar->geometry().contains(p)) setTopBarVisible(!isTopBarVisible());
+                } else if (QRect(width() / 4, height() / 4, width() / 2, height() / 2).contains(p)) {
+                    if (m_lastCenterTap.isValid() && m_lastCenterTap.elapsed() <= 350
+                        && (p - m_centerTapPos).manhattanLength() <= SWIPE_PX) {
+                        m_zoom = qMin(3.0, m_zoom * 1.25);
+                        m_lastCenterTap.invalidate();
+                        update();
+                    } else {
+                        m_centerTapPos = p;
+                        m_lastCenterTap.restart();
+                    }
                 }
-            }
+            } else m_lastCenterTap.invalidate();
             break;
         }
         case QEvent::TouchCancel:
@@ -4975,6 +5059,13 @@ private:
 
     EdgeBrightness m_edgeBrightness{this};
     int m_swipeDirection = 0;
+    bool m_swipeDown = false, m_twist = false;
+    qreal m_twistStart = 0, m_twistAngle = 0;
+    int m_rotation = 0;
+    double m_zoom = 1.0;
+    QElapsedTimer m_lastCenterTap;
+    QPoint m_centerTapPos;
+    QSet<QString> m_unreadable;
     QString m_path;
     QString m_fileName;
     QImage m_image;
@@ -5159,6 +5250,7 @@ public:
         lay->setSpacing(qMax(4, GAP / 2));
 
         m_deviceStatus = new DeviceStatusBar(this, u8("/sys/class/power_supply"), m_root);
+        m_deviceStatus->setScreenshotProvider([]() { return g_redirectScreenshots.load(); });
         QFont statusFont = avenirFont();
         statusFont.setPixelSize(qMax(12, qRound(26 * SCREEN_DPI / 300.0)));
         m_deviceStatus->setStatusFont(statusFont);
@@ -7339,7 +7431,11 @@ private:
             return;
         }
         if (hasNoFileExtension(path)) {
-            showMessage(u8("Файл без расширения: используйте «Открыть как текст» в меню файла"));
+            showMessage(KobrowseUi::extensionlessOpenHint());
+            return;
+        }
+        if (!isBookFileName(path)) {
+            showMessage(KobrowseUi::unsupportedFile());
             return;
         }
         const QString denial = bookOpenDenial();
@@ -7517,7 +7613,7 @@ private:
                         : key == u8("use_native_keyboard") ? u8("Использовать клавиатуру Kobo в поиске и редакторе. Если выключено — клавиатура Kobrowse.")
                         : key == u8("open_books") ? u8("Открывать книги по нажатию в списке файлов и поиске.")
                         : key == u8("hide_kobo_images") ? u8("Не добавлять изображения (JPG, PNG, GIF, BMP, TIFF, WebP, SVG) в библиотеку Kobo; в Kobrowse они остаются видны.")
-                        : key == u8("hide_kobo_text") ? u8("Не добавлять файлы .txt, .log, .md, .json и .ini в библиотеку Kobo; в Kobrowse они открываются редактором.")
+                        : key == u8("hide_kobo_text") ? u8("Не добавлять файлы .txt, .log, .md, .json, .ini и .conf в библиотеку Kobo; в Kobrowse они открываются редактором.")
                         : key == u8("hide_kobo_dotfiles") ? u8("Не сканировать скрытые папки и файлы .*, кроме .kobo, .kobo-* (включая .kobo-images) и .adobe-digital-editions; прямой доступ сохраняется.")
                         : key == u8("logging_enabled") ? u8("Журнал операций; старые записи могут содержать личные данные.")
                         : key == u8("screen_logging_enabled") ? u8("Записывает полные перерисовки окон Kobrowse в screen.log; системные окна не журналируются.")
@@ -7859,16 +7955,7 @@ private:
             }
         }
         const int screenshotChange = keys.indexOf(u8("archive_screenshots"));
-        if (screenshotChange >= 0 && (usbPluggedInViewVisible() || !g_originalScreenshotPath
-            || !setNativeScreenshotsEnabled(values.at(screenshotChange) == u8("1")))) {
-            m_setVals = m_initialSetVals;
-            refreshSettings();
-            showMessage(KobrowseUi::screenshotUnavailable());
-            return;
-        }
         if (!keys.isEmpty() && !saveConfig(keys, values)) {
-            if (screenshotChange >= 0 && !usbPluggedInViewVisible())
-                setNativeScreenshotsEnabled(values.at(screenshotChange) != u8("1"));
             errlog(u8("settings save failed"));
             m_setVals = m_initialSetVals; m_resetHomeDraft = false;
             refreshSettings(); updateHomeDraft(); showMessage(u8("Не удалось сохранить настройки")); return;
@@ -7878,6 +7965,15 @@ private:
         m_initialSetVals = m_setVals;
         const bool homeResetFailed = m_resetHomeDraft && !resetHomeFolder(m_root, u8(KOBROWSE_HOME));
         loadConfig();
+        if (screenshotChange >= 0) {
+            const bool enabled = g_screenshotsRequested;
+            const bool applied = !usbPluggedInViewVisible() && (!enabled || g_originalScreenshotPath)
+                && setNativeScreenshotsEnabled(enabled);
+            g_redirectScreenshots.store(enabled && applied);
+            g_screenshotRestorePending = enabled && !applied;
+            if (!applied) showMessage(KobrowseUi::screenshotUnavailable());
+        }
+        if (m_deviceStatus) m_deviceStatus->refresh();
         m_nativeBrightness.setLogger(isGeneralLoggingEnabled()
             ? std::function<void(const QString &)>([](const QString &message) { klog(message); })
             : std::function<void(const QString &)>());
@@ -8060,7 +8156,10 @@ static QTimer *ensureLifecycleCloseTimer() {
 static QAction *ensureUsbPlugAction() {
     if (!g_usbPlugAction && QCoreApplication::instance()) {
         g_usbPlugAction = new QAction(QCoreApplication::instance());
-        QObject::connect(g_usbPlugAction, &QAction::triggered, []() { closeForLifecycle(true); });
+        QObject::connect(g_usbPlugAction, &QAction::triggered, []() {
+            queueScreenshotRestore();
+            closeForLifecycle(true);
+        });
     }
     return g_usbPlugAction;
 }
@@ -8136,6 +8235,7 @@ static void initSleepLifecycle() {
     // Пробуждение отмечается даже без окон: иначе сон виден только началом, и
     // по журналу не сказать, сколько устройство проспало посреди работы Kobalt.
     g_sleepLifecycle->woke = []() {
+        if (!g_redirectScreenshots.load()) queueScreenshotRestore();
         if (isSleepLoggingEnabled())
             sleeplog(u8("sleep: resumed; slots=%1; %2").arg(describeCanSuspendSlots()).arg(standbyState()));
     };
@@ -8193,7 +8293,10 @@ static void setupLifecycleSignals() {
     // Fallback if a signal was missed, using the same optional Nickel queries as Kobalt.
     typedef bool (*Query)(const void *);
     Query usbVisible = nsym<Query>("_ZN19PlugWorkflowManager20pluggedInViewVisibleEv");
-    if (usb && usbVisible && usbVisible(usb)) closeForLifecycle(true);
+    if (usb && usbVisible && usbVisible(usb)) {
+        if (!g_screenshotRestorePending) queueScreenshotRestore();
+        closeForLifecycle(true);
+    }
 }
 
 // Главное окно Nickel. MWC_currentView на главном экране может вернуть nullptr —
@@ -8532,11 +8635,11 @@ static int kobrowse_init() {
         setupLifecycleSignals();
         tryBindSleepLifecycle(true);
         QJsonObject config;
-        if (!usbPluggedInViewVisible() && configRead(config, true) && g_originalScreenshotPath
-            && configOptionEnabledDefault(config, u8("archive_screenshots"), false)) {
-            // Old versions used this setting only for the path. An enabled
-            // value now opts into both the native setting and path redirect.
-            g_redirectScreenshots.store(setNativeScreenshotsEnabled(true));
+        if (!usbPluggedInViewVisible() && configRead(config, true)
+            && configOptionEnabledDefault(config, u8("archive_screenshots"), false)
+            && !g_screenshotsRequested) {
+            g_screenshotsRequested = true;
+            queueScreenshotRestore();
         }
     });
     startupBind->start();
@@ -8546,7 +8649,24 @@ static int kobrowse_init() {
                      [](const QString &) { checkKobrowseTriggers(); });
     g_poll = new QTimer();
     g_poll->setInterval(700);
-    QObject::connect(g_poll, &QTimer::timeout, []() { checkKobrowseTriggers(); });
+    QObject::connect(g_poll, &QTimer::timeout, []() {
+        checkKobrowseTriggers();
+        if (!g_screenshotRestorePending || !g_originalScreenshotPath) return;
+        if (usbPluggedInViewVisible()) { g_screenshotReadyTicks = 0; return; }
+        // Wait for several consecutive polls after USB/startup, then retry
+        // only on a bounded cadence if Nickel is not yet ready.
+        if (++g_screenshotReadyTicks < 3 || g_screenshotRestoreDelay.elapsed() < 2000) return;
+        g_screenshotReadyTicks = 0;
+        g_screenshotRestoreDelay.restart();
+        if (setNativeScreenshotsEnabled(true)) {
+            g_screenshotRestorePending = false;
+            g_redirectScreenshots.store(true);
+            for (QWidget *widget : QApplication::allWidgets()) {
+                if (widget->objectName() != QLatin1String("kobrowseDeviceStatus")) continue;
+                if (auto status = dynamic_cast<DeviceStatusBar *>(widget)) status->refreshScreenshot();
+            }
+        }
+    });
     g_poll->start();
     g_diagTimer = new QTimer();
     g_diagTimer->setSingleShot(true);

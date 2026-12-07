@@ -1065,6 +1065,9 @@ class SettingsUiTest {
         // tapping toggles Search-styled top bar with filename + close X, and tapping X closes.
         {
             const QString nextImage = subDir + "/zzz-neighbor.png";
+            QFile brokenImage(subDir + "/z-broken.png");
+            require(brokenImage.open(QIODevice::WriteOnly), "create unreadable image between valid images");
+            brokenImage.write("not an image"); brokenImage.close();
             require(QFile::copy(imgInSub, nextImage), "create neighboring image for swipe navigation");
             browser->m_path = subDir;
             browser->load();
@@ -1075,7 +1078,7 @@ class SettingsUiTest {
                     && !g_imageViewer->isTopBarVisible()
                     && g_imageViewer->m_titleLabel != nullptr
                     && g_imageViewer->m_titleLabel->font().family() == QString::fromUtf8("Georgia")
-                    && g_imageViewer->m_titleLabel->text().startsWith(QString::fromUtf8("1 / 2"))
+                    && g_imageViewer->m_titleLabel->text().startsWith(QString::fromUtf8("1 / 3"))
                     && g_imageViewer->m_fileName == QString::fromUtf8("searchable-cover.png")
                     && g_imageViewer->m_closeBtn != nullptr
                     && g_imageViewer->m_closeBtn->objectName() == QString::fromUtf8("closeImageViewer")
@@ -1084,13 +1087,19 @@ class SettingsUiTest {
                     "ImageViewerWindow opens fullscreen with top bar hidden by default, Georgia title, close X, and white-composited alpha");
 
             const QPoint centerGlobal = g_imageViewer->mapToGlobal(g_imageViewer->rect().center());
-            dispatchTouch(g_imageViewer.data(), QEvent::TouchBegin, centerGlobal);
-            dispatchTouch(g_imageViewer.data(), QEvent::TouchEnd, centerGlobal);
-            QApplication::processEvents();
-            require(g_imageViewer->isTopBarVisible()
-                    && g_imageViewer->m_topBar->geometry().top() == 0
-                    && g_imageViewer->m_topBar->geometry().width() == g_imageViewer->width(),
-                    "tapping fullscreen image reveals Search-styled top bar");
+            const QPoint chromeGlobal = g_imageViewer->mapToGlobal(QPoint(g_imageViewer->width()/2, g_imageViewer->height()/5));
+            const auto tapViewer = [&](const QPoint &pos) {
+                dispatchTouch(g_imageViewer.data(), QEvent::TouchBegin, pos);
+                dispatchTouch(g_imageViewer.data(), QEvent::TouchEnd, pos);
+                QApplication::processEvents();
+            };
+            tapViewer(centerGlobal);
+            require(!g_imageViewer->isTopBarVisible(), "center tap does not reveal menu");
+            tapViewer(centerGlobal);
+            require(qFuzzyCompare(g_imageViewer->m_zoom, 1.25), "center double tap zooms by 25 percent");
+            tapViewer(chromeGlobal);
+            require(g_imageViewer->isTopBarVisible() && g_imageViewer->m_topBar->geometry().top() == 0,
+                    "upper-quarter tap reveals menu");
 
             const auto swipeImage = [&](int dx, bool emptyRelease = false) {
                 const QPoint end = centerGlobal + QPoint(dx, 0);
@@ -1103,7 +1112,7 @@ class SettingsUiTest {
             };
             swipeImage(-(SWIPE_PX + 10), true);
             require(g_imageViewer->m_path == nextImage && g_imageViewer->isTopBarVisible()
-                    && g_imageViewer->m_titleLabel->text().startsWith(QString::fromUtf8("2 / 2")),
+                    && g_imageViewer->m_titleLabel->text().startsWith(QString::fromUtf8("3 / 3")),
                     "left swipe loads neighbor and updates counter without toggling the top bar");
             swipeImage(-(SWIPE_PX + 10));
             require(g_imageViewer->m_path == nextImage, "last image does not wrap");
@@ -1120,22 +1129,16 @@ class SettingsUiTest {
                     "tapping top bar title area keeps top bar visible");
 
             // Tapping image below top bar hides top bar back to pure fullscreen.
-            dispatchTouch(g_imageViewer.data(), QEvent::TouchBegin, centerGlobal);
-            dispatchTouch(g_imageViewer.data(), QEvent::TouchEnd, centerGlobal);
-            QApplication::processEvents();
-            require(!g_imageViewer->isTopBarVisible(),
-                    "tapping image again hides top bar back to fullscreen");
-
-            // Reveal top bar and tap close X to exit viewer cleanly.
-            dispatchTouch(g_imageViewer.data(), QEvent::TouchBegin, centerGlobal);
-            dispatchTouch(g_imageViewer.data(), QEvent::TouchEnd, centerGlobal);
-            QApplication::processEvents();
+            tapViewer(chromeGlobal);
+            require(!g_imageViewer->isTopBarVisible(), "upper-quarter tap hides menu");
+            tapViewer(chromeGlobal);
             require(g_imageViewer->isTopBarVisible(), "top bar revealed before tapping close X");
             const QPoint closeGlobal = g_imageViewer->m_closeBtn->mapToGlobal(g_imageViewer->m_closeBtn->rect().center());
             dispatchTouch(g_imageViewer->m_closeBtn, QEvent::TouchBegin, closeGlobal);
             dispatchTouch(g_imageViewer->m_closeBtn, QEvent::TouchEnd, closeGlobal);
             QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
             QApplication::processEvents();
+            QFile::remove(brokenImage.fileName());
             require(g_imageViewer.isNull() && browser->isVisible(),
                     "tapping close X closes ImageViewerWindow and returns to KobrowseWindow");
             require(QFile::remove(nextImage), "remove temporary neighboring image");
@@ -2742,11 +2745,11 @@ public:
         input->m_nativeField->setText(QString::fromUtf8("Тест")); input->m_nativeField->setCursorPosition(2);
         const QPoint nativeBackspace = input->m_backspaceBtn->mapTo(input, input->m_backspaceBtn->rect().center());
         touchSearch(*input, QEvent::TouchBegin, nativeBackspace); touchSearch(*input, QEvent::TouchEnd, nativeBackspace);
-        require(input->m_nativeField->text() == QString::fromUtf8("Тст") && input->m_nativeField->cursorPosition() == 1,
-                "backspace edits native field at cursor");
+        require(input->m_nativeField->text().isEmpty() && input->m_nativeField->cursorPosition() == 0,
+                "clear empties native field");
         input->m_nativeField->setText(QString::fromUtf8("Тест")); input->m_nativeField->setSelection(1, 2);
         input->m_backspaceBtn->click();
-        require(input->m_nativeField->text() == QString::fromUtf8("Тт"), "backspace removes native selection");
+        require(input->m_nativeField->text().isEmpty(), "clear empties native field even with selection");
         input->m_nativeField->setText(QString::fromUtf8("Тест")); input->m_nativeField->setCursorPosition(2);
         input->finishInputProbe(); QApplication::processEvents();
         bool hasAction = false;
@@ -2761,9 +2764,9 @@ public:
                 && input->m_field->text() == QString::fromUtf8("Тест") && input->cursorPos() == 2,
                 "input method fallback preserves text, cursor and built-in keyboard");
         input->m_backspaceBtn->click();
-        require(input->m_field->text() == QString::fromUtf8("Тст") && input->cursorPos() == 1,
-                "backspace edits fallback field at cursor");
-        input->m_field->setText(QString::fromUtf8("A😀B")); input->setCursorPos(3); input->m_backspaceBtn->click();
+        require(input->m_field->text().isEmpty() && input->cursorPos() == 0,
+                "clear empties fallback field");
+        input->m_field->setText(QString::fromUtf8("A😀B")); input->setCursorPos(3); input->backspace();
         require(input->m_field->text() == "AB" && input->cursorPos() == 1, "fallback backspace removes full Unicode grapheme");
         input->insertText(QString::fromUtf8("private-input-marker"));
         input->m_field->setText(QString::fromUtf8("private-query-marker")); input->doSearch();

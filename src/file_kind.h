@@ -13,7 +13,7 @@ inline QString fileKindBaseNameLower(const QString &name) {
 
 inline bool isTextFileName(const QString &name) {
     const QString lower = fileKindBaseNameLower(name);
-    const char *exts[] = { ".txt", ".log", ".md", ".json", ".ini" };
+    const char *exts[] = { ".txt", ".log", ".md", ".json", ".ini", ".conf" };
     for (const char *ext : exts) {
         const QLatin1String suffix(ext);
         if (lower.size() > suffix.size() && lower.endsWith(suffix)) return true;

@@ -91,7 +91,7 @@ inline bool indexFilterIsEditorTextName(const char *name) {
     const char *base = indexFilterBaseName(name, len);
     if (len < 4) return false;
     static const char *const exts[] = {
-        ".txt", ".log", ".md", ".json", ".ini"
+        ".txt", ".log", ".md", ".json", ".ini", ".conf"
     };
     for (size_t i = 0; i < sizeof(exts) / sizeof(exts[0]); ++i) {
         if (indexFilterHasSuffix(base, len, exts[i])) return true;
