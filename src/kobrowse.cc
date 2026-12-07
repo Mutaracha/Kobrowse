@@ -1554,6 +1554,9 @@ static int keyboardLayoutForRole(const QString &role) {
 static const QVector<KbLayout> KB = makeLayouts();
 static const QVector<KeyDef> KB_DIGITS(10, KD("Digit"));
 static QString keyboardDigit(int column) { return QString::number((column + 1) % 10); }
+static QString keyboardHoldDigit(int layout, int row, int column) {
+    return layout < 2 && row == 0 && column >= 0 && column < 10 ? keyboardDigit(column) : QString();
+}
 
 
 static QString roleLabel(const QString &role) {
@@ -1629,6 +1632,16 @@ protected:
     void paintEvent(QPaintEvent *e) override {
         QPushButton::paintEvent(e);
         const QString role = property("role").toString();
+        const QString digit = property("holdDigit").toString();
+        if (!digit.isEmpty()) {
+            QPainter p(this);
+            QFont hint(font());
+            hint.setPixelSize(qMax(8, qRound(height() * .23)));
+            p.setFont(hint);
+            p.setPen(isDown() ? QColor(220, 220, 220) : QColor(95, 95, 95));
+            const int inset = qMax(2, qRound(height() * .06));
+            p.drawText(rect().adjusted(inset, inset, -inset, -inset), Qt::AlignTop | Qt::AlignRight, digit);
+        }
         if (!isIconRole(role) || (role == u8("Ret") && !text().isEmpty())) return;
 
         const bool inverted = isDown() || property("locked").toBool();
@@ -1637,7 +1650,7 @@ protected:
         QPainter p(this);
         p.setRenderHint(QPainter::Antialiasing, false);
         QPen pen(ink);
-        pen.setWidth(2);
+        pen.setWidthF(qMax(2.5, height() * .055));
         pen.setJoinStyle(Qt::MiterJoin);
         pen.setCapStyle(Qt::SquareCap);
         p.setPen(pen);
@@ -1715,7 +1728,7 @@ protected:
             const qreal midY = oy + boxH * 0.50;
             if (barCell) {
                 p.setRenderHint(QPainter::Antialiasing, true);
-                pen.setWidthF(qMax(2.0, qMin(w, h) * 0.032));
+                pen.setWidthF(qMax(2.5, qMin(w, h) * 0.055));
                 pen.setJoinStyle(Qt::RoundJoin);
                 pen.setCapStyle(Qt::RoundCap);
                 p.setPen(pen);
@@ -2653,6 +2666,8 @@ private:
         if (role == "MF") { moveCursor(1); }
     }
     void onLongPress(QPushButton *b) {
+        const QString digit = b->property("holdDigit").toString();
+        if (!digit.isEmpty()) { insertText(digit); return; }
         const QString role = b->property("role").toString();
         if (role == "Spc") { showLayoutMenu(); return; }
         if (role == "DB") { deleteWord(-1); return; }
@@ -2700,7 +2715,7 @@ private:
 
         m_kbLay->setSpacing(pad);
         for (int r = -1; r < 4; ++r) {
-            if (r < 0 && m_layout == 3) continue;
+            if (r < 0 && m_layout != 2) continue;
             const QVector<KeyDef> &defs = r < 0 ? KB_DIGITS : L.keys[r];
             if (defs.isEmpty()) continue;
             QVector<int> widths;
@@ -2721,7 +2736,8 @@ private:
             for (int i = 0; i < defs.size(); ++i) {
                 const KeyDef &d = defs.at(i);
                 QPushButton *b;
-                if (isIconRole(d.role)) {
+                const QString holdDigit = keyboardHoldDigit(m_layout, r, i);
+                if (isIconRole(d.role) || !holdDigit.isEmpty()) {
                     KeyButton *ib = new KeyButton(m_kbBox);
                     ib->setText(QString());
                     b = ib;
@@ -2735,6 +2751,7 @@ private:
                 b->setStyleSheet(keyQss());
                 b->setProperty("role", d.role);
                 b->setProperty("row", r);
+                if (!holdDigit.isEmpty()) b->setProperty("holdDigit", holdDigit);
                 if (r < 0) b->setProperty("digit", i);
                 b->setProperty("out", outIdx);
                 if (d.role == "out") ++outIdx;
@@ -2966,7 +2983,7 @@ private:
             m_press.restart(); m_pressPos = p; m_moved = false; m_twoFinger = false;
             m_longBtn = buttonAt(p); m_longFired = false; m_longTimer.stop();
             if (m_longBtn && m_longBtn != m_backspaceBtn && m_longBtn != m_bookModeBtn
-                && hasLongAction(m_longBtn->property("role").toString()))
+                && (hasLongAction(m_longBtn->property("role").toString()) || m_longBtn->property("holdDigit").isValid()))
                 m_longTimer.start();
             else m_longBtn = nullptr;
             break;
@@ -4310,7 +4327,9 @@ private:
         if (role == u8("MF")) { cur.movePosition(QTextCursor::Right); m_editor->setTextCursor(cur); }
     }
     void onLongPress(QPushButton *b) {
-        if (!b || !m_editMode) return;
+        if (!b || !m_editMode || m_readOnly) return;
+        const QString digit = b->property("holdDigit").toString();
+        if (!digit.isEmpty()) { insertEditorText(digit); return; }
         const QString role = b->property("role").toString();
         if (role == u8("Spc")) {
             const int h = KB.size() * (m_kh + 4) + 8;
@@ -4348,10 +4367,10 @@ private:
         const int availW = qMax(240, width() - 2 * GAP);
         const double unit = double(availW) / maxLayoutWidth(L);
         const int kh = qMax(24, qRound(height() * 0.069));
-        // The editor viewport must not resize when a layout has only four rows.
+        // All four layouts have four rows; keep the editor viewport fixed.
         // Spacing is based on the viewport width, not the selected layout.
         const int pad = qMax(2, qRound(availW * PADDING_RATIO / maxLayoutWidth(KB[0])));
-        const int keyboardHeight = 5 * kh + 4 * pad;
+        const int keyboardHeight = 4 * kh + 3 * pad;
         if (m_kbBox->height() != keyboardHeight || m_kbBox->minimumHeight() != keyboardHeight)
             m_kbBox->setFixedHeight(keyboardHeight);
         m_lastKbWidth = availW;
@@ -4373,7 +4392,7 @@ private:
         m_kbLay->setSpacing(pad);
         m_kbLay->setAlignment(Qt::AlignBottom);
         for (int r = -1; r < 4; ++r) {
-            if (r < 0 && m_layout == 3) continue;
+            if (r < 0 && m_layout != 2) continue;
             const QVector<KeyDef> &defs = r < 0 ? KB_DIGITS : L.keys[r];
             if (defs.isEmpty()) continue;
             QVector<int> widths;
@@ -4392,7 +4411,8 @@ private:
             int outIdx = 0;
             for (int i = 0; i < defs.size(); ++i) {
                 const KeyDef &d = defs.at(i);
-                QPushButton *b = isIconRole(d.role) ? static_cast<QPushButton *>(new KeyButton(m_kbBox))
+                const QString holdDigit = keyboardHoldDigit(m_layout, r, i);
+                QPushButton *b = (isIconRole(d.role) || !holdDigit.isEmpty()) ? static_cast<QPushButton *>(new KeyButton(m_kbBox))
                                                     : new QPushButton(m_kbBox);
                 b->setFont(isIconRole(d.role) ? m_fFunc : (d.role == u8("out") ? m_fKey : m_fFunc));
                 b->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
@@ -4401,6 +4421,7 @@ private:
                 b->setStyleSheet(keyQss());
                 b->setProperty("role", d.role);
                 b->setProperty("row", r);
+                if (!holdDigit.isEmpty()) b->setProperty("holdDigit", holdDigit);
                 if (r < 0) b->setProperty("digit", i);
                 b->setProperty("out", outIdx);
                 if (d.role == u8("out")) ++outIdx;
@@ -4507,7 +4528,7 @@ private:
             if (m_touchBtn) {
                 m_touchBtn->setDown(true);
                 if (m_kbBox && m_kbBox->isVisible() && m_kbBox->isAncestorOf(m_touchBtn)
-                    && hasLongAction(m_touchBtn->property("role").toString())) {
+                    && (hasLongAction(m_touchBtn->property("role").toString()) || m_touchBtn->property("holdDigit").isValid())) {
                     m_longBtn = m_touchBtn;
                     m_longTimer.start();
                 }

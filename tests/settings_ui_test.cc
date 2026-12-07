@@ -2850,6 +2850,26 @@ public:
         input->m_backspaceBtn->click();
         require(input->m_field->text().isEmpty() && input->cursorPos() == 0,
                 "clear empties fallback field");
+        for (int language : {0, 1}) {
+            input->setLayoutIndex(language);
+            input->m_field->setText(QString()); input->setCursorPos(0);
+            int hints = 0;
+            QPushButton *zero = nullptr;
+            for (QPushButton *button : input->m_btns) {
+                require(button->property("role").toString() != "Digit", "language layout has no separate digit row");
+                const QString digit = button->property("holdDigit").toString();
+                if (!digit.isEmpty()) ++hints;
+                if (digit == "0") zero = button;
+            }
+            require(hints == 10 && zero && zero->text() == (language ? QStringLiteral("p") : QString::fromUtf8("з")),
+                    "zero belongs to P or З, with exactly ten digit hints");
+            const QPoint key = zero->mapTo(input, zero->rect().center());
+            touchSearch(*input, QEvent::TouchBegin, key);
+            require(input->m_longTimer.isActive(), "digit shortcut arms long press");
+            QMetaObject::invokeMethod(&input->m_longTimer, "timeout", Qt::DirectConnection);
+            touchSearch(*input, QEvent::TouchEnd, key);
+            require(input->m_field->text() == "0", "held key types just the digit, not the letter on release");
+        }
         const auto tapLayoutKey = [&](const QString &role) {
             for (QPushButton *button : input->m_btns) {
                 if (button->property("role").toString() != role) continue;
