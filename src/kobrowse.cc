@@ -4337,6 +4337,8 @@ private:
     }
     void buildFallbackKeyboard() {
         screenTrace("action", "text-editor", "build-keyboard");
+        const bool updatesEnabled = m_kbBox->updatesEnabled();
+        if (updatesEnabled) m_kbBox->setUpdatesEnabled(false);
         m_longTimer.stop(); m_longBtn = nullptr; m_longFired = false;
         while (m_kbLay->count() > 0) { QLayoutItem *it = m_kbLay->takeAt(0); delete it; }
         for (int i = 0; i < m_btns.size(); ++i) delete m_btns.at(i);
@@ -4346,7 +4348,12 @@ private:
         const int availW = qMax(240, width() - 2 * GAP);
         const double unit = double(availW) / maxLayoutWidth(L);
         const int kh = qMax(24, qRound(height() * 0.069));
-        const int pad = qMax(2, qRound(unit * PADDING_RATIO));
+        // The editor viewport must not resize when a layout has only four rows.
+        // Spacing is based on the viewport width, not the selected layout.
+        const int pad = qMax(2, qRound(availW * PADDING_RATIO / maxLayoutWidth(KB[0])));
+        const int keyboardHeight = 5 * kh + 4 * pad;
+        if (m_kbBox->height() != keyboardHeight || m_kbBox->minimumHeight() != keyboardHeight)
+            m_kbBox->setFixedHeight(keyboardHeight);
         m_lastKbWidth = availW;
         m_kh = kh;
 
@@ -4364,6 +4371,7 @@ private:
         }
 
         m_kbLay->setSpacing(pad);
+        m_kbLay->setAlignment(Qt::AlignBottom);
         for (int r = -1; r < 4; ++r) {
             if (r < 0 && m_layout == 3) continue;
             const QVector<KeyDef> &defs = r < 0 ? KB_DIGITS : L.keys[r];
@@ -4403,6 +4411,7 @@ private:
             m_kbLay->addLayout(row);
         }
         updateFallbackKeys();
+        if (updatesEnabled) m_kbBox->setUpdatesEnabled(true);
     }
     void updateFallbackKeys() {
         const KbLayout &L = KB[m_layout];
@@ -7930,7 +7939,10 @@ private:
             m_pendingRescanBook.clear();
             m_pendingOpenAsText.clear();
             m_menuRequested = false; m_actions->hide(); m_setGeom.start();
-        } else { updateActions(); m_pageTimer.start(0); }
+        } else {
+            // A real viewport resize already schedules pagination in the event filter.
+            updateActions();
+        }
     }
 
     // Диагностика: геометрия строк настроек после раскладки (пишется в kobrowse.log).

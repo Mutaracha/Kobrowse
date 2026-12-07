@@ -697,6 +697,17 @@ class SettingsUiTest {
                 && !g_editor->m_nextPage->isVisible() && !g_editor->m_encodingLabel->isVisible(),
                 "edit mode hides the entire document status footer");
 
+        QApplication::processEvents();
+        const QSize editorViewport = g_editor->m_editor->viewport()->size();
+        const int keyboardHeight = g_editor->m_kbBox->height();
+        for (int layout : {1, 2, 3, 0}) {
+            g_editor->setLayoutIndex(layout);
+            QApplication::processEvents();
+            require(g_editor->m_kbBox->height() == keyboardHeight
+                    && g_editor->m_editor->viewport()->size() == editorViewport,
+                    "switching fallback layouts does not resize the document viewport");
+        }
+
         // Multi-line input via fallback keyboard (including Ret -> newline) and atomic save.
         QPushButton *retBtn = nullptr;
         for (QPushButton *b : g_editor->m_btns) {
