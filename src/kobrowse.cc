@@ -950,7 +950,7 @@ private:
 
 // Иконки кнопок — рисуются линиями (QPainter), без файлов и шрифтов
 enum Icon { I_NONE, I_COPY, I_CUT, I_TRASH, I_INFO, I_DESELECT, I_FOLDER_UP, I_CHEV_UP, I_CHEV_DOWN,
-            I_EYE, I_EYE_OFF, I_CLOSE, I_CLIPBOARD, I_CLIPBOARD_X, I_GEAR, I_BACK, I_SEARCH, I_MORE, I_HOME };
+            I_EYE, I_EYE_OFF, I_CLOSE, I_CLIPBOARD, I_CLIPBOARD_X, I_GEAR, I_BACK, I_SEARCH, I_MORE, I_HOME, I_ACTUAL_SIZE, I_FIT_IMAGE };
 
 // Рисует иконку в квадрате r; координаты в сетке 24×24 (как у Tabler Icons)
 static qreal chromeOutlineWidth(qreal scale = 1.0) { return 0.9 * scale; }
@@ -1067,6 +1067,21 @@ static void drawIcon(QPainter *p, Icon ic, const QRectF &r, const QColor &c, qre
         if (ic == I_EYE_OFF) p->drawLine(QPointF(4, 4), QPointF(20, 20));
         break;
     }
+    case I_ACTUAL_SIZE:
+    case I_FIT_IMAGE: {
+        p->setPen(QPen(c, 2.3, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        for (int sx : {-1, 1}) for (int sy : {-1, 1}) {
+            const bool outward = ic == I_FIT_IMAGE;
+            const qreal tip = outward ? 9 : 4.5;
+            const qreal tail = outward ? 4.5 : 9;
+            const qreal wing = outward ? 5 : 8.5;
+            const QPointF head(12 + sx * tip, 12 + sy * tip);
+            p->drawLine(head, QPointF(12 + sx * tail, 12 + sy * tail));
+            p->drawLine(head, QPointF(12 + sx * wing, head.y()));
+            p->drawLine(head, QPointF(head.x(), 12 + sy * wing));
+        }
+        break;
+    }
     case I_CLOSE:
         p->drawLine(QPointF(6, 6), QPointF(18, 18));
         p->drawLine(QPointF(18, 6), QPointF(6, 18));
@@ -1161,6 +1176,7 @@ public:
         setFocusPolicy(Qt::NoFocus);
         setAccessibleName(text);
     }
+    void setChromeIcon(Icon icon) { if (m_icon != icon) { m_icon = icon; update(); } }
     void setIconScale(qreal scale) { m_iconScale = scale; update(); }
     void setLargePlainIcon(bool value) { m_largePlainIcon = value; update(); }
 protected:
@@ -4583,7 +4599,7 @@ private:
 };
 
 static bool loadViewerImage(const QString &root, const QString &trash, const QString &path,
-                            const QSize &screenHint, QImage &outImage, QString &errorOut) {
+                            QImage &outImage, QString &errorOut) {
     if (path.endsWith(QLatin1String(".webp"), Qt::CaseInsensitive)) {
         errorOut = KobrowseUi::unsupportedWebp();
         return false;
@@ -4642,12 +4658,10 @@ static bool loadViewerImage(const QString &root, const QString &trash, const QSt
 
     const QString suffix = fi.suffix().toLower();
     QImageReader reader(&file);
-    QByteArray fmt = reader.format().toLower();
-    if (fmt.isEmpty() && !suffix.isEmpty()) {
+    if (reader.format().isEmpty() && !suffix.isEmpty()) {
         file.seek(0);
         reader.setDevice(&file);
         reader.setFormat(suffix.toLatin1());
-        fmt = suffix.toLatin1();
     }
 
     const QSize origSize = reader.size();
@@ -4658,25 +4672,15 @@ static bool loadViewerImage(const QString &root, const QString &trash, const QSt
             errorOut = u8("Слишком большое разрешение изображения");
             return false;
         }
-        const QSize targetScreen = (screenHint.width() > 0 && screenHint.height() > 0)
-                                 ? screenHint
-                                 : QSize(1072, 1448);
-        if (fmt == "svg" || fmt == "svgz") {
-            QSize scaled = origSize;
-            scaled.scale(targetScreen, Qt::KeepAspectRatio);
-            if (scaled.width() > 0 && scaled.height() > 0) reader.setScaledSize(scaled);
-        } else {
-            const int maxSide = qMax(1600, qMax(targetScreen.width(), targetScreen.height()) * 2);
-            if (origSize.width() > maxSide || origSize.height() > maxSide) {
-                QSize scaled = origSize;
-                scaled.scale(maxSide, maxSide, Qt::KeepAspectRatio);
-                if (scaled.width() > 0 && scaled.height() > 0) reader.setScaledSize(scaled);
-            }
-        }
+
     }
 
     QImage decoded = reader.read();
     file.close();
+    if (!decoded.isNull() && qint64(decoded.width()) * decoded.height() > 64000000) {
+        errorOut = u8("Слишком большое разрешение изображения");
+        return false;
+    }
     if (decoded.isNull()) {
         if (!suffix.isEmpty()) {
             const QList<QByteArray> supported = QImageReader::supportedImageFormats();
@@ -4757,6 +4761,21 @@ public:
         m_titleLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
         topRow->addWidget(m_titleLabel, 1, Qt::AlignVCenter);
 
+        m_zoomBtn = new ChromeButton(I_ACTUAL_SIZE, QString(), m_topBar);
+        m_zoomBtn->setObjectName(u8("imageViewerZoom"));
+        m_zoomBtn->setAttribute(Qt::WA_AcceptTouchEvents);
+        m_zoomBtn->setFixedSize(closeSize, closeSize);
+        m_zoomBtn->setIconScale(1.45);
+        syncZoomControls();
+        connect(m_zoomBtn, &QPushButton::clicked, this, [this]() {
+            m_actualSize = !isZoomed();
+            m_zoom = 1;
+            m_pan = QPointF();
+            syncZoomControls();
+            update();
+        });
+        topRow->addWidget(m_zoomBtn, 0, Qt::AlignVCenter);
+
         m_closeBtn = new ChromeButton(I_CLOSE, QString(), m_topBar);
         m_closeBtn->setObjectName(u8("closeImageViewer"));
         m_closeBtn->setAttribute(Qt::WA_AcceptTouchEvents);
@@ -4779,7 +4798,7 @@ public:
     bool isTopBarVisible() const { return m_topBar && m_topBar->isVisible(); }
 
     void setTopBarVisible(bool visible) {
-        if (!m_topBar) return;
+        if (!m_topBar || (!visible && isZoomed()) || m_topBar->isHidden() == !visible) return;
         screenTrace("action", "image-viewer", visible ? "show-title" : "hide-title");
         if (visible) {
             placeTopBar();
@@ -4823,7 +4842,7 @@ protected:
         QPainter painter(this);
         painter.fillRect(rect(), Qt::white);
         if (m_image.isNull() || width() <= 0 || height() <= 0) return;
-        if (m_cachedSize != size() || m_scaledPixmap.isNull()) {
+        if (!isZoomed() && (m_cachedSize != size() || m_scaledPixmap.isNull())) {
             const QSize target = (m_rotation % 180) ? QSize(height(), width()) : size();
             const QImage scaled = m_image.scaled(target, Qt::KeepAspectRatio, Qt::SmoothTransformation);
             m_scaledPixmap = QPixmap::fromImage(scaled);
@@ -4832,9 +4851,13 @@ protected:
         painter.translate(width() / 2.0, height() / 2.0);
         painter.translate(m_pan);
         painter.rotate(m_rotation);
-        painter.scale(m_zoom, m_zoom);
-        painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
-        painter.drawPixmap(-m_scaledPixmap.width() / 2, -m_scaledPixmap.height() / 2, m_scaledPixmap);
+        if (isZoomed()) {
+            const QSizeF display = imageDisplaySize();
+            painter.setRenderHint(QPainter::SmoothPixmapTransform, !m_actualSize);
+            painter.drawImage(QRectF(-display.width()/2, -display.height()/2, display.width(), display.height()), m_image);
+        } else {
+            painter.drawPixmap(-m_scaledPixmap.width() / 2, -m_scaledPixmap.height() / 2, m_scaledPixmap);
+        }
 
     }
 
@@ -4896,7 +4919,7 @@ private:
         for (; next >= 0 && next < m_images.size(); next += direction) {
             if (m_unreadable.contains(m_images.at(next))) continue;
             QString error;
-            if (loadViewerImage(m_root, m_trash, m_images.at(next), size(), image, error)) break;
+            if (loadViewerImage(m_root, m_trash, m_images.at(next), image, error)) break;
             m_unreadable.insert(m_images.at(next));
             klog(error);
         }
@@ -4906,7 +4929,8 @@ private:
         m_path = m_images.at(next);
         m_fileName = QFileInfo(m_path).fileName();
         m_image = image;
-        m_rotation = 0; m_zoom = 1.0; m_pan = QPointF();
+        m_rotation = 0; m_zoom = 1.0; m_actualSize = false; m_pan = QPointF();
+        syncZoomControls();
         m_scaledPixmap = QPixmap();
         placeTopBar();
         update();
@@ -4916,7 +4940,7 @@ private:
         if (!m_topBar) return;
         m_topBar->setGeometry(0, 0, width(), m_barHeight);
         if (m_titleLabel && m_closeBtn) {
-            const int avail = qMax(80, width() - m_closeBtn->width() - GAP * 3 - 32);
+            const int avail = qMax(80, width() - m_closeBtn->width() - m_zoomBtn->width() - GAP * 3 - 40);
             const QFontMetrics fm(m_titleLabel->font());
             const QString prefix = u8("%1 / %2  ·  ").arg(m_imageIndex + 1).arg(m_images.size());
             m_titleLabel->setText(prefix + fm.elidedText(m_fileName, Qt::ElideMiddle, qMax(0, avail - fm.width(prefix))));
@@ -4925,17 +4949,33 @@ private:
 
     QPushButton *buttonAt(const QPoint &p) const {
         if (!m_topBar || !m_topBar->isVisible() || !m_closeBtn) return nullptr;
-        const QPoint bp = m_closeBtn->mapFrom(this, p);
-        return m_closeBtn->rect().contains(bp) ? m_closeBtn : nullptr;
+        for (QPushButton *button : {m_closeBtn, m_zoomBtn})
+            if (button->rect().contains(button->mapFrom(this, p))) return button;
+        return nullptr;
+    }
+
+    bool isZoomed() const { return m_actualSize || m_zoom > 1; }
+    QSize fitImageSize() const {
+        return m_image.size().scaled((m_rotation % 180) ? QSize(height(), width()) : size(), Qt::KeepAspectRatio);
+    }
+    QSizeF imageDisplaySize() const {
+        return m_actualSize ? QSizeF(m_image.size()) : QSizeF(fitImageSize()) * m_zoom;
+    }
+    void syncZoomControls() {
+        const bool zoomed = isZoomed();
+        m_zoomBtn->setChromeIcon(zoomed ? I_FIT_IMAGE : I_ACTUAL_SIZE);
+        const QString name = zoomed ? QCoreApplication::translate("ImageViewer", "Вписать изображение")
+                                    : QCoreApplication::translate("ImageViewer", "Масштаб 1:1");
+        if (m_zoomBtn->accessibleName() != name) m_zoomBtn->setAccessibleName(name);
+        if (zoomed) setTopBarVisible(true);
     }
 
     void clampPan() {
-        if (m_zoom <= 1.0 || m_image.isNull()) { m_pan = QPointF(); return; }
-        const bool rotated = m_rotation % 180 != 0;
-        QSize fitted = m_image.size().scaled(rotated ? QSize(height(), width()) : size(), Qt::KeepAspectRatio);
-        if (rotated) fitted.transpose();
-        const qreal x = qMax<qreal>(0, (fitted.width() * m_zoom - width()) / 2);
-        const qreal y = qMax<qreal>(0, (fitted.height() * m_zoom - height()) / 2);
+        if (!isZoomed() || m_image.isNull()) { m_pan = QPointF(); return; }
+        QSizeF fitted = imageDisplaySize();
+        if (m_rotation % 180) fitted.transpose();
+        const qreal x = qMax<qreal>(0, (fitted.width() - width()) / 2);
+        const qreal y = qMax<qreal>(0, (fitted.height() - height()) / 2);
         m_pan = QPointF(qBound(-x, m_pan.x(), x), qBound(-y, m_pan.y(), y));
     }
 
@@ -4958,7 +4998,7 @@ private:
             if (axis.length() >= 20) {
                 if (!m_startDistance) {
                     m_startDistance = axis.length(); m_startAngle = axis.angle();
-                    m_startZoom = m_zoom; m_startPan = m_pan; m_startMidpoint = midpoint;
+                    m_startZoom = m_actualSize ? qreal(m_image.width()) / qMax(1, fitImageSize().width()) : m_zoom; m_startPan = m_pan; m_startMidpoint = midpoint;
                 }
                 const qreal ratio = axis.length() / m_startDistance;
                 qreal delta = axis.angle() - m_startAngle;
@@ -4970,11 +5010,13 @@ private:
                 }
                 if (m_multi == Twist) m_twistAngle = delta;
                 if (m_multi == Pinch) {
-                    const qreal zoom = qBound<qreal>(1, m_startZoom * ratio, 3);
+                    const qreal zoom = qBound<qreal>(1, m_startZoom * ratio, qMax<qreal>(3, m_startZoom));
                     const QPointF oldPan = m_pan;
                     m_pan = midpoint - (m_startMidpoint - m_startPan) * (zoom / m_startZoom);
-                    const bool zoomChanged = !qFuzzyCompare(zoom, m_zoom);
+                    const bool zoomChanged = m_actualSize || !qFuzzyCompare(zoom, m_zoom);
+                    m_actualSize = false;
                     m_zoom = zoom;
+                    if (zoomChanged) syncZoomControls();
                     clampPan();
                     if (zoomChanged || oldPan != m_pan) update();
                 }
@@ -4998,7 +5040,7 @@ private:
         if (t == QEvent::TouchBegin) { m_swipeDirection = 0; m_swipeUp = false; }
         if ((t == QEvent::TouchUpdate || t == QEvent::TouchEnd) && m_touchActive && m_swipeImage && pts.size() == 1) {
             const QPoint d = p - m_pressPos;
-            if (m_zoom > 1.0) {
+            if (isZoomed()) {
                 if (d.manhattanLength() > SWIPE_PX || m_moved) {
                     const QPointF oldPan = m_pan;
                     m_pan = m_dragStart + d;
@@ -5081,7 +5123,8 @@ private:
 
     EdgeBrightness m_edgeBrightness{this};
     int m_swipeDirection = 0;
-    bool m_swipeUp = false;
+    bool m_swipeUp = false, m_actualSize = false;
+    ChromeButton *m_zoomBtn = nullptr;
     enum MultiGesture { Idle, Tracking, Pinch, Twist } m_multi = Idle;
     qreal m_startDistance = 0, m_startAngle = 0, m_twistAngle = 0, m_startZoom = 1;
     int m_rotation = 0;
@@ -5136,7 +5179,7 @@ static bool kimage_open(QWidget *fallbackHost, const QString &root, const QStrin
     }
     QImage image;
     QString err;
-    if (!loadViewerImage(root, trash, path, host->size(), image, err)) {
+    if (!loadViewerImage(root, trash, path, image, err)) {
         if (errorOut) *errorOut = err;
         return false;
     }

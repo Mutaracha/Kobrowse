@@ -1160,7 +1160,10 @@ class SettingsUiTest {
             twist(QEvent::TouchBegin, Qt::TouchPointPressed, QPoint(40, 0));
             twist(QEvent::TouchUpdate, Qt::TouchPointMoved, QPoint(100, 0));
             twist(QEvent::TouchEnd, Qt::TouchPointReleased, QPoint(100, 0));
-            require(qFuzzyCompare(g_imageViewer->m_zoom, 2.5), "pinch out zooms in");
+            require(qFuzzyCompare(g_imageViewer->m_zoom, 2.5) && g_imageViewer->isTopBarVisible(),
+                    "pinch out zooms in and shows title");
+            tapViewer(chromeGlobal);
+            require(g_imageViewer->isTopBarVisible(), "upper-quarter tap cannot hide title while zoomed");
             dispatchTouch(g_imageViewer.data(), QEvent::TouchBegin, centerGlobal);
             dispatchTouch(g_imageViewer.data(), QEvent::TouchUpdate, centerGlobal + QPoint(90, 90));
             dispatchTouch(g_imageViewer.data(), QEvent::TouchEnd, centerGlobal + QPoint(90, 90));
@@ -1169,6 +1172,20 @@ class SettingsUiTest {
             twist(QEvent::TouchUpdate, Qt::TouchPointMoved, QPoint(40, 0));
             twist(QEvent::TouchEnd, Qt::TouchPointReleased, QPoint(40, 0));
             require(qFuzzyCompare(g_imageViewer->m_zoom, 1.0) && g_imageViewer->m_pan.isNull(), "pinch in restores fit");
+            require(g_imageViewer->isTopBarVisible(), "returning to fit leaves title visible until tapped");
+            const auto tapZoomButton = [&]() {
+                auto *button = g_imageViewer->m_zoomBtn;
+                const QPoint pos = button->mapToGlobal(button->rect().center());
+                dispatchTouch(button, QEvent::TouchBegin, pos);
+                dispatchTouch(button, QEvent::TouchEnd, pos);
+            };
+            tapZoomButton();
+            require(g_imageViewer->m_actualSize && g_imageViewer->imageDisplaySize() == QSizeF(g_imageViewer->m_image.size()),
+                    "zoom button shows image at actual pixel size");
+            tapZoomButton();
+            require(!g_imageViewer->isZoomed() && g_imageViewer->isTopBarVisible(), "zoom button restores fit and keeps title");
+            tapViewer(chromeGlobal);
+            require(!g_imageViewer->isTopBarVisible(), "upper-quarter tap hides title after fit is restored");
             dispatchTouch(g_imageViewer.data(), QEvent::TouchBegin, centerGlobal);
             dispatchTouch(g_imageViewer.data(), QEvent::TouchUpdate, centerGlobal - QPoint(0, 150));
             dispatchTouch(g_imageViewer.data(), QEvent::TouchEnd, centerGlobal - QPoint(0, 150));
