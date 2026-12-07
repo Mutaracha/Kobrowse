@@ -2696,6 +2696,8 @@ public:
         bool screenshotMode = true;
         missing.setScreenshotProvider([&]() { return screenshotMode; });
         require(!screenshotIcon->isHidden(), "screenshot icon appears when mode is active");
+        require(screenshotIcon->parentWidget()->layout()->contentsMargins().left() == 12,
+                "screenshot icon has a dedicated gap from the clock");
         screenshotMode = false;
         missing.refreshScreenshot();
         require(screenshotIcon->isHidden(), "screenshot icon disappears when mode is disabled");

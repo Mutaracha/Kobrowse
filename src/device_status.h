@@ -68,17 +68,12 @@ public:
 protected:
     void paintEvent(QPaintEvent *) override {
         QPainter p(this);
-        // Embedded scr.png reference; no resource file lookup on refresh.
+        // Embedded monochrome screenshot mark from image-3.png.
         static const QImage icon = QImage::fromData(QByteArray::fromBase64(
-            "iVBORw0KGgoAAAANSUhEUgAAAEAAAAAyCAMAAADbXS0mAAAAG1BMVEX///8oJSYiICEjICEjHyApJiciHyAnJCUzLi8qyq/bAAAA"
-            "AXRSTlMAQObYZgAAAgtJREFUSMetlguWwyAIRYWH6P5XPP6DUdvMZF57mkTjLSCizn0WkXslhvArgAjk0Yt+p9SuFXDqHo5CsjB+"
-            "2iUDRLMdo70J+XGExwO3rgEYGAEWgHQjQnrUsLWxAjYuhNwTOsDcL0HMLuyUBsECDsENOKHdzYI6Fc6XX1dv0icC0beW1lg7JwBV"
-            "ACGrhQhD0tuuK6gCaLbgAowXO+MAGC6kpsKZAPO0XgmSlUfCBBEl3W6A20Ch6APvAdQsgE2XOfNEa9L40lNdqJ5YwJJvhuVNvCoA"
-            "C4BMyO5mXFWBsQKCBcjOBok2tQbA5IEBrPGfEjXuXNjlwdGCDSAqc6sKJ4CJQX+E6oUdscz2x1oAZnlj7WntUvU7jv/ZOBGxAhQt"
-            "vWseRGPpnEoUqUc4pNkE0ki9Zh++VMYw+WpTworiuLsAJYim1OoKEDRQdBfAETM42ZdRU1h1BchYzqTg5MO0bxFu08KLC2LqwWYW"
-            "4r3lHIM1AbZI60Ub5gdgXY2fCaAW4PgrwEUw/sVlOYuct+BleJYvAHmwsVQbtkGHPASc9NSFT4DXFvwbgP4EkLcxkKWs/xawbK47"
-            "PTxgmHjcpDgdccjU6gyAEgcqKhdO31AAks+73NvqLZNOtdXuJ+ZQoSXhpWSt9Fa7+QxzvG7Eyt2FXJpy8S7nxd4v7N13nWPwUDUG"
-            "L5RqzbvjvqPw5YUfbcMWLg1ZhAkAAAAASUVORK5CYII="
+            "iVBORw0KGgoAAAANSUhEUgAAAEAAAAA+CAMAAACsn+1dAAAABlBMVEX///8AAABVwtN+AAAAAXRSTlMAQObYZgAAAKRJREFUSMft"
+            "l9sKgDAMQ5v//2nBG3OXtmsUYTRPosnB7sEakV14SAYaulDLky9siAIwlx869ZAOu69m42Uwmr+S4Re4oq8AYvlzhiUBUOQBQJcJ"
+            "AAmw8o25C9AOzQPQjx21uTOWFyAd7xxgYElAAhKQgASEAexnnV4sX6w2arnS690iiA1QEeICuLUS4N+/dbpw8JWHLl187aOLJ199"
+            "m2e+EY57GwKOBA8tY92IAAAAAElFTkSuQmCC"
         ), "PNG");
         p.setRenderHint(QPainter::SmoothPixmapTransform);
         const QSize fitted = icon.size().scaled(size(), Qt::KeepAspectRatio);
@@ -93,12 +88,12 @@ public:
         setObjectName(QLatin1String("kobrowseDeviceStatus"));
         QHBoxLayout *row = new QHBoxLayout(this); row->setContentsMargins(0, 0, 0, 0);
         m_clock = new QLabel(this); m_clock->setObjectName(QLatin1String("statusClock")); row->addWidget(m_clock);
-        m_screenshot = new ScreenshotStatusIcon(this);
+        m_screenshotBox = new QWidget(this);
+        m_screenshot = new ScreenshotStatusIcon(m_screenshotBox);
         m_screenshot->setObjectName(QLatin1String("statusScreenshotIcon"));
         m_screenshot->setFixedSize(24, 20);
-        m_screenshotBox = new QWidget(this);
         auto *screenshotRow = new QHBoxLayout(m_screenshotBox);
-        screenshotRow->setContentsMargins(6, 0, 0, 0);
+        screenshotRow->setContentsMargins(12, 0, 0, 0);
         screenshotRow->addWidget(m_screenshot);
         row->addWidget(m_screenshotBox); row->addStretch(1);
         m_build = new QLabel(QString::fromLatin1("#%1 %2").arg(QLatin1String(KOBROWSE_BUILD_NUMBER), QLatin1String(KOBROWSE_BUILD_COMMIT)), this);
@@ -157,7 +152,7 @@ public:
     }
     void setScale(qreal scale) {
         m_icon->setScale(scale);
-        m_screenshotBox->layout()->setContentsMargins(qRound(6 * scale), 0, 0, 0);
+        m_screenshotBox->layout()->setContentsMargins(qRound(12 * scale), 0, 0, 0);
         m_screenshot->setFixedSize(qMax(1, qRound(24 * scale)), qMax(1, qRound(20 * scale)));
         layout()->setSpacing(qMax(2, qRound(5 * scale)));
         // The outer window already supplies one unit of margin.
