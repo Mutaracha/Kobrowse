@@ -2642,6 +2642,17 @@ class SettingsUiTest {
 public:
     static void run(KobrowseWindow &w, const QString &homeFile) {
         w.resize(768, 1024); w.show(); QApplication::processEvents();
+        const bool previousScreenLog = g_screenLoggingEnabled.exchange(true);
+        screenTrace("action", "browser", "test-browser-action");
+        const quint64 browserActionId = screenActionFor("browser-list").id;
+        screenTrace("action", "text-editor", "test-editor-action");
+        require(browserActionId > 0 && screenActionFor("settings-viewport").id == browserActionId
+                && screenActionFor("editor-viewport").id > browserActionId,
+                "screen correlation shares an action within each window but not across windows");
+        g_screenLoggingEnabled.store(false);
+        screenTrace("action", "browser", "test-disabled-action");
+        require(screenActionFor("browser-list").id == browserActionId, "disabled screen logging does not stamp actions");
+        g_screenLoggingEnabled.store(previousScreenLog);
         require(w.m_deviceStatus->height() < 50, "compact status row");
         QLabel *clock = w.m_deviceStatus->findChild<QLabel *>("statusClock");
         QLabel *batteryLabel = w.m_deviceStatus->findChild<QLabel *>("statusBattery");

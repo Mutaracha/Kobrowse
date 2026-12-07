@@ -588,15 +588,40 @@ static void appendLogLineToPath(const QString &path, const QString &msg) {
         f.close();
     }
 }
+// Correlation is temporal, not proof of causation. Keep distinct histories
+// for independent windows, so an editor action never labels a browser paint.
+struct ScreenActionStamp {
+    QElapsedTimer age;
+    quint64 id = 0;
+    const char *label = nullptr; // fixed diagnostic vocabulary, never user input
+};
+static ScreenActionStamp g_screenActions[4];
+static quint64 g_screenActionId = 0;
+static ScreenActionStamp &screenActionFor(const char *surface) {
+    if (!strncmp(surface, "search", 6) || !strncmp(surface, "name-input", 10)) return g_screenActions[1];
+    if (!strncmp(surface, "editor", 6) || !strcmp(surface, "text-editor")) return g_screenActions[2];
+    if (!strncmp(surface, "image", 5)) return g_screenActions[3];
+    return g_screenActions[0];
+}
 // Qt paint coverage is not an E-Ink waveform or a framebuffer ioctl trace.
 static void screenTrace(const char *type, const char *surface, const char *detail) {
     if (!g_screenLoggingEnabled.load()) return;
-    appendLogLineToPath(u8(KOBROWSE_SCREEN_LOG), u8("%1 %2 %3").arg(u8(type), u8(surface), u8(detail)));
+    ScreenActionStamp &stamp = screenActionFor(surface);
+    stamp.id = ++g_screenActionId;
+    stamp.label = detail;
+    stamp.age.start();
+    appendLogLineToPath(u8(KOBROWSE_SCREEN_LOG), u8("%1 %2 %3 action_id=%4")
+        .arg(u8(type), u8(surface), u8(detail)).arg(stamp.id));
 }
 static void traceFullPaint(const char *surface, const QWidget *widget, const QPaintEvent *event) {
     if (!g_screenLoggingEnabled.load() || widget->rect().isEmpty()) return;
-    if (QRegion(widget->rect()).subtracted(event->region()).isEmpty())
-        screenTrace("qt-full-paint", surface, "whole widget");
+    if (!QRegion(widget->rect()).subtracted(event->region()).isEmpty()) return;
+    const ScreenActionStamp &stamp = screenActionFor(surface);
+    const qint64 age = stamp.age.isValid() ? stamp.age.elapsed() : -1;
+    const QString context = age >= 0 && age <= 750
+        ? u8(" recent_action=%1 action_id=%2 age_ms=%3").arg(u8(stamp.label)).arg(stamp.id).arg(age)
+        : u8(" recent_action=none");
+    appendLogLineToPath(u8(KOBROWSE_SCREEN_LOG), u8("qt-full-paint %1 whole widget%2").arg(u8(surface), context));
 }
 // Application filters also receive Nickel's events. Only identify explicitly
 // Kobrowse-owned surfaces; never infer ownership from the host window.
@@ -2440,6 +2465,7 @@ private:
             || (m_kbBox && m_kbBox->isVisible() && m_kbLay && m_kbLay->count() > 0);
     }
     void dismissSearchKeyboard() {
+        screenTrace("action", m_rename ? "name-input" : "search", "hide-keyboard");
         if (m_rename) return;
         QRect dismissedRect;
         if ((m_nativeActive || m_systemInput || m_inputPending) && height() > 0 && width() > 0) {
@@ -2607,6 +2633,7 @@ private:
     }
     void releaseCombine() { m_combine = false; m_combineBuf.clear(); updateKeys(); }
     void onKeyClick(QPushButton *b) {
+        screenTrace("action", m_rename ? "name-input" : "search", "keyboard-key");
         const QString role = b->property("role").toString();
         if (role == "out") { onOutputChar(b->text() == "&&" ? u8("&") : b->text()); return; }
         if (role == "Sft") { m_shift = (m_shift + 1) % 3; updateKeys(); return; }
@@ -2640,6 +2667,7 @@ private:
     }
 
     void buildKeyboard() {
+        screenTrace("action", m_rename ? "name-input" : "search", "build-keyboard");
         // Удаляем старые ряды и кнопки, чтобы не оставалось дублей.
         m_longTimer.stop(); m_longBtn = nullptr; m_longFired = false;
         while (m_kbLay->count() > 0) { QLayoutItem *it = m_kbLay->takeAt(0); delete it; }
@@ -2791,6 +2819,7 @@ private:
         }
     }
     void doSearch() {
+        screenTrace("action", m_rename ? "name-input" : "search", "submit-search");
         hideRescanMenu();
         const QString q = m_field->text().trimmed();
         if (q.isEmpty()) { showMsg(u8("Введите часть названия")); return; }
@@ -3092,6 +3121,7 @@ static void ksearch_open() {
     setupLifecycleSignals();
     QWidget *host = koboHostWindow();
     if (!host) { klog(u8("ksearch: no host")); return; }
+    screenTrace("action", "search", "open");
     g_search = new SearchWindow(host);
     attachSleepWindow(g_search);
     g_search->setGeometry(host->rect());
@@ -4261,6 +4291,7 @@ private:
     }
     void onKeyClick(QPushButton *b) {
         if (!b || !m_editMode || m_readOnly) return;
+        screenTrace("action", "text-editor", "keyboard-key");
         const QString role = b->property("role").toString();
         if (role == u8("out")) { onOutputChar(b->text() == "&&" ? u8("&") : b->text()); return; }
         if (role == u8("Sft")) { m_shift = (m_shift + 1) % 3; updateFallbackKeys(); return; }
@@ -4305,6 +4336,7 @@ private:
         buildFallbackKeyboard();
     }
     void buildFallbackKeyboard() {
+        screenTrace("action", "text-editor", "build-keyboard");
         m_longTimer.stop(); m_longBtn = nullptr; m_longFired = false;
         while (m_kbLay->count() > 0) { QLayoutItem *it = m_kbLay->takeAt(0); delete it; }
         for (int i = 0; i < m_btns.size(); ++i) delete m_btns.at(i);
@@ -4768,6 +4800,7 @@ public:
         m_zoomBtn->setIconScale(1.45);
         syncZoomControls();
         connect(m_zoomBtn, &QPushButton::clicked, this, [this]() {
+            screenTrace("action", "image-viewer", isZoomed() ? "fit-image" : "actual-size");
             m_actualSize = !isZoomed();
             m_zoom = 1;
             m_pan = QPointF();
@@ -5006,7 +5039,10 @@ private:
                 if (delta < -180) delta += 360;
                 if (m_multi == Tracking) {
                     if (qAbs(delta) >= 30 && qAbs(delta) / 30 > qAbs(ratio - 1) / .15) m_multi = Twist;
-                    else if (qAbs(ratio - 1) >= .15) m_multi = Pinch;
+                    else if (qAbs(ratio - 1) >= .15) {
+                        screenTrace("action", "image-viewer", "pinch");
+                        m_multi = Pinch;
+                    }
                 }
                 if (m_multi == Twist) m_twistAngle = delta;
                 if (m_multi == Pinch) {
@@ -5028,6 +5064,7 @@ private:
         }
         if (m_multi != Idle && t != QEvent::TouchBegin) {
             if (t == QEvent::TouchEnd && m_multi == Twist && qAbs(m_twistAngle) >= 30) {
+                screenTrace("action", "image-viewer", "rotate");
                 m_rotation = (m_rotation + (m_twistAngle < 0 ? 90 : 270)) % 360;
                 m_cachedSize = QSize();
                 clampPan();
@@ -5042,6 +5079,7 @@ private:
             const QPoint d = p - m_pressPos;
             if (isZoomed()) {
                 if (d.manhattanLength() > SWIPE_PX || m_moved) {
+                    if (!m_moved) screenTrace("action", "image-viewer", "pan");
                     const QPointF oldPan = m_pan;
                     m_pan = m_dragStart + d;
                     clampPan();
@@ -5160,6 +5198,7 @@ static bool ktext_open(QWidget *fallbackHost, const QString &root, const QString
     QWidget *host = koboHostWindow();
     if (!host && fallbackHost) host = fallbackHost->window();
     if (!host) return false;
+    screenTrace("action", "text-editor", "open");
     g_editor = new TextEditorWindow(host, root, trash, path, doc, allowAdds, allowKobo, startInEditMode, onSaved);
     attachSleepWindow(g_editor.data());
     g_editor->setGeometry(host->rect());
@@ -5186,6 +5225,7 @@ static bool kimage_open(QWidget *fallbackHost, const QString &root, const QStrin
     if (g_editor) g_editor->close();
     if (g_imageViewer) g_imageViewer->close();
     setupLifecycleSignals();
+    screenTrace("action", "image-viewer", "open");
     g_imageViewer = new ImageViewerWindow(host, path, image, root, trash);
     attachSleepWindow(g_imageViewer.data());
     g_imageViewer->setGeometry(host->rect());
@@ -7148,6 +7188,7 @@ private:
 
     // Прочитать текущую папку и заполнить список
     void load() {
+        screenTrace("action", "browser", "reload-list");
         if (!m_pendingRescanBook.isEmpty() || !m_pendingOpenAsText.isEmpty()) {
             m_pendingRescanBook.clear();
             m_pendingOpenAsText.clear();
@@ -7681,7 +7722,7 @@ private:
                         : key == u8("hide_kobo_text") ? u8("Не добавлять файлы .txt, .log, .md, .json, .ini и .conf в библиотеку Kobo; в Kobrowse они открываются редактором.")
                         : key == u8("hide_kobo_dotfiles") ? u8("Не сканировать скрытые папки и файлы .*, кроме .kobo, .kobo-* (включая .kobo-images) и .adobe-digital-editions; прямой доступ сохраняется.")
                         : key == u8("logging_enabled") ? u8("Журнал операций; старые записи могут содержать личные данные.")
-                        : key == u8("screen_logging_enabled") ? u8("Записывает полные перерисовки окон Kobrowse в screen.log; системные окна не журналируются.")
+                        : key == u8("screen_logging_enabled") ? u8("Записывает полные перерисовки областей Kobrowse и недавние действия в screen.log; системные окна не журналируются.")
                         : key == u8("sleep_logging_enabled") ? u8("Отдельный журнал сна; может содержать имена модулей. Включается независимо.") : QString();
                     if (!hint.isEmpty()) {
                         QLabel *description = new QLabel(hint, line); description->setWordWrap(true);
@@ -7838,6 +7879,7 @@ private:
     }
 
     void showSettings(bool on) {
+        screenTrace("action", "browser", on ? "open-settings" : "close-settings");
         if (on) {
             m_resetHomeDraft = false;
             updateHomeDraft();
@@ -8411,6 +8453,7 @@ static void kobrowse_open() {
 
     loadConfig();                     // kobrowse.json читается при каждом открытии
     setupLifecycleSignals();
+    screenTrace("action", "browser", "open");
     g_win = new KobrowseWindow(host);
     // Hide without destroying the window; restore only after Nickel's sleep,
     // PIN and USB views are gone. Never replace Kobalt's lifecycle hooks.
