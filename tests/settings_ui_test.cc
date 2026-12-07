@@ -233,8 +233,14 @@ class SettingsUiTest {
         const QPoint pageTap = w.m_pageLabel->mapTo(&w, w.m_pageLabel->rect().center());
         touch(w, QEvent::TouchBegin, pageTap);
         touch(w, QEvent::TouchEnd, pageTap);
-        require(w.m_confirm->isVisible() && w.m_pagePad->isVisible() && !w.m_confirmYes->isEnabled(),
-                "page counter opens numeric card with empty input disabled");
+        require(w.m_confirm->isVisible() && w.m_pagePad->isVisible() && w.m_confirmYes->isEnabled(),
+                "page counter opens numeric card without changing Go button state");
+        w.m_confirmYes->click();
+        require(w.m_confirm->isVisible(), "confirming empty page input leaves the card open");
+        const auto *grid = static_cast<QGridLayout *>(w.m_pagePad->layout());
+        require(!grid->itemAtPosition(3, 0) && grid->itemAtPosition(3, 1) && grid->itemAtPosition(3, 2)
+                && static_cast<QPushButton *>(grid->itemAtPosition(3, 1)->widget())->text() == "0",
+                "zero is under eight and erase is under nine");
         for (QPushButton *key : w.m_pagePad->findChildren<QPushButton *>()) {
             if (key->text() == QString::fromLatin1("2")) { key->click(); break; }
         }
@@ -943,8 +949,8 @@ class SettingsUiTest {
                 if (key->text() == QString::fromUtf8("⌫")) erase = key;
             }
             require(two && erase, "fixture has digit and erase keys");
-            require(g_editor->m_confirmText->text().contains("font-family:monospace")
-                    && !g_editor->m_confirmYes->isEnabled(), "page field reserves fixed-width space before input");
+            require(g_editor->m_confirmText->text().contains("&#8199;")
+                    && g_editor->m_confirmYes->isEnabled(), "empty page field leaves Go enabled and reserves digit space");
             const int digits = QString::number(ce->pageCount()).size();
             for (int i = 0; i <= digits; ++i) two->click();
             require(g_editor->m_pageInput.size() == digits, "input is capped by the page counter digit count");
@@ -2675,16 +2681,24 @@ class SettingsUiTest {
 public:
     static void run(KobrowseWindow &w, const QString &homeFile) {
         w.resize(768, 1024); w.show(); QApplication::processEvents();
+        ScreenTrace fixture;
+        QWidget traceWidget; traceWidget.resize(40, 30);
+        QPaintEvent partial(QRect(0, 0, 20, 30)), full(traceWidget.rect());
+        fixture.action("action", "browser", "test-paint");
+        require(fixture.fullPaint("browser-list", traceWidget, partial).isEmpty()
+                && fixture.fullPaint("browser-list", traceWidget, full).contains("recent_action=test-paint")
+                && fixture.fullPaint("editor-viewport", traceWidget, full).contains("recent_action=none"),
+                "trace emits only full Qt coverage and attributes the right window family");
         const bool previousScreenLog = g_screenLoggingEnabled.exchange(true);
         screenTrace("action", "browser", "test-browser-action");
-        const quint64 browserActionId = screenActionFor("browser-list").id;
+        const quint64 browserActionId = g_screenTrace.stamp("browser-list").id;
         screenTrace("action", "text-editor", "test-editor-action");
-        require(browserActionId > 0 && screenActionFor("settings-viewport").id == browserActionId
-                && screenActionFor("editor-viewport").id > browserActionId,
+        require(browserActionId > 0 && g_screenTrace.stamp("settings-viewport").id == browserActionId
+                && g_screenTrace.stamp("editor-viewport").id > browserActionId,
                 "screen correlation shares an action within each window but not across windows");
         g_screenLoggingEnabled.store(false);
         screenTrace("action", "browser", "test-disabled-action");
-        require(screenActionFor("browser-list").id == browserActionId, "disabled screen logging does not stamp actions");
+        require(g_screenTrace.stamp("browser-list").id == browserActionId, "disabled screen logging does not stamp actions");
         g_screenLoggingEnabled.store(previousScreenLog);
         require(w.m_deviceStatus->height() < 50, "compact status row");
         QLabel *clock = w.m_deviceStatus->findChild<QLabel *>("statusClock");

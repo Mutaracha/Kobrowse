@@ -66,6 +66,7 @@
 #include <atomic>   // счётчики защиты от standby читаются из хука
 #include <dlfcn.h>  // dlsym — функции Nickel
 #include <cstring>
+#include "screen_trace.h"
 #include "confirmation_card.h"
 #include "viewer_image_loader.h"
 #include "builtin_keyboard_view.h"
@@ -591,59 +592,19 @@ static void appendLogLineToPath(const QString &path, const QString &msg) {
         f.close();
     }
 }
-// Correlation is temporal, not proof of causation. Keep distinct histories
-// for independent windows, so an editor action never labels a browser paint.
-struct ScreenActionStamp {
-    QElapsedTimer age;
-    quint64 id = 0;
-    const char *label = nullptr; // fixed diagnostic vocabulary, never user input
-};
-static ScreenActionStamp g_screenActions[4];
-static quint64 g_screenActionId = 0;
-static ScreenActionStamp &screenActionFor(const char *surface) {
-    if (!strncmp(surface, "search", 6) || !strncmp(surface, "name-input", 10)) return g_screenActions[1];
-    if (!strncmp(surface, "editor", 6) || !strcmp(surface, "text-editor")) return g_screenActions[2];
-    if (!strncmp(surface, "image", 5)) return g_screenActions[3];
-    return g_screenActions[0];
-}
-// Nickel Qt 5.2 encodes these policies as Kobo widget attributes (see
-// Kobalt's nickel-qt5 refresh backend). Do not set them on the Nickel host,
-// or use their numeric values on desktop Qt where the enum is different.
-static void preferPartialEink(QWidget *widget) {
-#if defined(__arm__) && QT_VERSION < QT_VERSION_CHECK(5, 3, 0)
-    widget->setAttribute(static_cast<Qt::WidgetAttribute>(129), false); // heuristic
-    widget->setAttribute(static_cast<Qt::WidgetAttribute>(131), false); // full
-    widget->setAttribute(static_cast<Qt::WidgetAttribute>(130), true);  // partial
-#else
-    Q_UNUSED(widget);
-#endif
-}
+static ScreenTrace g_screenTrace;
 
-// Qt paint coverage is not an E-Ink waveform or a framebuffer ioctl trace.
 static void screenTrace(const char *type, const char *surface, const char *detail) {
     if (!g_screenLoggingEnabled.load()) return;
-    ScreenActionStamp &stamp = screenActionFor(surface);
-    stamp.id = ++g_screenActionId;
-    stamp.label = detail;
-    stamp.age.start();
-    appendLogLineToPath(u8(KOBROWSE_SCREEN_LOG), u8("%1 %2 %3 action_id=%4")
-        .arg(u8(type), u8(surface), u8(detail)).arg(stamp.id));
+    appendLogLineToPath(u8(KOBROWSE_SCREEN_LOG), g_screenTrace.action(type, surface, detail));
 }
-static void traceFullPaint(const char *surface, const QWidget *widget, const QPaintEvent *event) {
-    if (!g_screenLoggingEnabled.load() || widget->rect().isEmpty()) return;
-    if (!QRegion(widget->rect()).subtracted(event->region()).isEmpty()) return;
-    const ScreenActionStamp &stamp = screenActionFor(surface);
-    const qint64 age = stamp.age.isValid() ? stamp.age.elapsed() : -1;
-    const QString context = age >= 0 && age <= 750
-        ? u8(" recent_action=%1 action_id=%2 age_ms=%3").arg(u8(stamp.label)).arg(stamp.id).arg(age)
-        : u8(" recent_action=none");
-    appendLogLineToPath(u8(KOBROWSE_SCREEN_LOG), u8("qt-full-paint %1 whole widget%2").arg(u8(surface), context));
-}
-// Application filters also receive Nickel's events. Only identify explicitly
-// Kobrowse-owned surfaces; never infer ownership from the host window.
+
+// Application filters also see Nickel events; trace only explicit own surfaces.
 static void traceSurfacePaint(QObject *target, QEvent *event, const QWidget *surface, const char *name) {
-    if (surface && target == surface && event->type() == QEvent::Paint && surface->isVisible())
-        traceFullPaint(name, surface, static_cast<QPaintEvent *>(event));
+    if (!g_screenLoggingEnabled.load() || !surface || target != surface
+        || event->type() != QEvent::Paint || !surface->isVisible()) return;
+    const QString line = g_screenTrace.fullPaint(name, *surface, *static_cast<QPaintEvent *>(event));
+    if (!line.isEmpty()) appendLogLineToPath(u8(KOBROWSE_SCREEN_LOG), line);
 }
 static void klog(const QString &msg) {
     if (!isGeneralLoggingEnabled()) return;
@@ -3444,12 +3405,13 @@ public:
             m_pageJumpOpen = false;
         });
         connect(m_confirmYes, &QPushButton::clicked, this, [this]() {
+            const int page = m_pageInput.toInt();
+            if (m_pageJumpOpen && (page < 1 || page > m_editor->pageCount())) return;
             m_confirm->hide();
             m_confirmShade->hide();
             if (m_pageJumpOpen) {
                 m_pageJumpOpen = false;
-                const int page = m_pageInput.toInt();
-                if (page >= 1 && page <= m_editor->pageCount()) m_editor->goToPage(page - 1);
+                m_editor->goToPage(page - 1);
                 updatePagination();
                 return;
             }
@@ -3788,7 +3750,7 @@ private:
     void openPageJump() {
         if (m_editMode || m_editor->pageCount() <= 1 || m_confirm->isVisible()) return;
         const auto update = [this]() {
-            updatePageKeypad(m_confirmText, m_confirmYes, m_pageInput, m_editor->pageCount());
+            updatePageKeypad(m_confirmText, m_confirmYes->font(), m_pageInput, m_editor->pageCount());
         };
         if (!m_pagePad) m_pagePad = buildPageKeypad(m_confirm, m_confirmYes->font(), m_pageInput, update,
                                                       [this]() { return m_editor->pageCount(); }, confirmationMetrics());
@@ -5559,14 +5521,14 @@ private:
         if (!text.isEmpty()) m_confirmText->setText(text);
         if (m_confirmYes) {
             m_confirmYes->setText(yesText);
-            if (m_pendingDelete != 12) m_confirmYes->setEnabled(true);
+            m_confirmYes->setEnabled(true);
         }
         if (m_confirmNo) m_confirmNo->setText(noText);
         placeConfirmation(); m_pickerShade->setGeometry(rect()); m_pickerShade->show(); m_pickerShade->raise();
         m_confirm->show(); m_confirm->raise();
     }
     void updatePageJump() {
-        updatePageKeypad(m_confirmText, m_confirmYes, m_pageInput, int(m_pageStarts.size()) - 1);
+        updatePageKeypad(m_confirmText, m_confirmYes->font(), m_pageInput, int(m_pageStarts.size()) - 1);
     }
     void openPageJump() {
         if (m_pageStarts.size() <= 2 || m_confirm->isVisible()) return;
@@ -6420,6 +6382,8 @@ private:
 
     void confirmDeletion() {
         const int action = m_pendingDelete;
+        const int page = action == 12 ? m_pageInput.toInt() : 0;
+        if (action == 12 && (page < 1 || page >= int(m_pageStarts.size()))) return;
         m_pendingDelete = 0;
         m_confirm->hide(); m_pickerShade->hide();
         if (action == 13) {
@@ -6429,8 +6393,8 @@ private:
             return;
         }
         if (action == 12) {
-            const int page = m_pageInput.toInt();
-            if (page >= 1 && page < int(m_pageStarts.size())) { m_pageIndex = page - 1; applyPage(); }
+            m_pageIndex = page - 1;
+            applyPage();
             return;
         }
         if (action == 11) {

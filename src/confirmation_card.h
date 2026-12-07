@@ -105,6 +105,11 @@ inline void placeConfirmationCard(QWidget *owner, QWidget *card, ConfirmationMet
     card->setGeometry((owner->width() - w) / 2, (owner->height() - h) / 2, w, h);
 }
 
+inline QFont pageDigitFont(QFont font) {
+    if (font.pixelSize() > 0) font.setPixelSize(qRound(font.pixelSize() * 1.12));
+    return font;
+}
+
 inline QWidget *buildPageKeypad(QWidget *card, const QFont &font, QString &input,
                                 const std::function<void()> &changed, const std::function<int()> &pageCount,
                                 ConfirmationMetrics metrics) {
@@ -115,12 +120,11 @@ inline QWidget *buildPageKeypad(QWidget *card, const QFont &font, QString &input
     for (int i = 0; i < 11; ++i) {
         const QString label = i == 10 ? QString::fromUtf8("⌫") : QString::number((i + 1) % 10);
         QPushButton *key = new QPushButton(label, pad);
-        QFont digitFont = font;
-        if (font.pixelSize() > 0) digitFont.setPixelSize(qRound(font.pixelSize() * 1.12));
-        key->setFont(digitFont);
+        key->setFont(pageDigitFont(font));
         key->setMinimumHeight(qMax(38, metrics.buttonHeight));
         key->setFocusPolicy(Qt::NoFocus);
-        keys->addWidget(key, i / 3, i % 3);
+        const int cell = i < 9 ? i : i + 1;
+        keys->addWidget(key, cell / 3, cell % 3);
         QObject::connect(key, &QPushButton::clicked, pad, [&input, changed, pageCount, i, label]() {
             if (i == 10) input.chop(1);
             else if (input.size() < QString::number(qMax(1, pageCount())).size()) input += label;
@@ -131,15 +135,17 @@ inline QWidget *buildPageKeypad(QWidget *card, const QFont &font, QString &input
     return pad;
 }
 
-inline void updatePageKeypad(QLabel *text, QPushButton *go, const QString &input, int total) {
-    const int page = input.toInt();
-    // Only fixed text and numeric key input are inserted into this markup.
+inline void updatePageKeypad(QLabel *text, const QFont &keyFont, const QString &input, int total) {
+    const QFont font = pageDigitFont(keyFont);
     const int fieldWidth = QString::number(qMax(1, total)).size();
-    QString field = input;
-    for (int i = input.size(); i < fieldWidth; ++i) field += QStringLiteral("&nbsp;");
-    text->setText(KobrowseUi::pagePrompt()
-                  .arg(total).arg(QStringLiteral("<span style='font-family:monospace'>%1</span>").arg(field)));
-    go->setEnabled(page >= 1 && page <= total);
+    QString field = input.toHtmlEscaped();
+    // Figure spaces keep a digit-sized underline while the field is empty.
+    for (int i = input.size(); i < fieldWidth; ++i) field += QStringLiteral("&#8199;");
+    const QString size = font.pixelSize() > 0 ? QStringLiteral("%1px").arg(font.pixelSize())
+                                              : QStringLiteral("%1pt").arg(font.pointSizeF());
+    const QString numeric = QStringLiteral("<span style=\"font-family:'%1';font-size:%2;font-weight:%3\">%4</span>")
+        .arg(font.family().toHtmlEscaped(), size, font.bold() ? QStringLiteral("bold") : QStringLiteral("normal"), field);
+    text->setText(KobrowseUi::pagePrompt().arg(total).arg(numeric));
 }
 
 #endif
