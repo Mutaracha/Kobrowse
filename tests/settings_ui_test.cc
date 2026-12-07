@@ -1096,7 +1096,7 @@ class SettingsUiTest {
             tapViewer(centerGlobal);
             require(!g_imageViewer->isTopBarVisible(), "center tap does not reveal menu");
             tapViewer(centerGlobal);
-            require(qFuzzyCompare(g_imageViewer->m_zoom, 1.25), "center double tap zooms by 25 percent");
+            require(qFuzzyCompare(g_imageViewer->m_zoom, 1.0), "center double tap does not zoom");
             tapViewer(chromeGlobal);
             require(g_imageViewer->isTopBarVisible() && g_imageViewer->m_topBar->geometry().top() == 0,
                     "upper-quarter tap reveals menu");
@@ -1157,10 +1157,22 @@ class SettingsUiTest {
             twist(QEvent::TouchUpdate, Qt::TouchPointMoved, QPoint(0, 40));
             twist(QEvent::TouchEnd, Qt::TouchPointReleased, QPoint(0, 40));
             require(g_imageViewer->m_rotation == 90, "two-finger clockwise twist rotates 90 degrees");
+            twist(QEvent::TouchBegin, Qt::TouchPointPressed, QPoint(40, 0));
+            twist(QEvent::TouchUpdate, Qt::TouchPointMoved, QPoint(100, 0));
+            twist(QEvent::TouchEnd, Qt::TouchPointReleased, QPoint(100, 0));
+            require(qFuzzyCompare(g_imageViewer->m_zoom, 2.5), "pinch out zooms in");
             dispatchTouch(g_imageViewer.data(), QEvent::TouchBegin, centerGlobal);
-            dispatchTouch(g_imageViewer.data(), QEvent::TouchUpdate, centerGlobal + QPoint(0, 150));
-            dispatchTouch(g_imageViewer.data(), QEvent::TouchEnd, centerGlobal + QPoint(0, 150));
-            require(g_imageViewer.isNull(), "downward swipe closes viewer");
+            dispatchTouch(g_imageViewer.data(), QEvent::TouchUpdate, centerGlobal + QPoint(90, 90));
+            dispatchTouch(g_imageViewer.data(), QEvent::TouchEnd, centerGlobal + QPoint(90, 90));
+            require(g_imageViewer && !g_imageViewer->m_pan.isNull(), "drag pans zoomed image");
+            twist(QEvent::TouchBegin, Qt::TouchPointPressed, QPoint(100, 0));
+            twist(QEvent::TouchUpdate, Qt::TouchPointMoved, QPoint(40, 0));
+            twist(QEvent::TouchEnd, Qt::TouchPointReleased, QPoint(40, 0));
+            require(qFuzzyCompare(g_imageViewer->m_zoom, 1.0) && g_imageViewer->m_pan.isNull(), "pinch in restores fit");
+            dispatchTouch(g_imageViewer.data(), QEvent::TouchBegin, centerGlobal);
+            dispatchTouch(g_imageViewer.data(), QEvent::TouchUpdate, centerGlobal - QPoint(0, 150));
+            dispatchTouch(g_imageViewer.data(), QEvent::TouchEnd, centerGlobal - QPoint(0, 150));
+            require(g_imageViewer.isNull(), "upward swipe closes viewer");
             QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
 
         }

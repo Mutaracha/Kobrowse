@@ -1489,15 +1489,15 @@ static QVector<KbLayout> makeLayouts() {
             for (int level = 0; level < 4; ++level)
                 l.outputs[level][r] = (mode < 2 && level % 2) ? chars.toUpper() : chars;
             if ((mode < 2 && r == 2) || (mode >= 2 && chars.size() == 7))
-                l.keys[r] << KD(mode < 2 ? "Sft" : (mode == 2 ? "More" : "Symbols"), 1.55);
+                l.keys[r] << KD(mode < 2 ? "Sft" : (mode == 2 ? "More" : "Symbols"), mode < 2 ? 1.55 : 1.53);
             for (int i = 0; i < chars.size(); ++i) l.keys[r] << KD("out");
-            if ((mode < 2 && r == 2) || (mode >= 2 && chars.size() == 7)) l.keys[r] << KD("DB", 1.55);
+            if ((mode < 2 && r == 2) || (mode >= 2 && chars.size() == 7)) l.keys[r] << KD("DB", mode < 2 ? 1.55 : 1.53);
         }
         if (mode < 2) {
-            l.keys[3] << KD("Symbols", 1.55) << KD("Comma") << KD("Lang") << KD("MB")
-                      << KD("Spc", 2.1) << KD("MF") << KD("Period") << KD("Ret", 1.55);
+            l.keys[3] << KD("Symbols", 1.25) << KD("Comma") << KD("Lang") << KD("MB")
+                      << KD("Spc", mode == 0 ? 4.78 : 2.32) << KD("MF") << KD("Period") << KD("Ret", 1.25);
         } else {
-            l.keys[3] << KD("ABC", 1.55) << KD("MB") << KD("Spc", 5.3) << KD("MF") << KD("Ret", 1.55);
+            l.keys[3] << KD("ABC", 1.25) << KD("MB") << KD("Spc", 5.8) << KD("MF") << KD("Ret", 1.25);
         }
     }
     return layouts;
@@ -2592,7 +2592,7 @@ private:
     void releaseCombine() { m_combine = false; m_combineBuf.clear(); updateKeys(); }
     void onKeyClick(QPushButton *b) {
         const QString role = b->property("role").toString();
-        if (role == "out") { onOutputChar(b->text()); return; }
+        if (role == "out") { onOutputChar(b->text() == "&&" ? u8("&") : b->text()); return; }
         if (role == "Sft") { m_shift = (m_shift + 1) % 3; updateKeys(); return; }
         if (role == "Alt") { m_alt = (m_alt + 1) % 3; updateKeys(); return; }
         if (role == "Cmb") { m_combine = !m_combine; m_combineBuf.clear(); updateKeys(); return; }
@@ -2713,7 +2713,7 @@ private:
                 const int r = b->property("row").toInt();
                 const int idx = b->property("out").toInt();
                 const QString s = L.outputs[lv][r];
-                b->setText(idx < s.length() ? QString(s.at(idx)) : QString());
+                b->setText(idx < s.length() ? (s.at(idx) == QLatin1Char('&') ? u8("&&") : QString(s.at(idx))) : QString());
             } else if (role == u8("Ret") && m_rename) {
                 b->setText(m_actionText);
             } else if (role == "Digit") {
@@ -4246,7 +4246,7 @@ private:
     void onKeyClick(QPushButton *b) {
         if (!b || !m_editMode || m_readOnly) return;
         const QString role = b->property("role").toString();
-        if (role == u8("out")) { onOutputChar(b->text()); return; }
+        if (role == u8("out")) { onOutputChar(b->text() == "&&" ? u8("&") : b->text()); return; }
         if (role == u8("Sft")) { m_shift = (m_shift + 1) % 3; updateFallbackKeys(); return; }
         if (role == u8("Alt")) { m_alt = (m_alt + 1) % 3; updateFallbackKeys(); return; }
         if (role == u8("Cmb")) { m_combine = !m_combine; m_combineBuf.clear(); updateFallbackKeys(); return; }
@@ -4366,7 +4366,7 @@ private:
                 const int r = b->property("row").toInt();
                 const int idx = b->property("out").toInt();
                 const QString s = L.outputs[lv][r];
-                b->setText(idx < s.length() ? QString(s.at(idx)) : QString());
+                b->setText(idx < s.length() ? (s.at(idx) == QLatin1Char('&') ? u8("&&") : QString(s.at(idx))) : QString());
             } else if (role == u8("Digit")) {
                 b->setText(keyboardDigit(b->property("digit").toInt()));
             } else if (role == u8("Spc") || isIconRole(role)) {
@@ -4801,8 +4801,7 @@ protected:
         m_edgeBrightness.cancel();
         m_touchActive = false;
         m_moved = false;
-        m_twist = false;
-        m_lastCenterTap.invalidate();
+        m_multi = Idle;
         if (m_touchBtn) { m_touchBtn->setDown(false); m_touchBtn = nullptr; }
         QWidget::hideEvent(e);
     }
@@ -4815,6 +4814,7 @@ protected:
 
     void resizeEvent(QResizeEvent *e) override {
         QWidget::resizeEvent(e);
+        clampPan();
         m_cachedSize = QSize();
         placeTopBar();
     }
@@ -4830,6 +4830,7 @@ protected:
             m_cachedSize = size();
         }
         painter.translate(width() / 2.0, height() / 2.0);
+        painter.translate(m_pan);
         painter.rotate(m_rotation);
         painter.scale(m_zoom, m_zoom);
         painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
@@ -4905,8 +4906,7 @@ private:
         m_path = m_images.at(next);
         m_fileName = QFileInfo(m_path).fileName();
         m_image = image;
-        m_rotation = 0; m_zoom = 1.0;
-        m_lastCenterTap.invalidate();
+        m_rotation = 0; m_zoom = 1.0; m_pan = QPointF();
         m_scaledPixmap = QPixmap();
         placeTopBar();
         update();
@@ -4929,6 +4929,16 @@ private:
         return m_closeBtn->rect().contains(bp) ? m_closeBtn : nullptr;
     }
 
+    void clampPan() {
+        if (m_zoom <= 1.0 || m_image.isNull()) { m_pan = QPointF(); return; }
+        const bool rotated = m_rotation % 180 != 0;
+        QSize fitted = m_image.size().scaled(rotated ? QSize(height(), width()) : size(), Qt::KeepAspectRatio);
+        if (rotated) fitted.transpose();
+        const qreal x = qMax<qreal>(0, (fitted.width() * m_zoom - width()) / 2);
+        const qreal y = qMax<qreal>(0, (fitted.height() * m_zoom - height()) / 2);
+        m_pan = QPointF(qBound(-x, m_pan.x(), x), qBound(-y, m_pan.y(), y));
+    }
+
     bool handleTouch(QEvent *e) {
         const QEvent::Type t = e->type();
         if (t != QEvent::TouchBegin && t != QEvent::TouchUpdate
@@ -4937,43 +4947,69 @@ private:
         const QList<QTouchEvent::TouchPoint> pts = static_cast<QTouchEvent *>(e)->touchPoints();
         const QPoint p = pts.isEmpty() ? QPoint() : mapFromGlobal(pts.first().screenPos().toPoint());
 
-        // Track the relative angle by touch ID, not Qt's point ordering.
-        if (t == QEvent::TouchBegin) { m_twist = false; m_twistStart = -1; m_twistAngle = 0; }
+        // Choose pinch or twist once the movement passes a threshold. Stable
+        // touch IDs prevent a reordered point list from faking a rotation.
+        if (t == QEvent::TouchBegin) { m_multi = Idle; m_startDistance = 0; m_twistAngle = 0; }
         if ((t == QEvent::TouchBegin || t == QEvent::TouchUpdate) && pts.size() == 2) {
             auto a = pts.at(0), b = pts.at(1);
             if (a.id() > b.id()) qSwap(a, b);
             const QLineF axis(a.screenPos(), b.screenPos());
+            const QPointF midpoint = mapFromGlobal(axis.pointAt(.5).toPoint()) - QPointF(width()/2.0, height()/2.0);
             if (axis.length() >= 20) {
-                if (m_twistStart < 0) m_twistStart = axis.angle();
-                qreal delta = axis.angle() - m_twistStart;
+                if (!m_startDistance) {
+                    m_startDistance = axis.length(); m_startAngle = axis.angle();
+                    m_startZoom = m_zoom; m_startPan = m_pan; m_startMidpoint = midpoint;
+                }
+                const qreal ratio = axis.length() / m_startDistance;
+                qreal delta = axis.angle() - m_startAngle;
                 if (delta > 180) delta -= 360;
                 if (delta < -180) delta += 360;
-                if (qAbs(delta) > qAbs(m_twistAngle)) m_twistAngle = delta;
+                if (m_multi == Tracking) {
+                    if (qAbs(delta) >= 30 && qAbs(delta) / 30 > qAbs(ratio - 1) / .15) m_multi = Twist;
+                    else if (qAbs(ratio - 1) >= .15) m_multi = Pinch;
+                }
+                if (m_multi == Twist) m_twistAngle = delta;
+                if (m_multi == Pinch) {
+                    const qreal zoom = qBound<qreal>(1, m_startZoom * ratio, 3);
+                    const QPointF oldPan = m_pan;
+                    m_pan = midpoint - (m_startMidpoint - m_startPan) * (zoom / m_startZoom);
+                    const bool zoomChanged = !qFuzzyCompare(zoom, m_zoom);
+                    m_zoom = zoom;
+                    clampPan();
+                    if (zoomChanged || oldPan != m_pan) update();
+                }
             }
-            m_twist = true;
+            if (m_multi == Idle) m_multi = Tracking;
             m_edgeBrightness.cancel(); m_touchActive = false;
-            m_lastCenterTap.invalidate();
             if (m_touchBtn) { m_touchBtn->setDown(false); m_touchBtn = nullptr; }
             e->accept(); return true;
         }
-        if (m_twist && t != QEvent::TouchBegin) {
-            if (t == QEvent::TouchEnd && qAbs(m_twistAngle) >= 35) {
+        if (m_multi != Idle && t != QEvent::TouchBegin) {
+            if (t == QEvent::TouchEnd && m_multi == Twist && qAbs(m_twistAngle) >= 30) {
                 m_rotation = (m_rotation + (m_twistAngle < 0 ? 90 : 270)) % 360;
                 m_cachedSize = QSize();
+                clampPan();
                 update();
             }
-            if (t == QEvent::TouchEnd || t == QEvent::TouchCancel) m_twist = false;
+            if (t == QEvent::TouchEnd || t == QEvent::TouchCancel) m_multi = Idle;
             e->accept(); return true;
         }
         const bool onImage = !isTopBarVisible() || !m_topBar->geometry().contains(p);
-        if (t == QEvent::TouchBegin) { m_swipeDirection = 0; m_swipeDown = false; }
+        if (t == QEvent::TouchBegin) { m_swipeDirection = 0; m_swipeUp = false; }
         if ((t == QEvent::TouchUpdate || t == QEvent::TouchEnd) && m_touchActive && m_swipeImage && pts.size() == 1) {
             const QPoint d = p - m_pressPos;
-            if (!m_swipeDirection && qAbs(d.x()) > SWIPE_PX && qAbs(d.x()) >= qAbs(d.y())) {
+            if (m_zoom > 1.0) {
+                if (d.manhattanLength() > SWIPE_PX || m_moved) {
+                    const QPointF oldPan = m_pan;
+                    m_pan = m_dragStart + d;
+                    clampPan();
+                    if (oldPan != m_pan) update();
+                }
+            } else if (!m_swipeUp && !m_swipeDirection && qAbs(d.x()) > SWIPE_PX && qAbs(d.x()) >= qAbs(d.y())) {
                 m_swipeDirection = d.x() < 0 ? 1 : -1;
                 m_edgeBrightness.cancel();
-            } else if (!m_swipeDirection && d.y() > SWIPE_PX && d.y() > qAbs(d.x())) {
-                m_swipeDown = true;
+            } else if (!m_swipeDirection && d.y() < -SWIPE_PX && -d.y() > qAbs(d.x())) {
+                m_swipeUp = true;
             }
         }
         if (m_edgeBrightness.touch(t, p, pts.size(), size(), onImage && p.x() <= width() * 0.07,
@@ -4989,6 +5025,7 @@ private:
             m_swipeImage = m_touchActive && (!isTopBarVisible() || !m_topBar->geometry().contains(p));
             if (!m_touchActive) break;
             m_pressPos = p;
+            m_dragStart = m_pan;
             m_moved = false;
             m_touchBtn = buttonAt(p);
             if (m_touchBtn) m_touchBtn->setDown(true);
@@ -5024,23 +5061,10 @@ private:
                 stepImage(m_swipeDirection);
                 break;
             }
-            if (m_swipeDown) { close(); break; }
-            if (!m_moved && !pts.isEmpty() && delta.manhattanLength() <= SWIPE_PX) {
-                if (p.y() < height() / 4) {
-                    m_lastCenterTap.invalidate();
-                    if (!isTopBarVisible() || !m_topBar->geometry().contains(p)) setTopBarVisible(!isTopBarVisible());
-                } else if (QRect(width() / 4, height() / 4, width() / 2, height() / 2).contains(p)) {
-                    if (m_lastCenterTap.isValid() && m_lastCenterTap.elapsed() <= 350
-                        && (p - m_centerTapPos).manhattanLength() <= SWIPE_PX) {
-                        m_zoom = qMin(3.0, m_zoom * 1.25);
-                        m_lastCenterTap.invalidate();
-                        update();
-                    } else {
-                        m_centerTapPos = p;
-                        m_lastCenterTap.restart();
-                    }
-                }
-            } else m_lastCenterTap.invalidate();
+            if (m_swipeUp) { close(); break; }
+            if (!m_moved && !pts.isEmpty() && delta.manhattanLength() <= SWIPE_PX && p.y() < height() / 4) {
+                if (!isTopBarVisible() || !m_topBar->geometry().contains(p)) setTopBarVisible(!isTopBarVisible());
+            }
             break;
         }
         case QEvent::TouchCancel:
@@ -5057,12 +5081,12 @@ private:
 
     EdgeBrightness m_edgeBrightness{this};
     int m_swipeDirection = 0;
-    bool m_swipeDown = false, m_twist = false;
-    qreal m_twistStart = 0, m_twistAngle = 0;
+    bool m_swipeUp = false;
+    enum MultiGesture { Idle, Tracking, Pinch, Twist } m_multi = Idle;
+    qreal m_startDistance = 0, m_startAngle = 0, m_twistAngle = 0, m_startZoom = 1;
     int m_rotation = 0;
-    double m_zoom = 1.0;
-    QElapsedTimer m_lastCenterTap;
-    QPoint m_centerTapPos;
+    qreal m_zoom = 1;
+    QPointF m_pan, m_dragStart, m_startPan, m_startMidpoint;
     QSet<QString> m_unreadable;
     QString m_path;
     QString m_fileName;

@@ -5,6 +5,7 @@
 #include <QLabel>
 #include <QHBoxLayout>
 #include <QPainter>
+#include <QImage>
 #include <QTime>
 #include <QTimer>
 #include <sys/statvfs.h>
@@ -67,11 +68,21 @@ public:
 protected:
     void paintEvent(QPaintEvent *) override {
         QPainter p(this);
-        p.scale(width() / 24.0, height() / 20.0);
-        p.setPen(QPen(Qt::black, 1.5));
-        p.drawRect(QRectF(1, 5, 22, 13));
-        p.drawEllipse(QPointF(12, 11.5), 4, 4);
-        p.fillRect(QRectF(4, 2, 6, 3), Qt::black);
+        // Embedded scr.png reference; no resource file lookup on refresh.
+        static const QImage icon = QImage::fromData(QByteArray::fromBase64(
+            "iVBORw0KGgoAAAANSUhEUgAAAEAAAAAyCAMAAADbXS0mAAAAG1BMVEX///8oJSYiICEjICEjHyApJiciHyAnJCUzLi8qyq/bAAAA"
+            "AXRSTlMAQObYZgAAAgtJREFUSMetlguWwyAIRYWH6P5XPP6DUdvMZF57mkTjLSCizn0WkXslhvArgAjk0Yt+p9SuFXDqHo5CsjB+"
+            "2iUDRLMdo70J+XGExwO3rgEYGAEWgHQjQnrUsLWxAjYuhNwTOsDcL0HMLuyUBsECDsENOKHdzYI6Fc6XX1dv0icC0beW1lg7JwBV"
+            "ACGrhQhD0tuuK6gCaLbgAowXO+MAGC6kpsKZAPO0XgmSlUfCBBEl3W6A20Ch6APvAdQsgE2XOfNEa9L40lNdqJ5YwJJvhuVNvCoA"
+            "C4BMyO5mXFWBsQKCBcjOBok2tQbA5IEBrPGfEjXuXNjlwdGCDSAqc6sKJ4CJQX+E6oUdscz2x1oAZnlj7WntUvU7jv/ZOBGxAhQt"
+            "vWseRGPpnEoUqUc4pNkE0ki9Zh++VMYw+WpTworiuLsAJYim1OoKEDRQdBfAETM42ZdRU1h1BchYzqTg5MO0bxFu08KLC2LqwWYW"
+            "4r3lHIM1AbZI60Ub5gdgXY2fCaAW4PgrwEUw/sVlOYuct+BleJYvAHmwsVQbtkGHPASc9NSFT4DXFvwbgP4EkLcxkKWs/xawbK47"
+            "PTxgmHjcpDgdccjU6gyAEgcqKhdO31AAks+73NvqLZNOtdXuJ+ZQoSXhpWSt9Fa7+QxzvG7Eyt2FXJpy8S7nxd4v7N13nWPwUDUG"
+            "L5RqzbvjvqPw5YUfbcMWLg1ZhAkAAAAASUVORK5CYII="
+        ), "PNG");
+        p.setRenderHint(QPainter::SmoothPixmapTransform);
+        const QSize fitted = icon.size().scaled(size(), Qt::KeepAspectRatio);
+        p.drawImage(QRect(QPoint((width() - fitted.width()) / 2, (height() - fitted.height()) / 2), fitted), icon);
     }
 };
 class DeviceStatusBar : public QWidget {
@@ -85,7 +96,11 @@ public:
         m_screenshot = new ScreenshotStatusIcon(this);
         m_screenshot->setObjectName(QLatin1String("statusScreenshotIcon"));
         m_screenshot->setFixedSize(24, 20);
-        row->addWidget(m_screenshot); row->addStretch(1);
+        m_screenshotBox = new QWidget(this);
+        auto *screenshotRow = new QHBoxLayout(m_screenshotBox);
+        screenshotRow->setContentsMargins(6, 0, 0, 0);
+        screenshotRow->addWidget(m_screenshot);
+        row->addWidget(m_screenshotBox); row->addStretch(1);
         m_build = new QLabel(QString::fromLatin1("#%1 %2").arg(QLatin1String(KOBROWSE_BUILD_NUMBER), QLatin1String(KOBROWSE_BUILD_COMMIT)), this);
         m_build->setObjectName(QLatin1String("statusBuild")); row->addWidget(m_build);
         m_free = new QLabel(this); m_free->setObjectName(QLatin1String("statusFree")); row->addWidget(m_free); row->addStretch(1);
@@ -105,6 +120,7 @@ public:
     }
     void refreshScreenshot() {
         const bool visible = screenshotEnabled && screenshotEnabled();
+        if (m_screenshotBox->isHidden() == visible) m_screenshotBox->setVisible(visible);
         if (m_screenshot->isHidden() == visible) m_screenshot->setVisible(visible);
     }
     void showBrightness(int percent) {
@@ -141,6 +157,7 @@ public:
     }
     void setScale(qreal scale) {
         m_icon->setScale(scale);
+        m_screenshotBox->layout()->setContentsMargins(qRound(6 * scale), 0, 0, 0);
         m_screenshot->setFixedSize(qMax(1, qRound(24 * scale)), qMax(1, qRound(20 * scale)));
         layout()->setSpacing(qMax(2, qRound(5 * scale)));
         // The outer window already supplies one unit of margin.
@@ -185,6 +202,7 @@ private:
     bool brightnessActive = false;
     QString statusOverride;
     QString powerDirectory, storageDirectory;
+    QWidget *m_screenshotBox = nullptr;
     ScreenshotStatusIcon *m_screenshot = nullptr;
     std::function<bool()> screenshotEnabled;
     QLabel *m_clock = nullptr, *m_build = nullptr, *m_free = nullptr, *m_battery = nullptr;
