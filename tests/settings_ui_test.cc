@@ -708,6 +708,20 @@ class SettingsUiTest {
                     "switching fallback layouts does not resize the document viewport");
         }
 
+        const auto keyRowBounds = [&](int row) {
+            QRect bounds;
+            for (QPushButton *button : g_editor->m_btns)
+                if (button->property("row").toInt() == row)
+                    bounds = bounds.united(button->geometry());
+            return bounds;
+        };
+        const QRect russianBottom = keyRowBounds(3);
+        require(keyRowBounds(2).left() == keyRowBounds(0).left()
+                && keyRowBounds(2).right() == keyRowBounds(0).right(), "RU shift and backspace stay inside letter-row edges");
+        g_editor->setLayoutIndex(1); QApplication::processEvents();
+        require(keyRowBounds(3) == russianBottom, "RU and EN bottom rows share the same geometry");
+        g_editor->setLayoutIndex(0); QApplication::processEvents();
+
         // Multi-line input via fallback keyboard (including Ret -> newline) and atomic save.
         QPushButton *retBtn = nullptr;
         for (QPushButton *b : g_editor->m_btns) {
@@ -3332,7 +3346,7 @@ public:
         require(LONG_TAP_MS == oldHold + 50 && w.m_settings->isVisible(), "hold setting saved immediately");
         w.stepSetting(adds, 1); QApplication::processEvents();
         require(w.m_confirm->isVisible() && !ALLOW_ADDS, "adds asks confirmation");
-        require(w.m_pickerShade->isVisible()
+        require(w.m_pickerShade->isVisible() && w.m_pickerShade->testAttribute(Qt::WA_NoSystemBackground)
                 && no->text() == QString::fromUtf8("Отмена")
                 && no->mapTo(&w, QPoint()).x() < yes->mapTo(&w, QPoint()).x()
                 && w.m_confirm->styleSheet().contains("border:2px solid black")

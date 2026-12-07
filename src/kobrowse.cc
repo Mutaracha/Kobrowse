@@ -603,6 +603,19 @@ static ScreenActionStamp &screenActionFor(const char *surface) {
     if (!strncmp(surface, "image", 5)) return g_screenActions[3];
     return g_screenActions[0];
 }
+// Nickel Qt 5.2 encodes these policies as Kobo widget attributes (see
+// Kobalt's nickel-qt5 refresh backend). Do not set them on the Nickel host,
+// or use their numeric values on desktop Qt where the enum is different.
+static void preferPartialEink(QWidget *widget) {
+#if defined(__arm__) && QT_VERSION < QT_VERSION_CHECK(5, 3, 0)
+    widget->setAttribute(static_cast<Qt::WidgetAttribute>(129), false); // heuristic
+    widget->setAttribute(static_cast<Qt::WidgetAttribute>(131), false); // full
+    widget->setAttribute(static_cast<Qt::WidgetAttribute>(130), true);  // partial
+#else
+    Q_UNUSED(widget);
+#endif
+}
+
 // Qt paint coverage is not an E-Ink waveform or a framebuffer ioctl trace.
 static void screenTrace(const char *type, const char *surface, const char *detail) {
     if (!g_screenLoggingEnabled.load()) return;
@@ -1530,13 +1543,13 @@ static QVector<KbLayout> makeLayouts() {
             for (int level = 0; level < 4; ++level)
                 l.outputs[level][r] = (mode < 2 && level % 2) ? chars.toUpper() : chars;
             if ((mode < 2 && r == 2) || (mode >= 2 && chars.size() == 7))
-                l.keys[r] << KD(mode < 2 ? "Sft" : (mode == 2 ? "More" : "Symbols"), mode < 2 ? 1.55 : 1.53);
+                l.keys[r] << KD(mode < 2 ? "Sft" : (mode == 2 ? "More" : "Symbols"), mode == 0 ? 1.0 : 1.53);
             for (int i = 0; i < chars.size(); ++i) l.keys[r] << KD("out");
-            if ((mode < 2 && r == 2) || (mode >= 2 && chars.size() == 7)) l.keys[r] << KD("DB", mode < 2 ? 1.55 : 1.53);
+            if ((mode < 2 && r == 2) || (mode >= 2 && chars.size() == 7)) l.keys[r] << KD("DB", mode == 0 ? 1.0 : 1.53);
         }
         if (mode < 2) {
             l.keys[3] << KD("Symbols", 1.25) << KD("Comma") << KD("Lang") << KD("MB")
-                      << KD("Spc", mode == 0 ? 4.78 : 2.32) << KD("MF") << KD("Period") << KD("Ret", 1.25);
+                      << KD("Spc", 4.78) << KD("MF") << KD("Period") << KD("Ret", 1.25);
         } else {
             l.keys[3] << KD("ABC", 1.25) << KD("MB") << KD("Spc", 5.8) << KD("MF") << KD("Ret", 1.25);
         }
@@ -1943,13 +1956,19 @@ static QString keyQss() {
 static const double PADDING_RATIO = 0.06;
 static double maxLayoutWidth(const KbLayout &L) {
     double m = 0;
-    for (int r = 0; r < 4; ++r) {
+    for (int r = 0; r < 3; ++r) {
         const QVector<KeyDef> &row = L.keys[r];
         double s = (row.size() + 1) * PADDING_RATIO;
         for (int i = 0; i < row.size(); ++i) s += row.at(i).stretch;
         m = qMax(m, s);
     }
     return m;
+}
+
+static double keyboardRowUnit(const QVector<KeyDef> &row, int available, int gap) {
+    double width = 0;
+    for (const KeyDef &key : row) width += key.stretch;
+    return qMax(1, available - (row.size() + 1) * gap) / width;
 }
 
 class SearchWindow;
@@ -2693,7 +2712,7 @@ private:
         const int availW = qMax(240, this->width() - 24);
         const double unit = double(availW) / maxLayoutWidth(L);
         const int kh = qMax(24, qRound(height() * 0.069));
-        const int pad = qMax(2, qRound(unit * PADDING_RATIO));
+        const int pad = qMax(2, qRound(availW * PADDING_RATIO / maxLayoutWidth(KB[0])));
         m_lastKbWidth = availW;
         m_kh = kh;
 
@@ -2718,10 +2737,11 @@ private:
             if (r < 0 && m_layout != 2) continue;
             const QVector<KeyDef> &defs = r < 0 ? KB_DIGITS : L.keys[r];
             if (defs.isEmpty()) continue;
+            const double rowUnit = r == 3 ? keyboardRowUnit(defs, availW, pad) : unit;
             QVector<int> widths;
             int sumW = 0;
             for (int i = 0; i < defs.size(); ++i) {
-                const int wi = qMax(8, qRound(defs.at(i).stretch * unit));
+                const int wi = qMax(8, qRound(defs.at(i).stretch * rowUnit));
                 widths << wi;
                 sumW += wi;
             }
@@ -3179,6 +3199,7 @@ public:
         document()->setDocumentMargin(0);
         m_gutter = new GutterWidget(this);
         m_gutter->setObjectName(u8("textEditorGutter"));
+        preferPartialEink(m_gutter);
         connect(document(), &QTextDocument::blockCountChanged, this, [this](int) {
             if (!m_updatingLayout) {
                 QTimer::singleShot(0, this, [this]() {
@@ -3745,6 +3766,9 @@ public:
         lay->addWidget(m_header);
 
         m_editor = new CodeTextEdit(this);
+        preferPartialEink(this);
+        preferPartialEink(m_editor);
+        preferPartialEink(m_editor->viewport());
         m_editor->setObjectName(u8("textEditorView"));
         m_editor->setAcceptRichText(false);
         m_editor->setWordWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
@@ -3841,6 +3865,7 @@ public:
 
         m_kbBox = new QWidget(this);
         m_kbBox->setObjectName(u8("textEditorFallbackKb"));
+        preferPartialEink(m_kbBox);
         m_kbLay = new QVBoxLayout(m_kbBox);
         m_kbLay->setContentsMargins(0, 0, 0, 0);
         m_kbBox->hide();
@@ -3863,8 +3888,9 @@ public:
 
         m_confirmShade = new QWidget(this);
         m_confirmShade->setObjectName(u8("pickerShade"));
-        m_confirmShade->setAttribute(Qt::WA_StyledBackground, true);
-        m_confirmShade->setStyleSheet(u8("QWidget#pickerShade{background-color:rgba(0,0,0,50);}"));
+        // Keep a modal input shield without dirtying the entire background.
+        m_confirmShade->setAttribute(Qt::WA_NoSystemBackground);
+        preferPartialEink(m_confirmShade);
         m_confirmShade->hide();
 
         QFont confirmTextFont = avenirFont();
@@ -3873,6 +3899,7 @@ public:
         confirmBtnFont.setPixelSize(FONT_BTN + ptToPx(2));
         const ConfirmationCardUi confirmUi = buildConfirmationCard(this, confirmTextFont, confirmBtnFont);
         m_confirm = confirmUi.card;
+        preferPartialEink(m_confirm);
         m_confirmText = confirmUi.text;
         m_confirmNo = confirmUi.noButton;
         m_confirmYes = confirmUi.yesButton;
@@ -4395,10 +4422,11 @@ private:
             if (r < 0 && m_layout != 2) continue;
             const QVector<KeyDef> &defs = r < 0 ? KB_DIGITS : L.keys[r];
             if (defs.isEmpty()) continue;
+            const double rowUnit = r == 3 ? keyboardRowUnit(defs, availW, pad) : unit;
             QVector<int> widths;
             int sumW = 0;
             for (int i = 0; i < defs.size(); ++i) {
-                const int wi = qMax(8, qRound(defs.at(i).stretch * unit));
+                const int wi = qMax(8, qRound(defs.at(i).stretch * rowUnit));
                 widths << wi;
                 sumW += wi;
             }
@@ -5486,6 +5514,9 @@ public:
 
         // Список файлов и папок
         m_list = new QTreeWidget(this);
+        preferPartialEink(this);
+        preferPartialEink(m_list);
+        preferPartialEink(m_list->viewport());
         m_list->setFont(fList);
         m_list->setColumnCount(1);
         m_list->setHeaderHidden(true);
@@ -5571,8 +5602,8 @@ public:
         m_actions->hide();
         m_pickerShade = new QWidget(this);
         m_pickerShade->setObjectName(u8("pickerShade"));
-        m_pickerShade->setAttribute(Qt::WA_StyledBackground, true);
-        m_pickerShade->setStyleSheet(u8("QWidget#pickerShade{background-color:rgba(0,0,0,50);}"));
+        m_pickerShade->setAttribute(Qt::WA_NoSystemBackground);
+        preferPartialEink(m_pickerShade);
         m_pickerShade->hide();
         connect(m_actions, &QTreeWidget::itemClicked, this, [this](QTreeWidgetItem *it, int) {
             if (it && (it->flags() & Qt::ItemIsEnabled)) runMenuAction(it->data(0, Qt::UserRole).toInt());
@@ -5582,6 +5613,7 @@ public:
         // слева — «Отмена» (confirmNo), справа — подтверждение действия (confirmYes).
         const ConfirmationCardUi confirmUi = buildConfirmationCard(this, settingsText, settingsButton);
         m_confirm = confirmUi.card;
+        preferPartialEink(m_confirm);
         m_confirmText = confirmUi.text;
         m_confirmNo = confirmUi.noButton;
         m_confirmYes = confirmUi.yesButton;
@@ -5657,7 +5689,6 @@ public:
                 showOperationDetail(m_operationDetail);
                 m_operationDetail.clear();
             }
-            update(); if (m_list->isVisible()) m_list->viewport()->update();
         });
 
         m_holdTimer.setSingleShot(true);
@@ -6748,7 +6779,6 @@ private:
             showOperationDetail(m_operationDetail);
             m_operationDetail.clear();
         }
-        update(); if (m_list->isVisible()) m_list->viewport()->update();
     }
     void applyPasteOutcome(const PasteOutcome &out) {
         if (m_clipCut) m_clip = out.remaining;
