@@ -2216,7 +2216,7 @@ public:
         mv->setContentsMargins(4, 4, 4, 4);
         mv->setSpacing(4);
         for (int i = 0; i < KB.size(); ++i) {
-            QPushButton *b = new QPushButton(KB[i].name, m_menu);
+            QPushButton *b = new QPushButton(layoutName(i), m_menu);
             b->setFont(m_fFunc);
             b->setFocusPolicy(Qt::NoFocus);
             b->setStyleSheet(keyQss());
