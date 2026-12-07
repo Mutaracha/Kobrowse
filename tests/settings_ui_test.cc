@@ -2852,6 +2852,7 @@ public:
                 "clear empties fallback field");
         for (int language : {0, 1}) {
             input->setLayoutIndex(language);
+            QApplication::processEvents();
             input->m_field->setText(QString()); input->setCursorPos(0);
             int hints = 0;
             QPushButton *zero = nullptr;
