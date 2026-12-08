@@ -744,7 +744,7 @@ private:
         if (m_combine) {
             m_combineBuf += ch;
             if (m_combineBuf.length() > 1) {
-                const QHash<QString, QString> &cm = combinations();
+                const QHash<QString, QString> &cm = BuiltinKeyboard::combinations();
                 if (cm.contains(m_combineBuf)) insertEditorText(cm.value(m_combineBuf));
                 m_combineBuf.clear();
                 m_combine = false;
@@ -764,7 +764,7 @@ private:
         if (role == QString::fromUtf8("Alt")) { m_alt = (m_alt + 1) % 3; updateFallbackKeys(); return; }
         if (role == QString::fromUtf8("Cmb")) { m_combine = !m_combine; m_combineBuf.clear(); updateFallbackKeys(); return; }
         if (role == QString::fromUtf8("Digit")) { insertEditorText(b->text()); return; }
-        if (role == "Comma" || role == "Period") { insertEditorText(roleLabel(role)); return; }
+        if (role == "Comma" || role == "Period") { insertEditorText(BuiltinKeyboard::roleLabel(role)); return; }
         const int nextLayout = m_host.keyboardSession.destination(m_layout, role);
         if (nextLayout >= 0) { QTimer::singleShot(0, this, [this, nextLayout]() { setLayoutIndex(nextLayout); }); return; }
         if (role == QString::fromUtf8("Spc")) { insertEditorText(QString::fromUtf8(" ")); return; }

@@ -1283,44 +1283,6 @@ static const char *KSEARCH_TRIGGER = "/tmp/ksearch.open";
 using namespace BuiltinKeyboard;
 static BuiltinKeyboard::Session g_keyboardSession;
 
-// Полная таблица DEFAULT_COMBINATIONS из Plato (doc/MANUAL.md, keyboard.rs).
-static const QHash<QString, QString> &combinations() {
-    static QHash<QString, QString> m;
-    if (m.isEmpty()) {
-        static const char *lines[] = {
-            "oe œ", "Oe Œ", "ae æ", "AE Æ", "c, ç", "C, Ç",
-            "a; ą", "e; ę", "A; Ą", "E; Ę",
-            "a~ ã", "o~ õ", "n~ ñ", "A~ Ã", "O~ Õ", "N~ Ñ",
-            "a' á", "e' é", "i' í", "o' ó", "u' ú", "y' ý", "z' ź", "s' ś", "c' ć", "n' ń",
-            "A' Á", "E' É", "I' Í", "O' Ó", "U' Ú", "Y' Ý", "Z' Ź", "S' Ś", "C' Ć", "N' Ń",
-            "a` à", "e` è", "i` ì", "o` ò", "u` ù", "A` À", "E` È", "I` Ì", "O` Ò", "U` Ù",
-            "a^ â", "e^ ê", "i^ î", "o^ ô", "u^ û", "w^ ŵ", "y^ ŷ",
-            "A^ Â", "E^ Ê", "I^ Î", "O^ Ô", "U^ Û", "W^ Ŵ", "Y^ Ŷ",
-            "a: ä", "e: ë", "i: ï", "o: ö", "u: ü", "y: ÿ",
-            "A: Ä", "E: Ë", "I: Ï", "O: Ö", "U: Ü", "Y: Ÿ",
-            "u\" ű", "o\" ő", "U\" Ű", "O\" Ő",
-            "z. ż", "Z. Ż", "th þ", "Th Þ", "ao å", "Ao Å",
-            "l/ ł", "d/ đ", "o/ ø", "L/ Ł", "D/ Đ", "O/ Ø",
-            "mu µ", "l- £", "pp ¶", "so §", "|- †", "|= ‡",
-            "ss ß", "Ss ẞ", "o_ º", "a_ ª", "oo °",
-            "!! ¡", "?? ¿", ".- ·", ".= •", ".> ›", ".< ‹",
-            "'1 ′", "'2 ″", "[[ ⟦", "]] ⟧",
-            "+- ±", "-: ÷", "<= ≤", ">= ≥", "=/ ≠", "-, ¬", "~~ ≈",
-            "<< «", ">> »",
-            "12 ½", "13 ⅓", "23 ⅔", "14 ¼", "34 ¾", "15 ⅕", "25 ⅖", "35 ⅗", "45 ⅘",
-            "16 ⅙", "56 ⅚", "18 ⅛", "38 ⅜", "58 ⅝", "78 ⅞",
-            "#f ♭", "#n ♮", "#s ♯", "%o ‰",
-            "e= €", "or ®", "oc ©", "op ℗", "tm ™"
-        };
-        for (unsigned i = 0; i < sizeof(lines) / sizeof(*lines); ++i) {
-            const QString s = QString::fromUtf8(lines[i]);
-            const int sp = s.indexOf(QLatin1Char(' '));
-            if (sp > 0) m.insert(s.left(sp), s.mid(sp + 1));
-        }
-    }
-    return m;
-}
-
 class QueryField : public QWidget {
 public:
     QueryField(QWidget *parent, const QFont &f) : QWidget(parent), m_f(f), m_cursor(0) {
