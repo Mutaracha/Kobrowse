@@ -4210,13 +4210,18 @@ public:
         m_titleLabel = new PlainLabel(m_fileName, m_topBar);
         m_titleLabel->setObjectName(u8("imageViewerTitle"));
         QFont titleFont = georgiaFont();
-        titleFont.setPixelSize(qMax(16, qRound(LIST_PX * .9)));
+        titleFont.setPixelSize(qMax(20, qRound(FONT_MSG * 1.45)));
         titleFont.setLetterSpacing(QFont::AbsoluteSpacing, 0);
         titleFont.setWordSpacing(0);
         titleFont.setStretch(QFont::Unstretched);
         titleFont.setBold(false);
         m_titleLabel->setFont(titleFont);
         m_titleLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+        m_counterLabel = new PlainLabel(QString(), m_topBar);
+        QFont counterFont = titleFont;
+        counterFont.setPixelSize(qMax(16, qRound(titleFont.pixelSize() * .9)));
+        m_counterLabel->setFont(counterFont);
+        topRow->addWidget(m_counterLabel, 0, Qt::AlignVCenter);
         topRow->addWidget(m_titleLabel, 1, Qt::AlignVCenter);
 
         const auto addRotation = [&](int degrees, Icon icon, const QString &name) {
@@ -4424,8 +4429,9 @@ private:
         if (m_titleLabel && m_closeBtn) {
             const int avail = qMax(80, width() - 4 * m_closeBtn->width() - GAP * 4 - 56);
             const QFontMetrics fm(m_titleLabel->font());
-            const QString prefix = u8("%1 / %2  ·  ").arg(m_imageIndex + 1).arg(m_images.size());
-            m_titleLabel->setText(prefix + fm.elidedText(m_fileName, Qt::ElideMiddle, qMax(0, avail - fm.width(prefix))));
+            m_counterLabel->setText(u8("%1 / %2  ·").arg(m_imageIndex + 1).arg(m_images.size()));
+            m_titleLabel->setText(fm.elidedText(m_fileName, Qt::ElideMiddle,
+                                               qMax(0, avail - m_counterLabel->sizeHint().width() - 8)));
         }
     }
 
@@ -4618,7 +4624,7 @@ private:
     QSize m_cachedSize;
     int m_barHeight = 72;
     QWidget *m_topBar = nullptr;
-    PlainLabel *m_titleLabel = nullptr;
+    PlainLabel *m_titleLabel = nullptr, *m_counterLabel = nullptr;
     ChromeButton *m_closeBtn = nullptr;
     QPoint m_pressPos;
     bool m_touchActive = false;
@@ -5765,7 +5771,7 @@ private:
         if (inTrashView()) {
             const QString origin = KobrowseTrashView::restoreOrigin(m_root, m_trash, fi.absoluteFilePath());
             t += origin.isEmpty() ? u8("\nПапка восстановления будет выбрана при восстановлении")
-                                  : u8("\nИсходный путь восстановления: ") + origin;
+                                  : u8("\nИсходная папка: ") + QFileInfo(origin).absolutePath();
         }
         m_info->setText(t);
         m_info->show();
@@ -6732,7 +6738,7 @@ private:
             if (readOnly) detail += u8("  ·  защищено");
             if (m_path == m_trash) {
                 const QString origin = KobrowseTrashView::restoreOrigin(m_root, m_trash, path);
-                if (!origin.isEmpty()) it->setData(0, ROLE_RESTORE_PATH, formatRestoreRelativePath(origin, isDir));
+                if (!origin.isEmpty()) it->setData(0, ROLE_RESTORE_PATH, formatRestoreRelativePath(QFileInfo(origin).absolutePath(), true));
             }
             it->setData(0, ROLE_DETAIL, detail);
             it->setData(0, ROLE_DATE, displayedDate.toString(u8("dd.MM.yy\nhh:mm")));

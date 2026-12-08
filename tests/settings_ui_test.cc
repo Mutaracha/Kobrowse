@@ -1130,7 +1130,7 @@ class SettingsUiTest {
                     && !g_imageViewer->isTopBarVisible()
                     && g_imageViewer->m_titleLabel != nullptr
                     && g_imageViewer->m_titleLabel->font().family() == QString::fromUtf8("Georgia")
-                    && g_imageViewer->m_titleLabel->text().startsWith(QString::fromUtf8("1 / 3"))
+                    && g_imageViewer->m_counterLabel->text().startsWith(QString::fromUtf8("1 / 3"))
                     && g_imageViewer->m_fileName == QString::fromUtf8("searchable-cover.png")
                     && g_imageViewer->m_closeBtn != nullptr
                     && g_imageViewer->m_closeBtn->objectName() == QString::fromUtf8("closeImageViewer")
@@ -1164,7 +1164,7 @@ class SettingsUiTest {
             };
             swipeImage(-(SWIPE_PX + 10), true);
             require(g_imageViewer->m_path == nextImage && g_imageViewer->isTopBarVisible()
-                    && g_imageViewer->m_titleLabel->text().startsWith(QString::fromUtf8("3 / 3")),
+                    && g_imageViewer->m_counterLabel->text().startsWith(QString::fromUtf8("3 / 3")),
                     "left swipe loads neighbor and updates counter without toggling the top bar");
             swipeImage(-(SWIPE_PX + 10));
             require(g_imageViewer->m_path == nextImage, "last image does not wrap");
@@ -1765,11 +1765,12 @@ class SettingsUiTest {
         require(trashRow && trashRow->data(0, ROLE_DATE).toString()
                 == QFileInfo(trashed).lastModified().toString("dd.MM.yy\nhh:mm"),
                 "trash date column shows the changed mtime");
-        require(trashRow->data(0, ROLE_RESTORE_PATH).toString() == w.formatRestoreRelativePath(source, false),
+        require(trashRow->data(0, ROLE_RESTORE_PATH).toString() == w.formatRestoreRelativePath(sourceDir, true),
                 "trash row displays original path from metadata");
         w.m_marked.insert(trashed); w.m_selectionOrder << trashed; w.m_menuRequested = true; w.updateActions();
         w.runMenuAction(KobrowseWindow::ActTrashInfo);
-        require(w.m_info->isVisible() && w.m_info->text().contains(source), "trash info shows full original path");
+        require(w.m_info->isVisible() && w.m_info->text().contains(sourceDir) && !w.m_info->text().contains(source),
+                "trash info shows original directory without original entry name");
         w.m_menuRequested = true; w.updateActions();
         bool restoreAction = false;
         for (int i = 0; i < w.m_actions->topLevelItemCount(); ++i)
@@ -2942,6 +2943,24 @@ public:
             touchSearch(*input, QEvent::TouchEnd, key);
             require(input->m_field->text() == "0", "held key types just the digit, not the letter on release");
         }
+        input->setLayoutIndex(0);
+        QApplication::processEvents();
+        QPushButton *softSign = nullptr;
+        for (QPushButton *button : input->m_btns) {
+            if (button->text() == QString::fromUtf8("ь")) softSign = button;
+            if (button->text() == QString::fromUtf8("т"))
+                require(!button->property("holdDigit").isValid(), "т has no hard-sign shortcut");
+        }
+        require(softSign && softSign->property("holdDigit").toString() == QString::fromUtf8("Ъ"),
+                "Ъ shortcut belongs to ь, not to the adjacent key");
+        for (int shift : {0, 1, 2}) {
+            input->m_shift = shift;
+            input->m_field->clear(); input->setCursorPos(0);
+            input->onLongPress(softSign);
+            require(input->m_field->text() == QString::fromUtf8("Ъ"), "hard sign stays uppercase in every shift state");
+        }
+        input->m_shift = 0;
+        input->updateKeys();
         const auto tapLayoutKey = [&](const QString &role) {
             for (QPushButton *button : input->m_btns) {
                 if (button->property("role").toString() != role) continue;

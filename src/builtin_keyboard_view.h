@@ -264,7 +264,7 @@ inline void buildKeyRows(QWidget *box, QVBoxLayout *layout, QVector<QPushButton 
         for (int i = 0; i < defs.size(); ++i) {
             const KeyDef &d = defs.at(i);
             QPushButton *b;
-            const QString holdDigit = keyboardHoldDigit(index, r, i);
+            const QString holdDigit = d.role == "out" ? keyboardHoldDigit(index, r, outIdx) : QString();
             if (isIconRole(d.role) || !holdDigit.isEmpty()) {
                 KeyButton *ib = new KeyButton(box);
                 ib->setText(QString());
