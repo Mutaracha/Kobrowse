@@ -18,7 +18,11 @@ jobs:
           persist-credentials: false
           submodules: true
       - name: Install Qt 5 for filesystem tests
-        run: sudo apt-get update && sudo apt-get install -y qtbase5-dev pkg-config zlib1g-dev dosfstools
+        timeout-minutes: 8
+        run: |
+          apt_options=(-o Acquire::Retries=2 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20)
+          sudo apt-get "${apt_options[@]}" -o APT::Update::Error-Mode=any update
+          sudo apt-get "${apt_options[@]}" install -y qtbase5-dev pkg-config zlib1g-dev dosfstools
       - name: Test filesystem policies
         run: |
           mkdir -p build
@@ -49,6 +53,8 @@ jobs:
             cat build/settings-test.log
             if grep -q '^FAIL:' build/settings-test.log; then
               grep -A 8 '^FAIL:' build/settings-test.log | head -n 9 | while IFS= read -r line; do echo "::error::$line"; done
+            elif grep -Eq "error:|undefined reference|collect2:" build/settings-test.log; then
+              grep -E "error:|undefined reference|collect2:" build/settings-test.log | head -n 12 | while IFS= read -r line; do echo "::error::$line"; done
             else
               tail -n 9 build/settings-test.log | while IFS= read -r line; do echo "::error::$line"; done
             fi

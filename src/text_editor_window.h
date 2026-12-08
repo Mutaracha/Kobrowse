@@ -272,7 +272,7 @@ public:
         for (int i = 0; i < BuiltinKeyboard::KB.size(); ++i) {
             QPushButton *b = new QPushButton(BuiltinKeyboard::layoutName(i), m_layoutMenu);
             b->setFocusPolicy(Qt::NoFocus);
-            b->setStyleSheet(keyQss());
+            b->setStyleSheet(BuiltinKeyboard::keyQss());
             b->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
             connect(b, &QPushButton::clicked, this, [this, i]() { setLayoutIndex(i); });
             ml->addWidget(b);
