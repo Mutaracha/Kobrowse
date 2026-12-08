@@ -1,5 +1,6 @@
 // Exercise the real settings window against an isolated temporary onboard tree.
 #define KOBROWSE_SETTINGS_TEST
+#include "../src/text_editor_window.h"
 #include "../src/image_viewer_window.h" // independent of the application translation unit
 #include "../src/kobrowse.cc"
 #include "../src/zip_validator.h"
@@ -842,6 +843,25 @@ class SettingsUiTest {
                 "Edit button enters edit mode and keeps line-number gutter visible");
         g_editor->insertEditorText(QString::fromUtf8("Дополнение\n"));
         require(g_editor->m_dirty, "unsaved edit sets dirty state");
+        {
+            QPointer<TextEditorWindow> beforeSleep = g_editor;
+            const QString draft = beforeSleep->m_rawText;
+            SleepViewState state(true);
+            SleepLifecycle life([&state]() { return state; });
+            life.attach(beforeSleep.data(), 0);
+            require(QMetaObject::invokeMethod(&life, "aboutToSleep", Qt::DirectConnection)
+                    && beforeSleep->isHidden() && !beforeSleep->m_nativeActive,
+                    "sleep hides editing overlay and deactivates native input");
+            state.usb = true;
+            require(QMetaObject::invokeMethod(&life, "tryRestore", Qt::DirectConnection)
+                    && beforeSleep->isHidden(), "USB blocks editor wake restoration");
+            state.usb = false;
+            require(QMetaObject::invokeMethod(&life, "tryRestore", Qt::DirectConnection)
+                    && g_editor == beforeSleep && beforeSleep->isVisible() && beforeSleep->m_editMode
+                    && beforeSleep->m_dirty && beforeSleep->m_rawText == draft,
+                    "resume restores the same editor and its unsaved draft");
+        }
+
         g_editor->requestClose();
         require(g_editor->m_confirm->isVisible()
                 && g_editor->m_confirmNo->text() == QString::fromUtf8("Отмена")
@@ -3647,7 +3667,7 @@ public:
             TextDocumentData liveDoc;
             liveDoc.text = QString::fromUtf8("живой предпросмотр");
             TextEditorWindow *liveEditor = new TextEditorWindow(&w, w.m_root, w.m_trash,
-                                                                w.m_root + "/live.txt", liveDoc, false, false, false);
+                                                                w.m_root + "/live.txt", liveDoc, false, false, false, textEditorHost());
             g_editor = liveEditor;
             const int oldDocPx = liveEditor->m_docPx;
             w.m_plusBtns[textFont]->click();
