@@ -7,6 +7,7 @@
 #include <QScrollBar>
 #include <QTextBlock>
 #include <QTextEdit>
+#include <QTextFrame>
 #include <QTextLayout>
 #include <QTimer>
 #include <QtMath>

@@ -13,6 +13,7 @@
 #include <QApplication>
 #include <QInputMethod>
 #include <QTouchEvent>
+#include <QUrl>
 
 struct TextEditorSettings {
     double dpi;

@@ -4,6 +4,8 @@
 #include "builtin_keyboard_layout.h"
 #include <QHBoxLayout>
 #include <QPainter>
+#include <QPainterPath>
+#include <QVariant>
 #include <QPushButton>
 #include <QStyle>
 #include <QVBoxLayout>
