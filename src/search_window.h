@@ -282,7 +282,7 @@ public:
             "QPushButton:pressed{background-color:#000000;color:#FFFFFF;}"
             "QPushButton[locked=\"true\"]{background-color:#000000;color:#FFFFFF;}");
 
-        m_backspaceBtn = new KeyButton(m_inputBar);
+        m_backspaceBtn = new BuiltinKeyboard::KeyButton(m_inputBar);
         m_backspaceBtn->setObjectName(QString::fromUtf8("nameBackspace"));
         m_backspaceBtn->setAccessibleName(QCoreApplication::translate("SearchWindow", "Очистить поле"));
         m_backspaceBtn->setProperty("role", "ClearInput");
@@ -298,7 +298,7 @@ public:
         });
         top->addWidget(m_backspaceBtn);
 
-        m_bookModeBtn = new KeyButton(m_inputBar);
+        m_bookModeBtn = new BuiltinKeyboard::KeyButton(m_inputBar);
         m_bookModeBtn->setObjectName(QString::fromUtf8("searchBookScope"));
         m_bookModeBtn->setAccessibleName(QCoreApplication::translate("SearchWindow", "Область поиска: книги или все файлы"));
         m_bookModeBtn->setProperty("role", "Book");
