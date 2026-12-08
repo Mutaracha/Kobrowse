@@ -84,6 +84,7 @@
 #include "nickel_library.h"
 #include "screenshot_restore.h"
 #include "browser_listing.h"
+#include "browser_pages.h"
 #include "firmware_version.h"
 #include "file_policy.h"
 #include "screenshot_path.h"
@@ -1461,11 +1462,7 @@ public:
             for (int i = 0; i < m_list->topLevelItemCount(); ++i) {
                 QTreeWidgetItem *it = m_list->topLevelItem(i);
                 if (it->data(0, ROLE_PATH).toString() == m_lastMarked) {
-                    for (int page = 0; page + 1 < int(m_pageStarts.size()); ++page)
-                        if (i >= m_pageStarts[page] && i < m_pageStarts[page + 1]) {
-                            if (m_pageIndex != page) { m_pageIndex = page; applyPage(); }
-                            break;
-                        }
+                    if (m_pages.reveal(i)) applyPage();
                     break;
                 }
             }
@@ -2097,13 +2094,13 @@ private:
         m_confirm->show(); m_confirm->raise();
     }
     void updatePageJump() {
-        m_confirmText->setPage(m_pageInput, int(m_pageStarts.size()) - 1);
+        m_confirmText->setPage(m_pageInput, m_pages.count());
     }
     void openPageJump() {
-        if (m_pageStarts.size() <= 2 || m_confirm->isVisible()) return;
+        if (m_pages.count() <= 1 || m_confirm->isVisible()) return;
         if (!m_pagePad)
             m_pagePad = buildPageKeypad(m_confirm, m_confirmYes->font(), m_pageInput, [this]() { updatePageJump(); },
-                                        [this]() { return int(m_pageStarts.size()) - 1; }, confirmationMetrics());
+                                        [this]() { return m_pages.count(); }, confirmationMetrics());
         m_pageInput.clear();
         m_pendingDelete = 12;
         screenTrace("action", "browser", "open-page-keypad");
@@ -2959,7 +2956,7 @@ private:
     void confirmDeletion() {
         const int action = m_pendingDelete;
         const int page = action == 12 ? m_pageInput.toInt() : 0;
-        if (action == 12 && (page < 1 || page >= int(m_pageStarts.size()))) return;
+        if (action == 12 && (page < 1 || page > m_pages.count())) return;
         m_pendingDelete = 0;
         m_confirm->hide(); m_pickerShade->hide();
         if (action == 13) {
@@ -2969,7 +2966,7 @@ private:
             return;
         }
         if (action == 12) {
-            m_pageIndex = page - 1;
+            m_pages.select(page - 1);
             applyPage();
             return;
         }
@@ -3163,7 +3160,7 @@ private:
         m_emptyTrashButton->setVisible(viewState.showEmptyTrashButton);
         m_deviceStatus->refresh();
         m_pathLabel->setPath(m_root, m_path);
-        m_fileCount = 0; m_dirCount = 0; m_pageIndex = 0; m_pageStarts.clear();
+        m_fileCount = 0; m_dirCount = 0; m_pages = BrowserPages();
         m_list->clear();
         updateActions();
 
@@ -3249,25 +3246,20 @@ private:
 
     void recalculatePages() {
         if (!m_list || !m_list->isVisible() || m_list->viewport()->height() <= 1) return;
-        const int anchor = m_pageStarts.empty() ? 0 : m_pageStarts[std::min(m_pageIndex, int(m_pageStarts.size()) - 2)];
         const int available = m_list->viewport()->height();
         m_fileDelegate->setMaxRowHeight(available);
         std::vector<int> heights;
         const QStyleOptionViewItem option;
         for (int i = 0; i < m_list->topLevelItemCount(); ++i)
             heights.push_back(m_fileDelegate->sizeHint(option, m_list->model()->index(i, 0)).height());
-        m_pageStarts = pageBoundaries(heights, available);
-        m_pageIndex = 0;
-        for (int i = 0; i + 1 < int(m_pageStarts.size()); ++i)
-            if (anchor >= m_pageStarts[i] && anchor < m_pageStarts[i + 1]) { m_pageIndex = i; break; }
+        m_pages.rebuild(heights, available);
         applyPage();
     }
     void applyPage() {
-        if (m_pageStarts.size() < 2) return;
+        if (!m_pages.count()) return;
         if (isVisible() && !g_search && !g_editor && !g_imageViewer)
             screenTrace("action", "browser", "apply-page");
-        m_pageIndex = qBound(0, m_pageIndex, int(m_pageStarts.size()) - 2);
-        const int begin = m_pageStarts[m_pageIndex], end = m_pageStarts[m_pageIndex + 1];
+        const int begin = m_pages.beginRow(), end = m_pages.endRow();
         for (int i = 0; i < m_list->topLevelItemCount(); ++i) {
             QTreeWidgetItem *item = m_list->topLevelItem(i);
             const bool hidden = i < begin || i >= end;
@@ -3277,24 +3269,18 @@ private:
         updatePageInfo();
     }
     void turnPage(int direction, bool wrap = false) {
-        if (m_pageStarts.size() < 2 || !direction) return;
-        const int last = int(m_pageStarts.size()) - 2;
-        int next = m_pageIndex + direction;
-        if (wrap && next < 0) next = last;
-        else if (wrap && next > last) next = 0;
-        else next = qBound(0, next, last);
-        if (next != m_pageIndex) { m_pageIndex = next; applyPage(); }
+        if (m_pages.turn(direction, wrap)) applyPage();
     }
     void updatePageInfo() {
         if (!m_pageLabel || !m_countLabel || !m_prev || !m_next) return;
-        const int total = qMax(1, int(m_pageStarts.size()) - 1);
-        m_prev->setEnabled(m_pageIndex > 0); m_next->setEnabled(m_pageIndex + 1 < total);
+        const int total = qMax(1, m_pages.count());
+        m_prev->setEnabled(m_pages.index() > 0); m_next->setEnabled(m_pages.index() + 1 < total);
         const QFontMetrics pageFont(m_pageLabel->font());
         int digitWidth = 0;
         for (char digit = '0'; digit <= '9'; ++digit) digitWidth = qMax(digitWidth, pageFont.width(QLatin1Char(digit)));
         const int digits = QString::number(total).size();
         m_pageLabel->setFixedWidth(2 * digits * digitWidth + pageFont.width(u8(" / ")) + 2);
-        m_pageLabel->setText(u8("%1 / %2").arg(m_pageIndex + 1).arg(total));
+        m_pageLabel->setText(u8("%1 / %2").arg(m_pages.index() + 1).arg(total));
         m_countLabel->setCounts(m_fileCount, m_dirCount);
     }
 
@@ -4086,8 +4072,7 @@ private:
     }
 
     QString       m_root, m_trash, m_path, m_trashReturn, m_pendingZip, m_pendingRescanBook, m_pendingOpenAsText;
-    std::vector<int> m_pageStarts;
-    int m_pageIndex = 0;
+    BrowserPages m_pages;
     RowDelegate *m_fileDelegate = nullptr;
     QFrame *m_footerLine = nullptr;
     bool          m_showHidden;

@@ -214,9 +214,9 @@ class SettingsUiTest {
         require(!w.m_operationInfo->isVisible(), "tap closes report");
     }
     static void testFooter(KobrowseWindow &w) {
-        const std::vector<int> originalPages = w.m_pageStarts;
-        const int originalIndex = w.m_pageIndex, oldFiles = w.m_fileCount, oldDirs = w.m_dirCount;
-        w.m_pageStarts.assign(13, 0); w.m_pageIndex = 0; w.m_fileCount = 1; w.m_dirCount = 9;
+        const BrowserPages originalPages = w.m_pages;
+        const int oldFiles = w.m_fileCount, oldDirs = w.m_dirCount;
+        w.m_pages = BrowserPages(std::vector<int>(13, 0)); w.m_fileCount = 1; w.m_dirCount = 9;
         w.updatePageInfo(); QApplication::processEvents();
         require(w.m_countLabel->height() >= QFontMetrics(w.m_countLabel->font()).lineSpacing() * 2,
                 "footer counters have room for both lines");
@@ -227,7 +227,7 @@ class SettingsUiTest {
                 "page counter sits between previous and next navigation buttons");
         const int pageX = w.m_pageLabel->x(), pageWidth = w.m_pageLabel->width();
         const int countX = w.m_countLabel->x(), countWidth = w.m_countLabel->width();
-        w.m_pageIndex = 9; w.m_fileCount = 999; w.m_dirCount = 99;
+        w.m_pages.select(9); w.m_fileCount = 999; w.m_dirCount = 99;
         w.updatePageInfo(); QApplication::processEvents();
         require(w.m_pageLabel->x() == pageX && w.m_pageLabel->width() == pageWidth, "page indicator stays fixed");
         require(w.m_countLabel->x() == countX && w.m_countLabel->width() == countWidth, "three-digit count table stays fixed");
@@ -250,12 +250,12 @@ class SettingsUiTest {
         require(w.m_confirmYes->isEnabled() && w.m_pageInput == QString::fromLatin1("2"),
                 "numeric keypad accepts a valid page");
         w.m_confirmYes->click();
-        require(!w.m_confirm->isVisible() && w.m_pageIndex == 1, "confirm jumps to page two");
-        w.m_pageStarts.assign(2, 0); w.m_pageIndex = 0;
+        require(!w.m_confirm->isVisible() && w.m_pages.index() == 1, "confirm jumps to page two");
+        w.m_pages = BrowserPages(std::vector<int>(2, 0));
         w.updatePageInfo();
         w.m_pageLabel->click();
         require(!w.m_confirm->isVisible(), "single page counter does not open numeric card");
-        w.m_pageStarts = originalPages; w.m_pageIndex = originalIndex;
+        w.m_pages = originalPages;
         w.m_fileCount = oldFiles; w.m_dirCount = oldDirs; w.updatePageInfo();
         // Сообщение не исчезает само: его снимает только новое касание.
         w.showMessage(QString::fromUtf8("Проверка колонтитула"));
@@ -306,23 +306,23 @@ class SettingsUiTest {
         }
         const QString originalPath = w.m_path;
         w.m_path = folder; w.load(); QApplication::processEvents();
-        const int last = int(w.m_pageStarts.size()) - 2;
-        require(last > 0 && w.m_pageIndex == 0 && !w.m_prev->isEnabled(), "fixture has multiple pages");
-        w.turnPage(-1); require(w.m_pageIndex == 0, "previous button does not wrap");
+        const int last = w.m_pages.count() - 1;
+        require(last > 0 && w.m_pages.index() == 0 && !w.m_prev->isEnabled(), "fixture has multiple pages");
+        w.turnPage(-1); require(w.m_pages.index() == 0, "previous button does not wrap");
         const QPoint start = w.m_list->viewport()->mapTo(&w, w.m_list->viewport()->rect().center());
         touch(w, QEvent::TouchBegin, start);
         touch(w, QEvent::TouchUpdate, start + QPoint(0, 100));
         touch(w, QEvent::TouchEnd, start + QPoint(0, 100));
-        require(w.m_pageIndex == last && !w.m_next->isEnabled(), "downward swipe wraps first to last");
-        w.turnPage(1); require(w.m_pageIndex == last, "next button does not wrap");
+        require(w.m_pages.index() == last && !w.m_next->isEnabled(), "downward swipe wraps first to last");
+        w.turnPage(1); require(w.m_pages.index() == last, "next button does not wrap");
         touch(w, QEvent::TouchBegin, start);
         touch(w, QEvent::TouchUpdate, start - QPoint(0, 100));
         touch(w, QEvent::TouchEnd, start - QPoint(0, 100));
-        require(w.m_pageIndex == 0, "upward swipe wraps last to first");
+        require(w.m_pages.index() == 0, "upward swipe wraps last to first");
         touch(w, QEvent::TouchBegin, start, 2);
         touch(w, QEvent::TouchUpdate, start + QPoint(0, 100), 2);
         touch(w, QEvent::TouchEnd, start + QPoint(0, 100), 2);
-        require(w.m_pageIndex == last, "two-finger swipe wraps");
+        require(w.m_pages.index() == last, "two-finger swipe wraps");
         w.m_path = originalPath; w.load(); QApplication::processEvents();
         require(removeTreeNoFollow(w.m_root, folder), "remove isolated page fixtures");
     }
@@ -2728,14 +2728,14 @@ class SettingsUiTest {
         QPoint start = w.m_list->viewport()->mapTo(&w, QPoint(5, w.m_list->viewport()->height() / 2));
         start.setX(1);
         require(start.x() < w.width() * .13, "test starts at physical left edge");
-        const int page = w.m_pageIndex;
+        const int page = w.m_pages.index();
         touch(w, QEvent::TouchBegin, start);
         touch(w, QEvent::TouchUpdate, start - QPoint(0, 100));
         require(fake.begins == 1 && fake.level > 40 && w.m_brightnessTracking, "edge drag adjusts brightness");
         require(w.m_deviceStatus->findChild<QLabel *>("statusBuild")->text().startsWith("#"),
                 "brightness status does not change during drag");
         touch(w, QEvent::TouchEnd, start - QPoint(0, 100));
-        require(fake.saves == 1 && w.m_pageIndex == page && !w.m_brightnessTracking, "release saves without turning page");
+        require(fake.saves == 1 && w.m_pages.index() == page && !w.m_brightnessTracking, "release saves without turning page");
         require(w.m_deviceStatus->findChild<QLabel *>("statusBuild")->text().contains(QString::fromUtf8("Яркость:")),
                 "brightness appears in top status instead of build");
         const int saved = fake.level;
@@ -2749,7 +2749,7 @@ class SettingsUiTest {
         touch(w, QEvent::TouchUpdate, start - QPoint(0, 100));
         touch(w, QEvent::TouchUpdate, start - QPoint(0, 100), 2);
         touch(w, QEvent::TouchEnd, start - QPoint(0, 100));
-        require(fake.cancels == 2 && fake.level == saved && fake.saves == 1 && w.m_pageIndex == page,
+        require(fake.cancels == 2 && fake.level == saved && fake.saves == 1 && w.m_pages.index() == page,
                 "second finger cancels without page turn or save");
         const int begins = fake.begins;
         touch(w, QEvent::TouchBegin, start);
@@ -2761,7 +2761,7 @@ class SettingsUiTest {
         touch(w, QEvent::TouchBegin, start);
         touch(w, QEvent::TouchUpdate, start - QPoint(0, 100));
         touch(w, QEvent::TouchEnd, start - QPoint(0, 100));
-        require(fake.saves == 1 && w.m_pageIndex == page, "unavailable light does not turn page");
+        require(fake.saves == 1 && w.m_pages.index() == page, "unavailable light does not turn page");
         fake.available = true; fake.fail = true;
         touch(w, QEvent::TouchBegin, start);
         touch(w, QEvent::TouchUpdate, start - QPoint(0, 100));
@@ -2860,7 +2860,7 @@ public:
                 && w.m_sortButtons[2]->styleSheet().contains("padding-right:3px"),
                 "date and size headers stand exactly over their values");
         require(LIST_DETAIL_PX == ptToPx(8.5 * .75 - .5), "date and size use three quarters of the default list size minus half a point");
-        require(!w.m_pageStarts.empty() && !w.m_pageTimer.isActive(), "visible load paginates before a deferred repaint");
+        require(w.m_pages.count() > 0 && !w.m_pageTimer.isActive(), "visible load paginates before a deferred repaint");
         for (int n = 1; n < 3; ++n) {
             const QString widest = QString::fromUtf8("↓  ") + (n == 1 ? QString::fromUtf8("Дата") : QString::fromUtf8("Размер"));
             require(QFontMetrics(w.m_sortButtons[n]->font()).width(widest) + 18 <= w.m_sortButtons[n]->width(),
