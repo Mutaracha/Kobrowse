@@ -1,3 +1,4 @@
+#include "../src/screenshot_restore.h"
 #include "../src/config_store.h"
 #include "../src/file_search.h"
 #include "../src/file_policy.h"
@@ -24,6 +25,59 @@
 static void require(bool condition, const char *message) {
     if (!condition) { QTextStream(stderr) << "FAIL: " << message << "\n"; ::exit(1); }
 }
+struct FakeRestoreClock {
+    static qint64 now;
+    qint64 started = 0;
+    void start() { started = now; }
+    void restart() { start(); }
+    qint64 elapsed() const { return now - started; }
+};
+qint64 FakeRestoreClock::now = 0;
+
+static void testScreenshotRestore() {
+    using Restore = ScreenshotRestore<FakeRestoreClock>;
+    Restore restore;
+    bool usb = false, success = true, lastEnabled = false;
+    int calls = 0;
+    const auto tick = [&](int ms, bool hook = true) {
+        FakeRestoreClock::now += ms;
+        return restore.poll(hook, [&]() { return usb; }, [&](bool enabled) {
+            ++calls; lastEnabled = enabled; return success;
+        });
+    };
+    restore.queue();
+    require(!restore.pending() && !restore.redirecting(), "disabled archive ignores a restore request");
+    restore.configure(true);
+    require(restore.pending() && !restore.redirecting(), "configured archive waits for native restoration");
+    tick(3000, false);
+    tick(1); tick(1);
+    usb = true;
+    tick(1);
+    usb = false;
+    tick(1); tick(1);
+    require(calls == 0, "USB resets ready polls and missing hooks do not count");
+    require(tick(1) == Restore::Result::Applied && calls == 1 && lastEnabled && restore.redirecting(),
+            "third ready poll restores archive and enables redirect");
+    restore.queue();
+    require(!restore.redirecting(), "a new native lifecycle immediately suspends redirect");
+    tick(100); tick(100); tick(100);
+    require(calls == 1, "three fast polls do not bypass the minimum delay");
+    success = false;
+    for (int i = 0; i < 8; ++i) {
+        auto result = tick(2000);
+        require(result == (i == 7 ? Restore::Result::Exhausted : Restore::Result::Idle), "restore has a bounded retry budget");
+        tick(0); tick(0);
+    }
+    require(calls == 9 && !restore.pending() && !restore.redirecting(), "exhausted retry stays stopped");
+    restore.configure(false);
+    restore.settingsApplied(false);
+    restore.configure(false); // Reloading disabled settings must not cancel a pending native disable.
+    success = true;
+    tick(700, false); tick(700, false);
+    require(tick(700, false) == Restore::Result::Applied && calls == 10 && !lastEnabled && !restore.redirecting(),
+            "retry can disable native screenshots even without a path hook");
+}
+
 static void writeFile(const QString &path, const QByteArray &data) {
     QFile f(path);
     require(f.open(QIODevice::WriteOnly), "create fixture");
@@ -104,6 +158,7 @@ static bool contains(const QFileInfoList &entries, const QString &name) {
     return false;
 }
 int main(int argc, char **argv) {
+    testScreenshotRestore();
     QCoreApplication app(argc, argv);
     testTrashViewState();
     birthFixtureMode = 0;

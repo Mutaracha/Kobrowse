@@ -82,6 +82,7 @@
 #include "sleep_lifecycle.h"
 #include "usb_lifecycle.h"
 #include "nickel_library.h"
+#include "screenshot_restore.h"
 #include "firmware_version.h"
 #include "file_policy.h"
 #include "screenshot_path.h"
@@ -154,18 +155,8 @@ static int     SEARCH_LIST_PX = 42;
 static QString SEARCH_LIST_FONT;
 static bool    SHOW_HIDDEN = true, TRASH_ENABLED = true, ALLOW_ADDS = false, OPEN_BOOKS = true;
 static bool    USE_NATIVE_KEYBOARD = true;
-static std::atomic<bool> g_redirectScreenshots(false);
-static bool g_screenshotsRequested = false, g_screenshotRestorePending = false;
+static ScreenshotRestore<> g_screenshotRestore;
 static bool g_screenshotConfigPending = false;
-static int g_screenshotReadyTicks = 0, g_screenshotRestoreAttempts = 0;
-static QElapsedTimer g_screenshotRestoreDelay;
-static void queueScreenshotRestore() {
-    if (!g_screenshotsRequested) return;
-    g_screenshotRestorePending = true;
-    g_screenshotReadyTicks = g_screenshotRestoreAttempts = 0;
-    g_screenshotRestoreDelay.restart();
-    g_redirectScreenshots.store(false);
-}
 static QString (*g_originalScreenshotPath)(void *) = nullptr;
 static bool    HIDE_KOBO_IMAGES = true, HIDE_KOBO_TEXT = true, HIDE_KOBO_DOTFILES = true;
 
@@ -397,14 +388,7 @@ static void loadConfig() {
     HIDE_KOBO_IMAGES = num("hide_kobo_images", 1, 0, 1) != 0;
     HIDE_KOBO_TEXT = num("hide_kobo_text", 1, 0, 1) != 0;
     const bool requested = num("archive_screenshots", 0, 0, 1) != 0;
-    if (requested && !g_screenshotsRequested) {
-        g_screenshotsRequested = true;
-        queueScreenshotRestore();
-    } else if (!requested) {
-        if (g_screenshotsRequested) g_screenshotRestorePending = false;
-        g_screenshotsRequested = false;
-        g_redirectScreenshots.store(false);
-    }
+    g_screenshotRestore.configure(requested);
     USE_NATIVE_KEYBOARD = num("use_native_keyboard", 1, 0, 1) != 0;
     HIDE_KOBO_DOTFILES = num("hide_kobo_dotfiles", 1, 0, 1) != 0;
     setNickelIndexFilterOptions(HIDE_KOBO_IMAGES, HIDE_KOBO_TEXT, HIDE_KOBO_DOTFILES);
@@ -1064,7 +1048,7 @@ static SearchHost searchHost() {
                     u8(KOBROWSE_ROOT), LIST_FONT, SEARCH_LIST_FONT, confirmationMetrics()};
         },
         avenirFont, chromeStyle, g_keyboardSession,
-        []() { return g_redirectScreenshots.load(); },
+        []() { return g_screenshotRestore.redirecting(); },
         []() { return g_usbClosingWindows.load(); },
         []() { return g_screenLoggingEnabled.load(); },
         [](QWidget *window) { if (g_search == window) g_search = nullptr; },
@@ -1118,7 +1102,7 @@ static TextEditorHost textEditorHost() {
                     KEY_FONT_PX, FUNC_PX, USE_NATIVE_KEYBOARD, KEY_FONT_SET, FUNC_FONT_SET, LIST_FONT, confirmationMetrics()};
         },
         avenirFont, sansFont, georgiaFont, chromeStyle, g_keyboardSession,
-        []() { return g_redirectScreenshots.load(); },
+        []() { return g_screenshotRestore.redirecting(); },
         []() { return g_usbClosingWindows.load(); },
         []() { return g_screenLoggingEnabled.load(); },
         [](QWidget *editor) { if (g_editor.data() == editor) g_editor.clear(); },
@@ -1316,7 +1300,7 @@ public:
         lay->setSpacing(qMax(4, GAP / 2));
 
         m_deviceStatus = new DeviceStatusBar(this, u8("/sys/class/power_supply"), m_root);
-        m_deviceStatus->setScreenshotProvider([]() { return g_redirectScreenshots.load(); });
+        m_deviceStatus->setScreenshotProvider([]() { return g_screenshotRestore.redirecting(); });
         QFont statusFont = avenirFont();
         statusFont.setPixelSize(qMax(12, qRound(26 * SCREEN_DPI / 300.0)));
         m_deviceStatus->setStatusFont(statusFont);
@@ -4075,15 +4059,10 @@ private:
         const bool homeResetFailed = m_resetHomeDraft && !resetHomeFolder(m_root, u8(KOBROWSE_HOME));
         loadConfig();
         if (screenshotChange >= 0) {
-            const bool enabled = g_screenshotsRequested;
+            const bool enabled = g_screenshotRestore.requested();
             const bool applied = !usbPluggedInViewVisible() && (!enabled || g_originalScreenshotPath)
                 && setNativeScreenshotsEnabled(enabled);
-            g_redirectScreenshots.store(enabled && applied);
-            g_screenshotRestorePending = !applied;
-            if (!applied) {
-                g_screenshotReadyTicks = g_screenshotRestoreAttempts = 0;
-                g_screenshotRestoreDelay.restart();
-            }
+            g_screenshotRestore.settingsApplied(applied);
         }
         if (m_deviceStatus) m_deviceStatus->refresh();
         m_nativeBrightness.setLogger(isGeneralLoggingEnabled()
@@ -4101,7 +4080,7 @@ private:
         m_resetHomeDraft = false; updateHomeDraft();
         clearSelection(); load();
         klog(u8("settings applied"));
-        if (screenshotChange >= 0 && g_screenshotRestorePending)
+        if (screenshotChange >= 0 && g_screenshotRestore.pending())
             showMessage(KobrowseUi::screenshotUnavailable());
         if (homeResetFailed) {
             errlog(u8("settings home reset failed"));
@@ -4269,8 +4248,8 @@ static UsbLifecycle *ensureUsbLifecycle() {
                 if (g_win) g_win->close();
             },
             [](const QString &message) { klog(message); },
-            []() { queueScreenshotRestore(); },
-            []() { return g_screenshotRestorePending; }
+            []() { g_screenshotRestore.queue(); },
+            []() { return g_screenshotRestore.pending(); }
         };
         g_usbLifecycle = new UsbLifecycle(host, g_usbClosingWindows, QCoreApplication::instance());
     }
@@ -4305,7 +4284,7 @@ static void initSleepLifecycle() {
     // Пробуждение отмечается даже без окон: иначе сон виден только началом, и
     // по журналу не сказать, сколько устройство проспало посреди работы Kobalt.
     g_sleepLifecycle->woke = []() {
-        if (!g_redirectScreenshots.load()) queueScreenshotRestore();
+        if (!g_screenshotRestore.redirecting()) g_screenshotRestore.queue();
         if (isSleepLoggingEnabled())
             sleeplog(u8("sleep: resumed; slots=%1; %2").arg(describeCanSuspendSlots()).arg(standbyState()));
     };
@@ -4574,7 +4553,7 @@ static void kobrowse_font_diag() {
 static int g_sleepBindTicks = 0;
 static void checkKobrowseTriggers() {
     if (g_win || g_search || g_editor || g_imageViewer
-        || (g_screenshotsRequested && (!g_usbLifecycle || !g_usbLifecycle->managersBound()))) setupLifecycleSignals();
+        || (g_screenshotRestore.requested() && (!g_usbLifecycle || !g_usbLifecycle->managersBound()))) setupLifecycleSignals();
     if (g_sleepLifecycle) {
         if (g_win || g_search || g_editor || g_imageViewer) {
             if (!g_sleepLifecycle->connected()) tryBindSleepLifecycle(false);
@@ -4705,28 +4684,19 @@ static int kobrowse_init() {
         if (g_screenshotConfigPending && !usbPluggedInViewVisible()) {
             g_screenshotConfigPending = false;
             QJsonObject config;
-            if (!g_screenshotsRequested && configRead(config, true)
+            if (!g_screenshotRestore.requested() && configRead(config, true)
                 && configOptionEnabledDefault(config, u8("archive_screenshots"), false)) {
-                g_screenshotsRequested = true;
-                queueScreenshotRestore();
+                g_screenshotRestore.configure(true);
             }
         }
-        if (!g_screenshotRestorePending || (g_screenshotsRequested && !g_originalScreenshotPath)) return;
-        if (usbPluggedInViewVisible()) { g_screenshotReadyTicks = 0; return; }
-        // Wait for several consecutive polls after USB/startup, then retry
-        // only on a bounded cadence if Nickel is not yet ready.
-        if (++g_screenshotReadyTicks < 3 || g_screenshotRestoreDelay.elapsed() < 2000) return;
-        g_screenshotReadyTicks = 0;
-        g_screenshotRestoreDelay.restart();
-        if (setNativeScreenshotsEnabled(g_screenshotsRequested)) {
-            g_screenshotRestorePending = false;
-            g_redirectScreenshots.store(g_screenshotsRequested);
+        const auto result = g_screenshotRestore.poll(g_originalScreenshotPath != nullptr,
+                                                     usbPluggedInViewVisible, setNativeScreenshotsEnabled);
+        if (result == ScreenshotRestore<>::Result::Applied) {
             for (QWidget *widget : QApplication::allWidgets()) {
                 if (widget->objectName() != QLatin1String("kobrowseDeviceStatus")) continue;
                 if (auto status = dynamic_cast<DeviceStatusBar *>(widget)) status->refreshScreenshot();
             }
-        } else if (++g_screenshotRestoreAttempts >= 8) {
-            g_screenshotRestorePending = false;
+        } else if (result == ScreenshotRestore<>::Result::Exhausted) {
             klog(KobrowseUi::screenshotUnavailable());
         }
     });
@@ -4939,7 +4909,7 @@ static struct nh_info kobrowse_info = {
 // counter; Nickel checks existence and saves using the returned path.
 extern "C" __attribute__((visibility("default"))) QString kobrowse_screenshot_path(void *maker) {
     const QString original = g_originalScreenshotPath ? g_originalScreenshotPath(maker) : QString();
-    return screenshotPathInFolder(original, u8(KOBROWSE_ROOT), g_redirectScreenshots.load());
+    return screenshotPathInFolder(original, u8(KOBROWSE_ROOT), g_screenshotRestore.redirecting());
 }
 
 static struct nh_hook kobrowse_hook[] = {
