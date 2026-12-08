@@ -2,6 +2,7 @@
 #define KOBROWSE_NICKEL_LIBRARY_H
 
 #include <QAction>
+#include <QCoreApplication>
 #include <QStringList>
 #include <QTimer>
 #include <cstring>
@@ -56,7 +57,7 @@ inline bool open(const QString &path, bool viaKobalt, QString &err, bool *missin
     if (viaKobalt ? !showOrI : !showRdr) missing << (viaKobalt ? QStringLiteral("ReadingViewMixin::showReaderOrInfo") : QStringLiteral("AbstractReadingViewMixin::showReader"));
     if (!viaKobalt && !shNull) missing << QStringLiteral("QArrayData::shared_null");
     if (!missing.isEmpty()) {
-        err = QStringLiteral("Эта прошивка не поддерживает открытие книг из kobrowse");
+        err = QCoreApplication::translate("NickelLibrary", "Эта прошивка не поддерживает открытие книг из kobrowse");
         log(QStringLiteral("nickel-book: private symbols missing: ") + missing.join(QStringLiteral(", ")));
         return false;
     }
@@ -68,7 +69,7 @@ inline bool open(const QString &path, bool viaKobalt, QString &err, bool *missin
     log(QStringLiteral("nickel-book: Device::getCurrentDevice() call"));
     void *dev = getCur();
     if (!dev) {
-        err = QStringLiteral("Nickel: устройство не найдено");
+        err = QCoreApplication::translate("NickelLibrary", "Nickel: устройство не найдено");
         log(QStringLiteral("nickel-book: Device::getCurrentDevice -> null"));
         return false;
     }
@@ -149,12 +150,12 @@ inline void rescan(QObject *wf, void (*syncFn)(QObject *), QObject *parent,
         log(QStringLiteral("nickel-rescan: timed out waiting for doneProcessing"));
         guard->deleteLater();
         if (!suppressFailure() && onFailure)
-            onFailure(QStringLiteral("Превышено время ожидания обновления библиотеки."));
+            onFailure(QCoreApplication::translate("NickelLibrary", "Превышено время ожидания обновления библиотеки."));
     });
     if (!QObject::connect(wf, SIGNAL(doneProcessing()), doneAction, SLOT(trigger()), Qt::QueuedConnection)) {
         log(QStringLiteral("nickel-rescan: failed to connect doneProcessing signal"));
         delete guard;
-        if (onFailure) onFailure(QStringLiteral("Не удалось подписаться на завершение обновления библиотеки."));
+        if (onFailure) onFailure(QCoreApplication::translate("NickelLibrary", "Не удалось подписаться на завершение обновления библиотеки."));
         return;
     }
     timeout->start();

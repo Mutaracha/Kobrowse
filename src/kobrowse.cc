@@ -83,6 +83,7 @@
 #include "usb_lifecycle.h"
 #include "nickel_library.h"
 #include "screenshot_restore.h"
+#include "browser_listing.h"
 #include "firmware_version.h"
 #include "file_policy.h"
 #include "screenshot_path.h"
@@ -934,10 +935,10 @@ template <typename T> static T nsym(const char *n) { return reinterpret_cast<T>(
 
 static bool bookOpenAllowed() { return OPEN_BOOKS; }
 static QString bookOpenDenial() {
-    return bookOpenAllowed() ? QString() : u8("Открытие книг выключено в настройках");
+    return bookOpenAllowed() ? QString() : QCoreApplication::translate("NickelLibrary", "Открытие книг выключено в настройках");
 }
 static QString bookNotInLibraryMessage() {
-    return u8("Книги нет в библиотеке Nickel. Обновите библиотеку устройства.");
+    return QCoreApplication::translate("NickelLibrary", "Книги нет в библиотеке Nickel. Обновите библиотеку устройства.");
 }
 #ifdef KOBROWSE_SETTINGS_TEST
 static std::function<bool(const QString &, bool, QString &)> testBookOpener;
@@ -949,7 +950,7 @@ static bool openBook(const QString &path, bool viaKobalt, QString &err, bool *mi
     err = bookOpenDenial();
     if (!err.isEmpty()) { klog(u8("nickel-book: open refused by settings")); return false; }
     if (!safeLocalPath(u8(KOBROWSE_ROOT), path) || !QFileInfo(path).isFile()) {
-        err = u8("Ссылка или файл вне накопителя недоступен");
+        err = QCoreApplication::translate("NickelLibrary", "Ссылка или файл вне накопителя недоступен");
         klog(u8("nickel-book: open refused; path is not a regular local file"));
         return false;
     }
@@ -973,7 +974,7 @@ static void runLibraryRescan(const std::function<void()> &onComplete = std::func
     if (testLibraryRescanner) {
         QString rescanErr;
         if (!testLibraryRescanner(onComplete ? onComplete : std::function<void()>([]() {}), rescanErr)) {
-            if (onFailure) onFailure(rescanErr.isEmpty() ? u8("Не удалось обновить библиотеку устройства.") : rescanErr);
+            if (onFailure) onFailure(rescanErr.isEmpty() ? QCoreApplication::translate("NickelLibrary", "Не удалось обновить библиотеку устройства.") : rescanErr);
         }
         return;
     }
@@ -982,13 +983,13 @@ static void runLibraryRescan(const std::function<void()> &onComplete = std::func
     auto syncFn = nsym<void (*)(QObject *)>("_ZN19PlugWorkflowManager4syncEv");
     if (!getWf || !syncFn) {
         klog(u8("nickel-rescan: PlugWorkflowManager symbols missing"));
-        if (onFailure) onFailure(u8("Эта прошивка не поддерживает обновление библиотеки из Kobrowse."));
+        if (onFailure) onFailure(QCoreApplication::translate("NickelLibrary", "Эта прошивка не поддерживает обновление библиотеки из Kobrowse."));
         return;
     }
     QObject *wf = getWf();
     if (!wf) {
         klog(u8("nickel-rescan: PlugWorkflowManager::sharedInstance -> null"));
-        if (onFailure) onFailure(u8("Не удалось запустить обновление библиотеки устройства."));
+        if (onFailure) onFailure(QCoreApplication::translate("NickelLibrary", "Не удалось запустить обновление библиотеки устройства."));
         return;
     }
     NickelLibrary::rescan(wf, syncFn, QCoreApplication::instance(),
@@ -3131,17 +3132,14 @@ private:
         showMessage(message);
     }
 
-    static QDateTime trashListDate(const QFileInfo &entry) {
-        const QDateTime deletion = legacyTrashDeletionTime(entry.fileName());
-        return deletion.isValid() ? deletion : entry.lastModified();
-    }
-
     void updateSortHeader() {
         const BrowserSort sort = inTrashView() ? m_trashSort : m_sort;
         const bool ascending = inTrashView() ? m_trashSortAscending : m_sortAscending;
-        const char *labels[] = { "Название", "Дата", "Размер" };
+        const QString labels[] = {QCoreApplication::translate("BrowserListing", "Название"),
+            QCoreApplication::translate("BrowserListing", "Дата"),
+            QCoreApplication::translate("BrowserListing", "Размер")};
         for (int n = 0; n < m_sortButtons.size(); ++n)
-            m_sortButtons[n]->setText((n == int(sort) ? (ascending ? u8("↑  ") : u8("↓  ")) : QString()) + u8(labels[n]));
+            m_sortButtons[n]->setText((n == int(sort) ? (ascending ? u8("↑  ") : u8("↓  ")) : QString()) + labels[n]);
     }
     void setSort(BrowserSort column) {
         BrowserSort &sort = inTrashView() ? m_trashSort : m_sort;
@@ -3169,34 +3167,24 @@ private:
         m_list->clear();
         updateActions();
 
-        QDir dir(m_path);
-        if (!dir.isReadable()) {
-            new QTreeWidgetItem(m_list, QStringList() << u8("Нет доступа к папке"));
+        const auto listing = BrowserListing::read(m_path, {m_root, m_trash, m_showHidden, ALLOW_ADDS, m_allowKobo,
+            inTrashView() ? m_trashSort : m_sort, inTrashView() ? m_trashSortAscending : m_sortAscending});
+        if (!listing.readable) {
+            new QTreeWidgetItem(m_list, QStringList() << QCoreApplication::translate("BrowserListing", "Нет доступа к папке"));
             m_pageTimer.start(0);
             return;
         }
 
-        // Папки сверху, по имени без учёта регистра; список читается разом,
-        // дескрипторы на /mnt/onboard не удерживаются (важно для USB-режима)
-        const QFileInfoList qtEntries = browserQtEntries(dir, m_showHidden);
-        QFileInfoList entries = completeBrowserEntries(dir, qtEntries, m_showHidden);
-        for (int i = entries.size() - 1; i >= 0; --i)
-            if (hideRootBrowserDirectory(m_root, entries.at(i))
-                || (m_path == m_trash && isTrashMetadataPath(m_trash, entries.at(i).absoluteFilePath())))
-                entries.removeAt(i);
-        sortBrowserEntries(entries, inTrashView() ? m_trashSort : m_sort,
-                           inTrashView() ? m_trashSortAscending : m_sortAscending,
-                           m_path == m_trash ? &trashListDate : nullptr);
         updateSortHeader();
         if (m_path == m_root && !m_rootDiagLogged) {
             m_rootDiagLogged = true;
             bool qtAdds = false, qtDisabled = false, shownAdds = false, shownDisabled = false;
             bool fsAdds = false, fsDisabled = false;
-            for (const QFileInfo &fi : qtEntries) {
+            for (const QFileInfo &fi : listing.qtEntries) {
                 if (fi.fileName() == u8(".adds")) qtAdds = true;
                 if (fi.fileName() == u8(".disabled")) qtDisabled = true;
             }
-            for (const QFileInfo &fi : entries) {
+            for (const QFileInfo &fi : listing.sortedEntries) {
                 if (fi.fileName() == u8(".adds")) shownAdds = true;
                 if (fi.fileName() == u8(".disabled")) shownDisabled = true;
             }
@@ -3220,28 +3208,27 @@ private:
 
         if (viewState.showParentRow) {
             QTreeWidgetItem *parent = new QTreeWidgetItem(m_list);
-            parent->setText(0, u8("Родительская папка"));
+            const auto label = QCoreApplication::translate("BrowserListing", "Родительская папка");
+            parent->setText(0, label);
             parent->setData(0, ROLE_DIR, true);
             parent->setData(0, ROLE_PARENT, true);
-            parent->setData(0, ROLE_DETAIL, u8("Родительская папка"));
+            parent->setData(0, ROLE_DETAIL, label);
         }
-        for (const QFileInfo &fi : entries) {
-            if (fi.fileName().endsWith(u8(".kobrowse_tmp"))) continue; // недокопированные файлы не показываем
+        for (const BrowserListing::Row &row : listing.rows) {
+            const QFileInfo &fi = row.file;
             auto *it = new QTreeWidgetItem(m_list);
             const bool isDir = fi.isDir();
             if (isDir) ++m_dirCount; else ++m_fileCount;
             const QString path = fi.absoluteFilePath();
             it->setText(0, fi.fileName()); // имя целиком, с расширением; папки — полужирным
-            const QDateTime displayedDate = m_path == m_trash ? trashListDate(fi) : fi.lastModified();
+            const QDateTime displayedDate = row.date;
             QString detail = displayedDate.toString(u8("dd.MM.yyyy hh:mm"));
             if (!isDir && !fi.isSymLink()) detail += u8("  ·  ") + humanSize(fi.size());
             if (fi.isSymLink()) detail += u8("  ·  → ") + fi.symLinkTarget();
-            const bool readOnly = readOnlyLocalEntry(m_root, m_trash, path, ALLOW_ADDS, m_allowKobo);
-            if (readOnly) detail += u8("  ·  защищено");
-            if (m_path == m_trash) {
-                const QString origin = KobrowseTrashView::restoreOrigin(m_root, m_trash, path);
-                if (!origin.isEmpty()) it->setData(0, ROLE_RESTORE_PATH, formatRestoreRelativePath(QFileInfo(origin).absolutePath(), true));
-            }
+            const bool readOnly = row.readOnly;
+            if (readOnly) detail = QCoreApplication::translate("BrowserListing", "%1  ·  защищено").arg(detail);
+            if (!row.restoreOrigin.isEmpty())
+                it->setData(0, ROLE_RESTORE_PATH, formatRestoreRelativePath(QFileInfo(row.restoreOrigin).absolutePath(), true));
             it->setData(0, ROLE_DETAIL, detail);
             it->setData(0, ROLE_DATE, displayedDate.toString(u8("dd.MM.yy\nhh:mm")));
             it->setData(0, ROLE_SIZE, isDir ? QString() : fi.isSymLink() ? u8("—") : humanSize(fi.size()));

@@ -1,3 +1,4 @@
+#include "../src/browser_listing.h"
 #include "../src/screenshot_restore.h"
 #include "../src/config_store.h"
 #include "../src/file_search.h"
@@ -83,6 +84,28 @@ static void writeFile(const QString &path, const QByteArray &data) {
     require(f.open(QIODevice::WriteOnly), "create fixture");
     require(f.write(data) == data.size(), "write fixture");
 }
+static void testBrowserListing() {
+    QTemporaryDir fixture;
+    require(fixture.isValid(), "browser listing fixture");
+    const auto root = fixture.path();
+    const auto trash = root + "/.kobrowse_trash";
+    require(QDir().mkpath(root + "/Folder") && QDir().mkpath(trash + "/.kobrowse-meta-v1"), "create browser folders");
+    writeFile(root + "/a.txt", "a");
+    writeFile(root + "/z.txt", "zzz");
+    writeFile(root + "/draft.kobrowse_tmp", "not a visible row");
+    writeFile(trash + "/deleted.txt", "trash entry");
+    BrowserListing::Options options{root, trash, true, false, false, SortSize, false};
+    const auto listing = BrowserListing::read(root, options);
+    require(listing.readable && listing.rows.size() == 3, "root model hides trash and incomplete file");
+    require(listing.rows.at(0).file.fileName() == "Folder"
+            && listing.rows.at(1).file.fileName() == "z.txt"
+            && listing.rows.at(2).file.fileName() == "a.txt", "folders first, then size descending");
+    const auto deleted = BrowserListing::read(trash, options);
+    require(deleted.readable && deleted.rows.size() == 1 && deleted.rows.first().file.fileName() == "deleted.txt",
+            "trash model excludes metadata even with hidden entries enabled");
+    require(!BrowserListing::read(root + "/missing", options).readable, "missing directory is distinct from an empty one");
+}
+
 static void testTrashViewState() {
     const QString root = QString::fromLatin1("/mnt/onboard");
     const QString trash = root + QString::fromLatin1("/.kobrowse_trash");
@@ -159,6 +182,7 @@ static bool contains(const QFileInfoList &entries, const QString &name) {
 }
 int main(int argc, char **argv) {
     testScreenshotRestore();
+    testBrowserListing();
     QCoreApplication app(argc, argv);
     testTrashViewState();
     birthFixtureMode = 0;
