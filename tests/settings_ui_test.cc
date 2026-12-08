@@ -1,5 +1,6 @@
 // Exercise the real settings window against an isolated temporary onboard tree.
 #define KOBROWSE_SETTINGS_TEST
+#include "../src/search_window.h"
 #include "../src/text_editor_window.h"
 #include "../src/image_viewer_window.h" // independent of the application translation unit
 #include "../src/kobrowse.cc"
@@ -438,7 +439,7 @@ class SettingsUiTest {
         QString error;
         require(!openBook(filePath, true, error) && calls == 0 && error.contains(QString::fromUtf8("выключено")),
                 "central open gateway cannot bypass disabled open_books");
-        SearchWindow *search = new SearchWindow(&w); search->resize(768, 1024); search->show(); QApplication::processEvents();
+        SearchWindow *search = new SearchWindow(&w, searchHost()); search->resize(768, 1024); search->show(); QApplication::processEvents();
         search->m_paths << filePath;
         QTreeWidgetItem *result = new QTreeWidgetItem(search->m_list, QStringList() << "book-policy-fixture");
         search->openResult(result);
@@ -457,7 +458,7 @@ class SettingsUiTest {
         const bool savedMode = OPEN_BOOKS; OPEN_BOOKS = true;
         testBookOpener = [](const QString &, bool, QString &) { return true; };
         KobrowseWindow *browser = new KobrowseWindow(&host); g_win = browser; browser->show();
-        SearchWindow *search = new SearchWindow(&host); g_search = search; search->show();
+        SearchWindow *search = new SearchWindow(&host, searchHost()); g_search = search; search->show();
         QPointer<KobrowseWindow> browserGuard(browser); QPointer<SearchWindow> searchGuard(search);
         search->m_paths << path;
         QTreeWidgetItem *item = new QTreeWidgetItem(search->m_list, QStringList() << "handoff");
@@ -562,7 +563,7 @@ class SettingsUiTest {
         // 2. SearchWindow stacked above KobrowseWindow: hides both during rescan, restores or closes both.
         indexed = false;
         browser = new KobrowseWindow(&host); g_win = browser; browser->resize(768, 1024); browser->show();
-        SearchWindow *search = new SearchWindow(&host); g_search = search; search->resize(768, 1024); search->show();
+        SearchWindow *search = new SearchWindow(&host, searchHost()); g_search = search; search->resize(768, 1024); search->show();
         QApplication::processEvents();
         browserGuard = browser;
         QPointer<SearchWindow> searchGuard(search);
@@ -1318,7 +1319,7 @@ class SettingsUiTest {
 
         const bool savedShowHidden = SHOW_HIDDEN;
         SHOW_HIDDEN = true;
-        SearchWindow *search = new SearchWindow(&host);
+        SearchWindow *search = new SearchWindow(&host, searchHost());
         g_search = search;
         search->resize(768, 1024);
         search->show();
@@ -1416,7 +1417,7 @@ class SettingsUiTest {
 
         browser->m_path = root;
         browser->load();
-        search = new SearchWindow(&host);
+        search = new SearchWindow(&host, searchHost());
         g_search = search;
         search->resize(768, 1024);
         search->show();
@@ -1436,7 +1437,7 @@ class SettingsUiTest {
 
         browser->m_path = root;
         browser->load();
-        search = new SearchWindow(&host);
+        search = new SearchWindow(&host, searchHost());
         g_search = search;
         search->resize(768, 1024);
         search->show();
@@ -1465,7 +1466,7 @@ class SettingsUiTest {
             }
             browser->m_path = root;
             browser->load();
-            search = new SearchWindow(&host);
+            search = new SearchWindow(&host, searchHost());
             g_search = search;
             search->resize(768, 1024);
             search->show();
@@ -1659,7 +1660,7 @@ class SettingsUiTest {
         SleepLifecycle life([&state]() { return state; });
         int work = 0, cancelled = 0;
         KobrowseWindow *browser = new KobrowseWindow(&host); g_win = browser; browser->show();
-        SearchWindow *search = new SearchWindow(&host); g_search = search;
+        SearchWindow *search = new SearchWindow(&host, searchHost()); g_search = search;
         search->startRename("test", [](const QString &) { return QString(); }, "Rename", "OK", [&cancelled]() { ++cancelled; });
         search->resize(768, 1024); search->show();
         life.attach(browser, 0); life.attach(search, 1);
@@ -1677,7 +1678,7 @@ class SettingsUiTest {
         require(!life.pending(), "closed windows are not resurrected by sleep lifecycle");
 
         browser = new KobrowseWindow(&host); g_win = browser; browser->show();
-        search = new SearchWindow(&host); g_search = search; search->show();
+        search = new SearchWindow(&host, searchHost()); g_search = search; search->show();
         life.attach(browser, 0); life.attach(search, 1);
         browserGuard = browser; searchGuard = search;
         require(QMetaObject::invokeMethod(&life, "aboutToSleep", Qt::DirectConnection), "simulate sleep before USB closure");
@@ -2942,7 +2943,7 @@ public:
         require(w.m_path == pathBeforeSleep, "hide and restore preserves browsing state");
         // The public input-method probe must retain the built-in keyboard when
         // offscreen Qt has no visible input method, without losing text/cursor.
-        SearchWindow *input = new SearchWindow(&w);
+        SearchWindow *input = new SearchWindow(&w, searchHost());
         int submits = 0;
         input->startRename(QString::fromUtf8("Имя"), [&submits](const QString &value) -> QString {
             ++submits; return value == QString::fromUtf8("Тест") ? QString::fromUtf8("Проверка") : QString::fromUtf8("Ошибка");
@@ -3316,7 +3317,7 @@ public:
             // Открытое окно поиска при сигнале USB синхронно сбрасывает нативную
             // клавиатуру до DeferredDelete и не пишет в kobrowse.log во время umount.
             QWidget usbHost; usbHost.resize(768, 1024); usbHost.show();
-            SearchWindow *usbSearch = new SearchWindow(&usbHost);
+            SearchWindow *usbSearch = new SearchWindow(&usbHost, searchHost());
             g_search = usbSearch;
             usbSearch->show(); QApplication::processEvents();
             QPointer<SearchWindow> searchGuard(usbSearch);
