@@ -3171,15 +3171,16 @@ public:
         require(QFile::remove(previewPath), "remove trash text fixture");
         w.m_marked.insert(trashBook); w.m_selectionOrder << trashBook;
         w.m_menuRequested = true; w.updateActions();
-        bool hasRestore = false, hasDelete = false, hasForbiddenInTrash = false;
+        bool hasRestore = false, hasDelete = false, hasInfo = false, hasForbiddenInTrash = false;
         for (int i = 0; i < w.m_actions->topLevelItemCount(); ++i) {
             const int act = w.m_actions->topLevelItem(i)->data(0, Qt::UserRole).toInt();
             if (!(w.m_actions->topLevelItem(i)->flags() & Qt::ItemIsEnabled)) continue;
             if (act == KobrowseWindow::ActRestore) hasRestore = true;
             else if (act == KobrowseWindow::ActDelete) hasDelete = true;
+            else if (act == KobrowseWindow::ActTrashInfo) hasInfo = true;
             else if (act != KobrowseWindow::ActClose) hasForbiddenInTrash = true;
         }
-        require(hasRestore && hasDelete && !hasForbiddenInTrash,
+        require(hasRestore && hasDelete && hasInfo && !hasForbiddenInTrash,
                 "trash context menu hides cut, copy, paste, zip, rename, mkdir, and home");
         w.toClipboard(false);
         require(w.m_clip == (QStringList() << outsideClipFile),
