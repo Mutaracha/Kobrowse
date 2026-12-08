@@ -8427,13 +8427,13 @@ static struct nh_info kobrowse_info = {
 // A C-linkage symbol with the same C++ QString return ABI and explicit this
 // argument as ScreenshotMaker::fileName(). The native function still owns the
 // counter; Nickel checks existence and saves using the returned path.
-extern "C" __attribute__((visibility("default"))) QString .kobrowse_screenshot_path(void *maker) {
+extern "C" __attribute__((visibility("default"))) QString kobrowse_screenshot_path(void *maker) {
     const QString original = g_originalScreenshotPath ? g_originalScreenshotPath(maker) : QString();
     return screenshotPathInFolder(original, u8(KOBROWSE_ROOT), g_redirectScreenshots.load());
 }
 
 static struct nh_hook kobrowse_hook[] = {
-    { .sym = "_ZN15ScreenshotMaker8fileNameEv", .sym_new = ".kobrowse_screenshot_path",
+    { .sym = "_ZN15ScreenshotMaker8fileNameEv", .sym_new = "kobrowse_screenshot_path",
       .lib = "libnickel.so.1.0.0", .out = nh_symoutptr(g_originalScreenshotPath),
       .desc = "Optional native screenshot directory", .optional = true },
     {0},
