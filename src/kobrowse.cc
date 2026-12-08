@@ -4210,18 +4210,13 @@ public:
         m_titleLabel = new PlainLabel(m_fileName, m_topBar);
         m_titleLabel->setObjectName(u8("imageViewerTitle"));
         QFont titleFont = georgiaFont();
-        titleFont.setPixelSize(qMax(20, qRound(FONT_MSG * 1.45)));
+        titleFont.setPixelSize(qMax(16, qRound(LIST_PX * .9)));
         titleFont.setLetterSpacing(QFont::AbsoluteSpacing, 0);
         titleFont.setWordSpacing(0);
         titleFont.setStretch(QFont::Unstretched);
         titleFont.setBold(false);
         m_titleLabel->setFont(titleFont);
         m_titleLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-        m_counterLabel = new PlainLabel(QString(), m_topBar);
-        QFont counterFont = titleFont;
-        counterFont.setPixelSize(qMax(16, qRound(titleFont.pixelSize() * .9)));
-        m_counterLabel->setFont(counterFont);
-        topRow->addWidget(m_counterLabel, 0, Qt::AlignVCenter);
         topRow->addWidget(m_titleLabel, 1, Qt::AlignVCenter);
 
         const auto addRotation = [&](int degrees, Icon icon, const QString &name) {
@@ -4429,9 +4424,8 @@ private:
         if (m_titleLabel && m_closeBtn) {
             const int avail = qMax(80, width() - 4 * m_closeBtn->width() - GAP * 4 - 56);
             const QFontMetrics fm(m_titleLabel->font());
-            m_counterLabel->setText(u8("%1 / %2  ·").arg(m_imageIndex + 1).arg(m_images.size()));
-            m_titleLabel->setText(fm.elidedText(m_fileName, Qt::ElideMiddle,
-                                               qMax(0, avail - m_counterLabel->sizeHint().width() - 8)));
+            const QString prefix = u8("%1 / %2  ·  ").arg(m_imageIndex + 1).arg(m_images.size());
+            m_titleLabel->setText(prefix + fm.elidedText(m_fileName, Qt::ElideMiddle, qMax(0, avail - fm.width(prefix))));
         }
     }
 
@@ -4624,7 +4618,7 @@ private:
     QSize m_cachedSize;
     int m_barHeight = 72;
     QWidget *m_topBar = nullptr;
-    PlainLabel *m_titleLabel = nullptr, *m_counterLabel = nullptr;
+    PlainLabel *m_titleLabel = nullptr;
     ChromeButton *m_closeBtn = nullptr;
     QPoint m_pressPos;
     bool m_touchActive = false;

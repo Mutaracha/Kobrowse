@@ -1130,7 +1130,7 @@ class SettingsUiTest {
                     && !g_imageViewer->isTopBarVisible()
                     && g_imageViewer->m_titleLabel != nullptr
                     && g_imageViewer->m_titleLabel->font().family() == QString::fromUtf8("Georgia")
-                    && g_imageViewer->m_counterLabel->text().startsWith(QString::fromUtf8("1 / 3"))
+                    && g_imageViewer->m_titleLabel->text().startsWith(QString::fromUtf8("1 / 3"))
                     && g_imageViewer->m_fileName == QString::fromUtf8("searchable-cover.png")
                     && g_imageViewer->m_closeBtn != nullptr
                     && g_imageViewer->m_closeBtn->objectName() == QString::fromUtf8("closeImageViewer")
@@ -1164,7 +1164,7 @@ class SettingsUiTest {
             };
             swipeImage(-(SWIPE_PX + 10), true);
             require(g_imageViewer->m_path == nextImage && g_imageViewer->isTopBarVisible()
-                    && g_imageViewer->m_counterLabel->text().startsWith(QString::fromUtf8("3 / 3")),
+                    && g_imageViewer->m_titleLabel->text().startsWith(QString::fromUtf8("3 / 3")),
                     "left swipe loads neighbor and updates counter without toggling the top bar");
             swipeImage(-(SWIPE_PX + 10));
             require(g_imageViewer->m_path == nextImage, "last image does not wrap");
@@ -2951,13 +2951,16 @@ public:
             if (button->text() == QString::fromUtf8("т"))
                 require(!button->property("holdDigit").isValid(), "т has no hard-sign shortcut");
         }
-        require(softSign && softSign->property("holdDigit").toString() == QString::fromUtf8("Ъ"),
+        require(softSign && softSign->property("holdDigit").toString() == QString::fromUtf8("ъ"),
                 "Ъ shortcut belongs to ь, not to the adjacent key");
         for (int shift : {0, 1, 2}) {
             input->m_shift = shift;
+            input->updateKeys();
             input->m_field->setText(QString()); input->setCursorPos(0);
             input->onLongPress(softSign);
-            require(input->m_field->text() == QString::fromUtf8("Ъ"), "hard sign stays uppercase in every shift state");
+            const QString expected = QString::fromUtf8(shift ? "Ъ" : "ъ");
+            require(softSign->property("holdDigit").toString() == expected && input->m_field->text() == expected,
+                    "hard sign hint and long press follow the shift state");
         }
         input->m_shift = 0;
         input->updateKeys();

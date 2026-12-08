@@ -300,6 +300,11 @@ inline void updateKeyFaces(const QVector<QPushButton *> &buttons, int index, int
         if (role == "out") {
             const int r = b->property("row").toInt();
             const int idx = b->property("out").toInt();
+            if (b->property("holdDigit").isValid()) {
+                const QString hint = keyboardHoldDigit(index, r, idx);
+                b->setProperty("holdDigit", shift ? hint.toUpper() : hint);
+                b->update();
+            }
             const QString s = L.outputs[level][r];
             b->setText(idx < s.length() ? (s.at(idx) == QLatin1Char('&') ? QString::fromUtf8("&&") : QString(s.at(idx))) : QString());
         } else if (role == "Ret" && returnAction) {
