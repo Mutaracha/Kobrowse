@@ -81,6 +81,7 @@
 #include "sleep_policy.h"
 #include "sleep_lifecycle.h"
 #include "usb_lifecycle.h"
+#include "nickel_library.h"
 #include "firmware_version.h"
 #include "file_policy.h"
 #include "screenshot_path.h"
@@ -945,19 +946,6 @@ protected:
 };
 
 // ---------- открытие книги и обновление библиотеки через Nickel ----------
-// Функции libnickel вызываются по адресам из dlsym (все методы — с this в r0;
-// возврат объекта по значению — скрытый указатель в r0):
-//   VolumeManager::getById(id, db)          — статический, Volume по значению
-//   Device::getCurrentDevice()              — статический, Device*
-//   Device::getDbName() const               — QString const&
-//   AbstractReadingViewMixin::showReader(this, Volume, QVector<ContentKey>, ctrl, Bookmark)
-//       — 4 аргумента; Kobalt перехватывает вызовы этой функции изнутри libnickel (через PLT),
-//         прямой вызов по адресу из dlsym идёт мимо перехвата → штатная читалка Nickel
-//   ReadingViewMixin::showReaderOrInfo(this, Volume, Bookmark)
-//       — тот же путь, что и тап в библиотеке Nickel → проходит через Kobalt
-//   PlugWorkflowManager::sharedInstance() / PlugWorkflowManager::sync()
-//       — запуск штатной индексации книг с сигналом завершения doneProcessing()
-// this — «пустой» ReadingViewMixin: только указатель на его vtable (_ZTV16ReadingViewMixin + 8).
 template <typename T> static T nsym(const char *n) { return reinterpret_cast<T>(dlsym(RTLD_DEFAULT, n)); }
 
 static bool bookOpenAllowed() { return OPEN_BOOKS; }
@@ -988,86 +976,8 @@ static bool openBook(const QString &path, bool viaKobalt, QString &err, bool *mi
         return ok;
     }
 #endif
-    auto getCur  = nsym<void *(*)()>("_ZN6Device16getCurrentDeviceEv");
-    auto getDb   = nsym<const QString &(*)(void *)>("_ZNK6Device9getDbNameEv");
-    auto getById = nsym<void (*)(void *, const QString &, const QString &)>("_ZN13VolumeManager7getByIdERK7QStringS2_");
-    auto isValid = nsym<bool (*)(void *)>("_ZNK6Volume7isValidEv");
-    auto volDtor = nsym<void (*)(void *)>("_ZN6VolumeD1Ev");
-    auto bmCtor  = nsym<void (*)(void *)>("_ZN8BookmarkC1Ev");
-    auto bmDtor  = nsym<void (*)(void *)>("_ZN8BookmarkD1Ev");
-    auto showRdr = nsym<void (*)(void *, void *, void *, void *, void *)>(
-        "_ZN24AbstractReadingViewMixin10showReaderERK6VolumeRK7QVectorI10ContentKeyEP25AbstractLibraryControllerIS0_ERK8Bookmark");
-    auto showOrI = nsym<void (*)(void *, void *, void *)>("_ZN16ReadingViewMixin16showReaderOrInfoERK6VolumeRK8Bookmark");
-    auto vtRVM   = nsym<char *>("_ZTV16ReadingViewMixin");
-    auto shNull  = nsym<void *>("_ZN10QArrayData11shared_nullE"); // пустой QVector указывает сюда
-    QStringList missing;
-    if (!getCur) missing << u8("Device::getCurrentDevice");
-    if (!getDb) missing << u8("Device::getDbName");
-    if (!getById) missing << u8("VolumeManager::getById");
-    if (!isValid) missing << u8("Volume::isValid");
-    if (!volDtor) missing << u8("Volume destructor");
-    if (!bmCtor) missing << u8("Bookmark constructor");
-    if (!bmDtor) missing << u8("Bookmark destructor");
-    if (!vtRVM) missing << u8("ReadingViewMixin vtable");
-    if (viaKobalt ? !showOrI : !showRdr) missing << (viaKobalt ? u8("ReadingViewMixin::showReaderOrInfo") : u8("AbstractReadingViewMixin::showReader"));
-    if (!viaKobalt && !shNull) missing << u8("QArrayData::shared_null");
-    if (!missing.isEmpty()) {
-        err = u8("Эта прошивка не поддерживает открытие книг из kobrowse");
-        klog(u8("nickel-book: private symbols missing: ") + missing.join(u8(", ")));
-        return false;
-    }
-    klog(u8("nickel-book: required private symbols resolved; dispatch=%1")
-         .arg(viaKobalt ? u8("showReaderOrInfo") : u8("showReader")));
-    static void *mixin[16];                 // «пустой» ReadingViewMixin, живёт всё время
-    mixin[0] = vtRVM + 8;
-
-    klog(u8("nickel-book: Device::getCurrentDevice() call"));
-    void *dev = getCur();
-    if (!dev) {
-        err = u8("Nickel: устройство не найдено");
-        klog(u8("nickel-book: Device::getCurrentDevice -> null"));
-        return false;
-    }
-    klog(u8("nickel-book: Device::getCurrentDevice -> non-null"));
-    const QString db = getDb(dev);
-    klog(u8("nickel-book: Device::getDbName returned; database name omitted"));
-    const QString id = u8("file://") + path; // ContentID книги в базе Nickel
-
-    alignas(8) char vol[256];               // с запасом: Volume = vptr + d-указатель
-    std::memset(vol, 0, sizeof vol);
-    klog(u8("nickel-book: VolumeManager::getById call; book id omitted"));
-    getById(vol, id, db);
-    klog(u8("nickel-book: VolumeManager::getById returned"));
-    const bool validVolume = isValid(vol);
-    klog(u8("nickel-book: Volume::isValid -> %1").arg(validVolume ? u8("true") : u8("false")));
-    if (!validVolume) {
-        volDtor(vol);
-        klog(u8("nickel-book: Volume destructor returned after invalid lookup"));
-        if (missingInLibrary) *missingInLibrary = true;
-        err = bookNotInLibraryMessage();
-        return false;
-    }
-    alignas(8) char bm[256];
-    std::memset(bm, 0, sizeof bm);
-    klog(u8("nickel-book: Bookmark constructor call"));
-    bmCtor(bm);                             // пустая закладка — Nickel откроет с сохранённой позиции
-    klog(u8("nickel-book: Bookmark constructor returned"));
-    observeBookDispatch();
-    if (viaKobalt) {
-        klog(u8("nickel-book: ReadingViewMixin::showReaderOrInfo call"));
-        showOrI(mixin, vol, bm);
-        klog(u8("nickel-book: showReaderOrInfo returned (void; reader handoff not verified)"));
-    } else {
-        void *vec = shNull;                 // пустой QVector<ContentKey>
-        klog(u8("nickel-book: AbstractReadingViewMixin::showReader call"));
-        showRdr(mixin, vol, &vec, nullptr, bm);
-        klog(u8("nickel-book: showReader returned (void; reader handoff not verified)"));
-    }
-    bmDtor(bm);
-    klog(u8("nickel-book: Bookmark destructor returned"));
-    volDtor(vol);
-    klog(u8("nickel-book: Volume destructor returned"));
-    return true;
+    return NickelLibrary::open(path, viaKobalt, err, missingInLibrary,
+                               bookNotInLibraryMessage, klog, observeBookDispatch);
 }
 
 static int g_rescanSettleMs = 50;
@@ -1097,47 +1007,9 @@ static void runLibraryRescan(const std::function<void()> &onComplete = std::func
         if (onFailure) onFailure(u8("Не удалось запустить обновление библиотеки устройства."));
         return;
     }
-    if (!onComplete && !onFailure) {
-        klog(u8("nickel-rescan: calling PlugWorkflowManager::sync() on close"));
-        syncFn(wf);
-        return;
-    }
-    QObject *guard = new QObject(QCoreApplication::instance());
-    QAction *doneAction = new QAction(guard);
-    QTimer *timeout = new QTimer(guard);
-    timeout->setSingleShot(true);
-    timeout->setInterval(g_rescanTimeoutMs);
-    std::shared_ptr<bool> complete = std::make_shared<bool>(false);
-    QObject::connect(doneAction, &QAction::triggered, guard, [guard, complete, onComplete]() {
-        if (*complete) return;
-        *complete = true;
-        klog(u8("nickel-rescan: doneProcessing received"));
-        QTimer *settle = new QTimer(guard);
-        settle->setSingleShot(true);
-        settle->setInterval(g_rescanSettleMs);
-        QObject::connect(settle, &QTimer::timeout, guard, [guard, onComplete]() {
-            guard->deleteLater();
-            if (onComplete) onComplete();
-        });
-        settle->start();
-    });
-    QObject::connect(timeout, &QTimer::timeout, guard, [guard, complete, onFailure]() {
-        if (*complete) return;
-        *complete = true;
-        klog(u8("nickel-rescan: timed out waiting for doneProcessing"));
-        guard->deleteLater();
-        if (!g_usbClosingWindows.load() && onFailure)
-            onFailure(u8("Превышено время ожидания обновления библиотеки."));
-    });
-    if (!QObject::connect(wf, SIGNAL(doneProcessing()), doneAction, SLOT(trigger()), Qt::QueuedConnection)) {
-        klog(u8("nickel-rescan: failed to connect doneProcessing signal"));
-        delete guard;
-        if (onFailure) onFailure(u8("Не удалось подписаться на завершение обновления библиотеки."));
-        return;
-    }
-    timeout->start();
-    klog(u8("nickel-rescan: calling PlugWorkflowManager::sync()"));
-    syncFn(wf);
+    NickelLibrary::rescan(wf, syncFn, QCoreApplication::instance(),
+                          g_rescanTimeoutMs, g_rescanSettleMs, klog,
+                          []() { return g_usbClosingWindows.load(); }, onComplete, onFailure);
 }
 
 static void rescanLibraryAndOpenBook(const QString &path,

@@ -1,5 +1,7 @@
 #include "../src/sleep_lifecycle.h"
 #include "../src/usb_lifecycle.h"
+#include "../src/nickel_library.h"
+#include <QEventLoop>
 #include <QApplication>
 #include <QWidget>
 #include <QTextStream>
@@ -70,9 +72,60 @@ static void testUsbLifecycle() {
     require(logs == 2 && closes == 4 && !silenced, "non-USB close retains normal logging");
 }
 
+class FakeLibraryWorkflow : public QObject {
+    Q_OBJECT
+public:
+    bool emitsDone = true;
+    int syncs = 0;
+    static void sync(QObject *obj) {
+        auto *workflow = static_cast<FakeLibraryWorkflow *>(obj);
+        ++workflow->syncs;
+        if (workflow->emitsDone) {
+            emit workflow->doneProcessing();
+            emit workflow->doneProcessing();
+        }
+    }
+signals:
+    void doneProcessing();
+};
+
+static void testLibraryRescan() {
+    FakeLibraryWorkflow workflow;
+    QObject owner;
+    int completed = 0, failed = 0;
+    bool usb = false;
+    const auto log = [](const QString &) {};
+    const auto suppressed = [&]() { return usb; };
+    const auto done = [&]() { ++completed; };
+    const auto fail = [&](const QString &) { ++failed; };
+    const auto run = [&]() {
+        NickelLibrary::rescan(&workflow, FakeLibraryWorkflow::sync, &owner, 20, 0, log, suppressed, done, fail);
+    };
+    const auto process = []() {
+        QEventLoop loop;
+        QTimer::singleShot(80, &loop, SLOT(quit()));
+        loop.exec();
+    };
+    run();
+    require(workflow.syncs == 1 && completed == 0, "library completion is queued even if sync emits inline");
+    process();
+    require(completed == 1 && failed == 0 && owner.children().isEmpty(), "duplicate completion is ignored and request is released");
+    workflow.emitsDone = false;
+    run();
+    process();
+    require(completed == 1 && failed == 1 && owner.children().isEmpty(), "missing completion times out and releases request");
+    usb = true;
+    run();
+    process();
+    require(failed == 1 && owner.children().isEmpty(), "timeout during USB closure does not notify the window");
+    NickelLibrary::rescan(&workflow, FakeLibraryWorkflow::sync, &owner, 20, 0, log, suppressed, {}, {});
+    require(workflow.syncs == 4 && owner.children().isEmpty(), "rescan on close does not allocate a completion request");
+}
+
 int main(int argc, char **argv) {
     QApplication app(argc, argv);
     testUsbLifecycle();
+    testLibraryRescan();
     QWidget host; host.resize(600, 800); host.show();
     QWidget browser(&host), search(&host); browser.show(); search.show(); app.processEvents();
     SleepViewState state(true, false, false, false, false);
