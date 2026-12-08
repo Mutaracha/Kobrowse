@@ -2,16 +2,24 @@
 #define KOBROWSE_IMAGE_VIEWER_WINDOW_H
 
 #include "viewer_image_loader.h"
+#include "window_chrome.h"
+#include "edge_brightness.h"
+#include <QApplication>
+#include <QHBoxLayout>
+#include <QLineF>
+#include <QSet>
+#include <QTimer>
+#include <QTouchEvent>
 #include <functional>
 
-// Internal widget module. Uses the shared ChromeButton, PlainLabel and
-// EdgeBrightness primitives defined before inclusion in kobrowse.cc.
+// Presentation and host services are provided by the application coordinator.
 struct ImageViewerAppearance {
     double dpi;
     int gap, listPx, listDetailPx, swipePx;
     bool showHidden;
     QString listFont;
     QFont titleFont;
+    ChromeStyleProvider chromeStyle;
 };
 
 struct ImageViewerHost {
@@ -38,7 +46,7 @@ public:
         setAttribute(Qt::WA_DeleteOnClose);
         setAttribute(Qt::WA_AcceptTouchEvents);
         setAutoFillBackground(true);
-        setStyleSheet(u8("QWidget{background-color:#FFFFFF;color:#000000;}"));
+        setStyleSheet(QString::fromUtf8("QWidget{background-color:#FFFFFF;color:#000000;}"));
 
         const double uiScale = m_appearance.dpi / 300.0;
         const int textInset = qMax(14, m_appearance.gap + qRound(20 * uiScale));
@@ -46,10 +54,10 @@ public:
         const int closeSize = qMax(56, qRound(72 * uiScale));
 
         m_topBar = new QWidget(this);
-        m_topBar->setObjectName(u8("imageViewerTopBar"));
+        m_topBar->setObjectName(QString::fromUtf8("imageViewerTopBar"));
         m_topBar->setAttribute(Qt::WA_AcceptTouchEvents);
         m_topBar->setAttribute(Qt::WA_StyledBackground, true);
-        m_topBar->setStyleSheet(u8(
+        m_topBar->setStyleSheet(QString::fromUtf8(
             "QWidget#imageViewerTopBar{background-color:#FFFFFF;color:#000000;border-bottom:1px solid #000000;}"));
 
         QHBoxLayout *topRow = new QHBoxLayout(m_topBar);
@@ -57,7 +65,7 @@ public:
         topRow->setSpacing(8);
 
         m_titleLabel = new PlainLabel(m_fileName, m_topBar);
-        m_titleLabel->setObjectName(u8("imageViewerTitle"));
+        m_titleLabel->setObjectName(QString::fromUtf8("imageViewerTitle"));
         QFont titleFont = m_appearance.titleFont;
         titleFont.setPixelSize(qMax(16, qRound(m_appearance.listPx * .9)));
         titleFont.setLetterSpacing(QFont::AbsoluteSpacing, 0);
@@ -69,12 +77,12 @@ public:
         topRow->addWidget(m_titleLabel, 1, Qt::AlignVCenter);
 
         const auto addRotation = [&](int degrees, Icon icon, const QString &name) {
-            auto *button = new ChromeButton(icon, QString(), m_topBar);
+            auto *button = new ChromeControl(icon, QString(), m_topBar, m_appearance.chromeStyle);
             button->setIconScale(1.45);
             button->setFixedSize(closeSize, closeSize);
             button->setAttribute(Qt::WA_AcceptTouchEvents);
             button->setAccessibleName(name);
-            button->setStyleSheet(u8("QPushButton{border:none;background:white;} QPushButton:pressed{background:black;color:white;}"));
+            button->setStyleSheet(QString::fromUtf8("QPushButton{border:none;background:white;} QPushButton:pressed{background:black;color:white;}"));
             connect(button, &QPushButton::clicked, this, [this, degrees]() {
                 m_host.traceAction("rotate");
                 m_rotation = (m_rotation + degrees + 360) % 360;
@@ -88,8 +96,8 @@ public:
         m_rotateLeft = addRotation(-90, I_ROTATE_LEFT, QCoreApplication::translate("ImageViewer", "Повернуть против часовой стрелки"));
         m_rotateRight = addRotation(90, I_ROTATE_RIGHT, QCoreApplication::translate("ImageViewer", "Повернуть по часовой стрелке"));
 
-        m_zoomBtn = new ChromeButton(I_ACTUAL_SIZE, QString(), m_topBar);
-        m_zoomBtn->setObjectName(u8("imageViewerZoom"));
+        m_zoomBtn = new ChromeControl(I_ACTUAL_SIZE, QString(), m_topBar, m_appearance.chromeStyle);
+        m_zoomBtn->setObjectName(QString::fromUtf8("imageViewerZoom"));
         m_zoomBtn->setAttribute(Qt::WA_AcceptTouchEvents);
         m_zoomBtn->setFixedSize(closeSize, closeSize);
         m_zoomBtn->setIconScale(1.45);
@@ -105,8 +113,8 @@ public:
         topRow->addWidget(m_zoomBtn, 0, Qt::AlignVCenter);
 
         topRow->addSpacing(qMax(8, m_appearance.gap));
-        m_closeBtn = new ChromeButton(I_CLOSE, QString(), m_topBar);
-        m_closeBtn->setObjectName(u8("closeImageViewer"));
+        m_closeBtn = new ChromeControl(I_CLOSE, QString(), m_topBar, m_appearance.chromeStyle);
+        m_closeBtn->setObjectName(QString::fromUtf8("closeImageViewer"));
         m_closeBtn->setAttribute(Qt::WA_AcceptTouchEvents);
         m_closeBtn->setAccessibleName(QCoreApplication::translate("ImageViewer", "Закрыть просмотр изображения"));
         m_closeBtn->setIconScale(1.45);
@@ -246,7 +254,7 @@ private:
             QString error;
             if (loadViewerImage(m_root, m_trash, m_images.at(next), image, error, m_trashPreview)) break;
             m_unreadable.insert(m_images.at(next));
-            m_host.log(u8("image paging skipped %1: %2").arg(QFileInfo(m_images.at(next)).fileName(), error));
+            m_host.log(QString::fromUtf8("image paging skipped %1: %2").arg(QFileInfo(m_images.at(next)).fileName(), error));
         }
         if (image.isNull()) return;
         m_host.traceAction(direction > 0 ? "next-image" : "previous-image");
@@ -267,7 +275,7 @@ private:
         if (m_titleLabel && m_closeBtn) {
             const int avail = qMax(80, width() - 4 * m_closeBtn->width() - m_appearance.gap * 4 - 56);
             const QFontMetrics fm(m_titleLabel->font());
-            const QString prefix = u8("%1 / %2  ·  ").arg(m_imageIndex + 1).arg(m_images.size());
+            const QString prefix = QString::fromUtf8("%1 / %2  ·  ").arg(m_imageIndex + 1).arg(m_images.size());
             m_titleLabel->setText(prefix + fm.elidedText(m_fileName, Qt::ElideMiddle, qMax(0, avail - fm.width(prefix))));
         }
     }
@@ -442,7 +450,7 @@ private:
     EdgeBrightness m_edgeBrightness{this};
     int m_swipeDirection = 0;
     bool m_swipeUp = false, m_actualSize = false;
-    ChromeButton *m_zoomBtn = nullptr;
+    ChromeControl *m_zoomBtn = nullptr;
     QPushButton *m_rotateLeft = nullptr, *m_rotateRight = nullptr;
     enum MultiGesture { Idle, Tracking, Pinch } m_multi = Idle;
     qreal m_startDistance = 0, m_startZoom = 1;
@@ -464,7 +472,7 @@ private:
     int m_barHeight = 72;
     QWidget *m_topBar = nullptr;
     PlainLabel *m_titleLabel = nullptr;
-    ChromeButton *m_closeBtn = nullptr;
+    ChromeControl *m_closeBtn = nullptr;
     QPoint m_pressPos;
     bool m_touchActive = false;
     bool m_moved = false;

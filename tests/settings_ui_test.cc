@@ -1,5 +1,6 @@
 // Exercise the real settings window against an isolated temporary onboard tree.
 #define KOBROWSE_SETTINGS_TEST
+#include "../src/image_viewer_window.h" // independent of the application translation unit
 #include "../src/kobrowse.cc"
 #include "../src/zip_validator.h"
 #include <QTemporaryDir>
@@ -1244,6 +1245,24 @@ class SettingsUiTest {
             require(!g_imageViewer->isZoomed() && g_imageViewer->isTopBarVisible(), "zoom button restores fit and keeps title");
             tapViewer(chromeGlobal);
             require(!g_imageViewer->isTopBarVisible(), "upper-quarter tap hides title after fit is restored");
+            {
+                QPointer<ImageViewerWindow> beforeSleep = g_imageViewer;
+                SleepViewState state(true);
+                SleepLifecycle life([&state]() { return state; });
+                life.attach(beforeSleep.data(), 0);
+                dispatchTouch(beforeSleep.data(), QEvent::TouchBegin, centerGlobal);
+                require(beforeSleep->m_touchActive, "image touch begins before sleep");
+                require(QMetaObject::invokeMethod(&life, "aboutToSleep", Qt::DirectConnection)
+                        && beforeSleep->isHidden() && !beforeSleep->m_touchActive,
+                        "sleep hides image and cancels the active gesture");
+                state.usb = true;
+                require(QMetaObject::invokeMethod(&life, "tryRestore", Qt::DirectConnection)
+                        && beforeSleep->isHidden(), "USB blocks image wake restoration");
+                state.usb = false;
+                require(QMetaObject::invokeMethod(&life, "tryRestore", Qt::DirectConnection)
+                        && beforeSleep->isVisible() && g_imageViewer == beforeSleep,
+                        "wake restores the same image window");
+            }
             dispatchTouch(g_imageViewer.data(), QEvent::TouchBegin, centerGlobal);
             dispatchTouch(g_imageViewer.data(), QEvent::TouchUpdate, centerGlobal - QPoint(0, 150));
             dispatchTouch(g_imageViewer.data(), QEvent::TouchEnd, centerGlobal - QPoint(0, 150));
@@ -1562,6 +1581,38 @@ class SettingsUiTest {
         require(guard3.isNull() && rescanTriggers == 1,
                 "tapping right Обновить closes Kobrowse and triggers library rescan");
 
+        const QString previewFixture = workDir + "/image-lifecycle.png";
+        QImage previewImage(120, 80, QImage::Format_RGB32);
+        previewImage.fill(Qt::black);
+        require(previewImage.save(previewFixture, "PNG"), "create viewer lifecycle image");
+        // Real trash preview entry point: adjacent images use the same explicit read-only scope.
+        {
+            const QString trash = root + "/.kobrowse_trash";
+            require(QDir().mkpath(trash), "create trash for image preview fixtures");
+            QTemporaryDir previews(trash + "/image-preview-XXXXXX");
+            require(previews.isValid(), "create isolated trash image directory");
+            const QString first = previews.filePath("a.png"), second = previews.filePath("b.png");
+            require(QFile::copy(previewFixture, first) && QFile::copy(previewFixture, second), "create trash images");
+            QWidget previewHost; previewHost.resize(768, 1024); previewHost.show();
+            KobrowseWindow previewBrowser(&previewHost);
+            previewBrowser.m_path = previews.path();
+            previewBrowser.show();
+            QString error;
+            require(!kimage_open(&previewBrowser, root, trash, first, &error),
+                    "normal image entry point refuses a trash path");
+            previewBrowser.openFile(first);
+            require(g_imageViewer && g_imageViewer->m_path == first, "browser opens an image inside trash");
+            QPointer<ImageViewerWindow> replaced = g_imageViewer;
+            g_imageViewer->stepImage(1);
+            require(g_imageViewer->m_path == second, "trash image paging retains the preview scope");
+            previewBrowser.openFile(first);
+            QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+            require(replaced.isNull() && g_imageViewer && g_imageViewer->m_path == first,
+                    "deleting a replaced viewer does not clear the new active viewer");
+            g_imageViewer->close();
+            QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        }
+
         // 4. USB lifecycle close bypasses the prompt immediately even when m_booksModified is true.
         KobrowseWindow *browser4 = new KobrowseWindow(&host);
         g_win = browser4;
@@ -1569,9 +1620,12 @@ class SettingsUiTest {
         browser4->resize(768, 1024);
         browser4->show();
         QPointer<KobrowseWindow> guard4(browser4);
+        browser4->openFile(previewFixture);
+        QPointer<ImageViewerWindow> imageAtUsb = g_imageViewer;
+        require(imageAtUsb && imageAtUsb->isVisible(), "image is open before USB close");
         closeForLifecycle(true);
         QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
-        require(guard4.isNull() && rescanTriggers == 1,
+        require(guard4.isNull() && imageAtUsb.isNull() && g_imageViewer.isNull() && rescanTriggers == 1,
                 "USB closeForLifecycle closes browser immediately without blocking on rescan prompt");
 
         testLibraryRescanner = std::function<bool(const std::function<void()> &, QString &)>();
