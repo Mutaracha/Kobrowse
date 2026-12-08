@@ -1015,7 +1015,7 @@ int main(int argc, char **argv) {
         const QString html = renderMarkdownToHtml(QString::fromUtf8(
             "# Заголовок\n\nТекст с **жирным**, *курсивом* и `<script>`.\n\n- Пункт 1\n- Пункт 2\n\n```sh\necho <ok>\n```\n"));
         require(html.contains("</h1>") && html.contains("<b>") && html.contains("<i>")
-                && html.contains(QString::fromUtf8("• Пункт 1")) && html.contains("</pre>")
+                && html.contains("kobrowse-md:bullet") && html.contains(QString::fromUtf8("Пункт 1")) && html.contains("</pre>")
                 && html.contains("&lt;script&gt;") && html.contains("&lt;ok&gt;")
                 && !html.contains("<script>"),
                 "renderMarkdownToHtml formats Markdown and escapes raw HTML");
@@ -1023,7 +1023,7 @@ int main(int argc, char **argv) {
         const QString table = renderMarkdownToHtml(QString::fromUtf8(
             "| Name | Value |\n\n| --- | ---: |\n\n| **Bold** | <raw> |\n\n- [x] Done\n- [ ] Later"));
         require(table.contains("<th>Name</th>") && table.contains("<td>&lt;raw&gt;</td>")
-                && table.contains(QString::fromUtf8("☑ Done")) && table.contains(QString::fromUtf8("☐ Later")),
+                && table.contains("kobrowse-md:checked") && table.contains("kobrowse-md:unchecked"),
                 "Markdown preview renders spaced pipe tables and task lists safely");
 
         const QString orderedMd = renderMarkdownToHtml(QString::fromUtf8(

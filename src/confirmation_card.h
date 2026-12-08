@@ -4,6 +4,7 @@
 #include "i18n/ui_text.h"
 #include <QGridLayout>
 #include <QLabel>
+#include <QPainter>
 #include <QPushButton>
 #include <QVBoxLayout>
 #include <functional>
@@ -14,9 +15,66 @@ struct ConfirmationMetrics {
     int buttonHeight;
 };
 
+// The prompt and its numeric cells have independent, fixed positions and share a baseline.
+class ConfirmationText : public QLabel {
+public:
+    explicit ConfirmationText(QWidget *parent) : QLabel(parent) {}
+    void setText(const QString &text) {
+        m_cells = 0;
+        QLabel::setText(text);
+        updateGeometry(); update();
+    }
+    void setPage(const QString &input, int total) {
+        if (!m_cells || total != m_total) {
+            m_total = total;
+            m_cells = QString::number(qMax(1, total)).size();
+            QLabel::setText(KobrowseUi::pagePrompt().arg(total));
+            updateGeometry();
+        }
+        m_input = input;
+        update();
+    }
+    QSize sizeHint() const override {
+        if (!m_cells) return QLabel::sizeHint();
+        return QSize(fontMetrics().width(text()) + gap() + m_cells * cellWidth(), fontMetrics().height() + 4);
+    }
+    int heightForWidth(int width) const override {
+        return m_cells ? sizeHint().height() : QLabel::heightForWidth(width);
+    }
+    int cellWidth() const {
+        int width = 1;
+        for (char c = '0'; c <= '9'; ++c) width = qMax(width, fontMetrics().width(QLatin1Char(c)));
+        return width + 2;
+    }
+protected:
+    void paintEvent(QPaintEvent *event) override {
+        if (!m_cells) { QLabel::paintEvent(event); return; }
+        QPainter p(this);
+        p.setPen(palette().color(QPalette::WindowText));
+        const QFontMetrics fm(font());
+        int x = (width() - sizeHint().width()) / 2;
+        const int baseline = (height() - fm.height()) / 2 + fm.ascent();
+        p.drawText(x, baseline, text());
+        x += fm.width(text()) + gap();
+        const int cell = cellWidth();
+        for (int i = 0; i < m_cells; ++i, x += cell) {
+            if (i < m_input.size()) {
+                const QString digit = m_input.mid(i, 1);
+                p.drawText(x + (cell - fm.width(digit)) / 2, baseline, digit);
+            } else {
+                p.drawLine(x + 1, baseline + 2, x + cell - 2, baseline + 2);
+            }
+        }
+    }
+private:
+    int gap() const { return qMax(3, fontMetrics().width(QLatin1Char(' '))); }
+    int m_cells = 0, m_total = 0;
+    QString m_input;
+};
+
 struct ConfirmationCardUi {
     QWidget *card = nullptr;
-    QLabel *text = nullptr;
+    ConfirmationText *text = nullptr;
     QPushButton *noButton = nullptr;
     QPushButton *yesButton = nullptr;
 };
@@ -37,7 +95,7 @@ inline ConfirmationCardUi buildConfirmationCard(QWidget *parent, const QFont &te
     cardLayout->setContentsMargins(cardPadH, cardPadV, cardPadH, cardPadV);
     cardLayout->setSpacing(qMax(14, qRound(20 * metrics.dpi / 300.0)));
 
-    ui.text = new QLabel(ui.card);
+    ui.text = new ConfirmationText(ui.card);
     ui.text->setFont(textFont);
     ui.text->setAlignment(Qt::AlignCenter);
     ui.text->setWordWrap(true);
@@ -133,22 +191,6 @@ inline QWidget *buildPageKeypad(QWidget *card, const QFont &font, QString &input
     }
     static_cast<QVBoxLayout *>(card->layout())->insertWidget(1, pad);
     return pad;
-}
-
-inline void updatePageKeypad(QLabel *text, const QFont &keyFont, const QString &input, int total) {
-    QFont font = keyFont;
-    font.setFamily(QStringLiteral("monospace"));
-    if (text->font().pixelSize() > 0) font.setPixelSize(text->font().pixelSize());
-    else font.setPointSizeF(text->font().pointSizeF());
-    const int fieldWidth = QString::number(qMax(1, total)).size();
-    QString field = input.toHtmlEscaped();
-    // Qt 5.2 does not paint an underline for trailing figure spaces.
-    for (int i = input.size(); i < fieldWidth; ++i) field += QStringLiteral("_");
-    const QString size = font.pixelSize() > 0 ? QStringLiteral("%1px").arg(font.pixelSize())
-                                              : QStringLiteral("%1pt").arg(font.pointSizeF());
-    const QString numeric = QStringLiteral("<span style=\"font-family:'%1';font-size:%2;font-weight:%3\">%4</span>")
-        .arg(font.family().toHtmlEscaped(), size, font.bold() ? QStringLiteral("bold") : QStringLiteral("normal"), field);
-    text->setText(KobrowseUi::pagePrompt().arg(total).arg(numeric));
 }
 
 #endif

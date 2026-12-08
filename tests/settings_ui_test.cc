@@ -796,7 +796,7 @@ class SettingsUiTest {
         mdFile.write("# Заголовок MD\n\n"
                      "5. **Повторные проверки в одном окне**\n"
                      "   дополнительная строка пятого пункта\n"
-                     "6. **Рефакторинг**\n");
+                     "6. **Рефакторинг**\n\n- bullet\n- [x] done\n- [ ] todo\n");
         mdFile.close();
         browser->load();
         browser->openFile(mdPath);
@@ -809,6 +809,19 @@ class SettingsUiTest {
                 && g_editor->m_editor->toPlainText().contains(QString::fromUtf8("6. Рефакторинг"))
                 && bookOpenerCalls == 0,
                 "opening .md renders explicit 5./6. ordered numbers without line-number gutter or invoking book reader");
+        int markerCount = 0;
+        const auto *mdDoc = g_editor->m_editor->document();
+        for (QTextBlock block = mdDoc->begin(); block.isValid(); block = block.next()) {
+            for (auto it = block.begin(); !it.atEnd(); ++it) {
+                const QTextCharFormat format = it.fragment().charFormat();
+                if (!format.isImageFormat()) continue;
+                ++markerCount;
+                const QUrl name(format.toImageFormat().name());
+                require(!mdDoc->resource(QTextDocument::ImageResource, name).value<QImage>().isNull(),
+                        "Markdown marker resolves to an image without a font glyph");
+            }
+        }
+        require(markerCount == 3, "Markdown includes images for bullet and both checkbox states");
         for (QTextBlock blk = g_editor->m_editor->document()->begin(); blk.isValid(); blk = blk.next()) {
             const QRectF br = g_editor->m_editor->document()->documentLayout()->blockBoundingRect(blk);
             if (const QTextLayout *tl = blk.layout()) {
@@ -939,7 +952,9 @@ class SettingsUiTest {
             dispatchTouch(g_editor->m_pageLabel, QEvent::TouchBegin, counter);
             dispatchTouch(g_editor->m_pageLabel, QEvent::TouchEnd, counter);
             require(g_editor->m_pageJumpOpen && g_editor->m_confirm->isVisible(), "editor counter opens compact numeric card on tap");
-            require(g_editor->m_confirmText->text().contains("<u>"), "page input has an underlined field");
+            const QString pageCaption = g_editor->m_confirmText->text();
+            const QSize pagePromptSize = g_editor->m_confirmText->sizeHint();
+            require(pageCaption.endsWith(QLatin1Char(':')), "page prompt contains only the caption");
             require(g_editor->m_confirmNo->width() >= g_editor->m_confirmNo->sizeHint().width()
                     && g_editor->m_confirmYes->width() >= g_editor->m_confirmYes->sizeHint().width(),
                     "compact keypad can fit both translated button captions");
@@ -949,10 +964,11 @@ class SettingsUiTest {
                 if (key->text() == QString::fromUtf8("⌫")) erase = key;
             }
             require(two && erase, "fixture has digit and erase keys");
-            require(g_editor->m_confirmText->text().contains("_")
-                    && g_editor->m_confirmYes->isEnabled(), "empty page field leaves Go enabled and reserves digit space");
+            require(g_editor->m_confirmYes->isEnabled(), "empty page field leaves Go enabled and reserves digit space");
             const int digits = QString::number(ce->pageCount()).size();
             for (int i = 0; i <= digits; ++i) two->click();
+            require(g_editor->m_confirmText->text() == pageCaption && g_editor->m_confirmText->sizeHint() == pagePromptSize,
+                    "page input does not change caption or layout width");
             require(g_editor->m_pageInput.size() == digits, "input is capped by the page counter digit count");
             for (int i = 1; i < digits; ++i) erase->click();
             g_editor->m_confirmYes->click();
@@ -1749,7 +1765,12 @@ class SettingsUiTest {
         require(trashRow && trashRow->data(0, ROLE_DATE).toString()
                 == QFileInfo(trashed).lastModified().toString("dd.MM.yy\nhh:mm"),
                 "trash date column shows the changed mtime");
+        require(trashRow->data(0, ROLE_RESTORE_PATH).toString() == w.formatRestoreRelativePath(source, false),
+                "trash row displays original path from metadata");
         w.m_marked.insert(trashed); w.m_selectionOrder << trashed; w.m_menuRequested = true; w.updateActions();
+        w.runMenuAction(KobrowseWindow::ActTrashInfo);
+        require(w.m_info->isVisible() && w.m_info->text().contains(source), "trash info shows full original path");
+        w.m_menuRequested = true; w.updateActions();
         bool restoreAction = false;
         for (int i = 0; i < w.m_actions->topLevelItemCount(); ++i)
             if (w.m_actions->topLevelItem(i)->data(0, Qt::UserRole).toInt() == KobrowseWindow::ActRestore) restoreAction = true;

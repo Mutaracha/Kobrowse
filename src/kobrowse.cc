@@ -639,7 +639,7 @@ static const int ROLE_PATH = Qt::UserRole,     // полный путь
                  ROLE_PARENT = Qt::UserRole + 5, // специальная строка «..»
                  ROLE_READONLY = Qt::UserRole + 6, // защита от операций
                  ROLE_KIND = Qt::UserRole + 7, // тип файла для значка
-                 ROLE_DATE = Qt::UserRole + 8, ROLE_SIZE = Qt::UserRole + 9;
+                 ROLE_DATE = Qt::UserRole + 8, ROLE_SIZE = Qt::UserRole + 9, ROLE_RESTORE_PATH = Qt::UserRole + 10;
 
 // Разбивка текста на строки по ширине: по словам, а слово длиннее строки — где угодно.
 // Возвращает высоту; если painter задан — ещё и рисует.
@@ -747,10 +747,11 @@ public:
         return QFontMetrics(fontFor(idx)).elidedText(name, Qt::ElideRight, int(textWidth()));
     }
     QSize sizeHint(const QStyleOptionViewItem &, const QModelIndex &idx) const override {
-        const qreal h = layoutText(displayedName(idx), fontFor(idx), textWidth());
+        const qreal h = idx.data(ROLE_PARENT).toBool() ? 0 : layoutText(displayedName(idx), fontFor(idx), textWidth());
         // Parent row uses the same two-line minimum as entries with a date.
         const int detailHeight = QFontMetrics(detailFont()).lineSpacing() * 2;
-        const int wanted = qMax(iconSize(), qMax(int(h), detailHeight)) + 2 * PAD_V + 1;
+        const int originHeight = idx.data(ROLE_RESTORE_PATH).toString().isEmpty() ? 0 : QFontMetrics(detailFont()).lineSpacing();
+        const int wanted = qMax(iconSize(), qMax(int(qCeil(h)) + originHeight, detailHeight)) + 2 * PAD_V + 1;
         return QSize(m_view->width(), m_maxHeight > 0 ? qMin(wanted, m_maxHeight) : wanted);
     }
     void paint(QPainter *p, const QStyleOptionViewItem &opt, const QModelIndex &idx) const override {
@@ -869,7 +870,24 @@ public:
         p->setPen(ink);
         const QPointF pos(opt.rect.left() + PAD_H * 2 + sz, opt.rect.top() + PAD_V);
         p->setClipRect(opt.rect);
-        layoutText(displayedName(idx), fontFor(idx), textWidth(), p, pos);
+        if (idx.data(ROLE_PARENT).toBool()) {
+            const qreal x = pos.x() + sz * .3, y = opt.rect.center().y();
+            p->setPen(QPen(ink, qMax(2.0, sz * .045), Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+            p->drawPolyline(QPolygonF() << QPointF(x + sz * .5, y + sz * .2)
+                            << QPointF(x, y + sz * .2) << QPointF(x, y - sz * .22));
+            p->drawPolyline(QPolygonF() << QPointF(x - sz * .14, y - sz * .07)
+                            << QPointF(x, y - sz * .22) << QPointF(x + sz * .14, y - sz * .07));
+        } else {
+            const qreal nameHeight = layoutText(displayedName(idx), fontFor(idx), textWidth(), p, pos);
+            const QString origin = idx.data(ROLE_RESTORE_PATH).toString();
+            if (!origin.isEmpty()) {
+                const QFont detail = detailFont();
+                const QFontMetrics fm(detail);
+                p->setFont(detail);
+                p->drawText(QPointF(pos.x(), pos.y() + nameHeight + fm.ascent()),
+                            fm.elidedText(origin, Qt::ElideMiddle, int(textWidth())));
+            }
+        }
         const BrowserColumns columns = browserColumns(opt.rect.width(), m_font);
         const int dateLeft = opt.rect.left() + columns.name;
         const int sizeLeft = dateLeft + columns.date;
@@ -953,7 +971,7 @@ private:
 
 // Иконки кнопок — рисуются линиями (QPainter), без файлов и шрифтов
 enum Icon { I_NONE, I_COPY, I_CUT, I_TRASH, I_INFO, I_DESELECT, I_FOLDER_UP, I_CHEV_UP, I_CHEV_DOWN,
-            I_EYE, I_EYE_OFF, I_CLOSE, I_CLIPBOARD, I_CLIPBOARD_X, I_GEAR, I_BACK, I_SEARCH, I_MORE, I_HOME, I_ACTUAL_SIZE, I_FIT_IMAGE };
+            I_EYE, I_EYE_OFF, I_CLOSE, I_CLIPBOARD, I_CLIPBOARD_X, I_GEAR, I_BACK, I_SEARCH, I_MORE, I_HOME, I_ACTUAL_SIZE, I_FIT_IMAGE, I_ROTATE_LEFT, I_ROTATE_RIGHT };
 
 // Рисует иконку в квадрате r; координаты в сетке 24×24 (как у Tabler Icons)
 static qreal chromeOutlineWidth(qreal scale = 1.0) { return 0.9 * scale; }
@@ -1039,6 +1057,15 @@ static void drawIcon(QPainter *p, Icon ic, const QRectF &r, const QColor &c, qre
         QPen d = pen; d.setStyle(Qt::DashLine); d.setCapStyle(Qt::FlatCap);
         p->setPen(d);
         p->drawRect(QRectF(4, 4, 16, 16));
+        break;
+    }
+    case I_ROTATE_LEFT:
+    case I_ROTATE_RIGHT: {
+        p->save();
+        if (ic == I_ROTATE_LEFT) { p->translate(24, 0); p->scale(-1, 1); }
+        p->drawArc(QRectF(4, 4, 16, 16), 25 * 16, 295 * 16);
+        p->drawPolyline(QPolygonF() << QPointF(15, 8) << QPointF(19.2, 8.6) << QPointF(20, 4.2));
+        p->restore();
         break;
     }
     case I_FOLDER_UP: {                // папка со стрелкой вверх
@@ -3678,7 +3705,28 @@ private:
             ? QTextOption::WrapAnywhere
             : QTextOption::WrapAtWordBoundaryOrAnywhere);
         if (renderedMd) {
-            m_editor->setHtml(renderMarkdownToHtml(m_rawText));
+            const int markerSize = qMax(8, m_editor->fontMetrics().xHeight());
+            m_editor->setHtml(renderMarkdownToHtml(m_rawText, markerSize));
+            QTextDocument *doc = m_editor->document();
+            for (const char *name : {"bullet", "unchecked", "checked"}) {
+                QImage image(32, 32, QImage::Format_ARGB32_Premultiplied);
+                image.fill(Qt::transparent);
+                QPainter p(&image);
+                p.setRenderHint(QPainter::Antialiasing);
+                p.setPen(QPen(Qt::black, 2.8, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+                const QLatin1String kind(name);
+                if (kind == QLatin1String("bullet")) {
+                    p.setBrush(Qt::black);
+                    p.drawEllipse(QPointF(16, 19), 4, 4);
+                } else {
+                    p.drawRoundedRect(QRectF(3, 3, 26, 26), 2, 2);
+                    if (kind == QLatin1String("checked"))
+                        p.drawPolyline(QPolygonF() << QPointF(8, 16) << QPointF(14, 22) << QPointF(24, 10));
+                }
+                p.end();
+                doc->addResource(QTextDocument::ImageResource, QUrl(u8("kobrowse-md:") + kind), image);
+            }
+            doc->markContentsDirty(0, doc->characterCount());
         } else {
             m_editor->setPlainText(m_rawText);
         }
@@ -3751,7 +3799,7 @@ private:
     void openPageJump() {
         if (m_editMode || m_editor->pageCount() <= 1 || m_confirm->isVisible()) return;
         const auto update = [this]() {
-            updatePageKeypad(m_confirmText, m_confirmYes->font(), m_pageInput, m_editor->pageCount());
+            m_confirmText->setPage(m_pageInput, m_editor->pageCount());
         };
         if (!m_pagePad) m_pagePad = buildPageKeypad(m_confirm, m_confirmYes->font(), m_pageInput, update,
                                                       [this]() { return m_editor->pageCount(); }, confirmationMetrics());
@@ -4110,7 +4158,7 @@ private:
 
     QWidget *m_confirmShade = nullptr;
     QWidget *m_confirm = nullptr;
-    QLabel *m_confirmText = nullptr;
+    ConfirmationText *m_confirmText = nullptr;
     QPushButton *m_confirmNo = nullptr;
     QPushButton *m_confirmYes = nullptr;
 
@@ -4171,9 +4219,9 @@ public:
         m_titleLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
         topRow->addWidget(m_titleLabel, 1, Qt::AlignVCenter);
 
-        const auto addRotation = [&](int degrees, const QString &label, const QString &name) {
-            auto *button = new QPushButton(label, m_topBar);
-            button->setFont(titleFont);
+        const auto addRotation = [&](int degrees, Icon icon, const QString &name) {
+            auto *button = new ChromeButton(icon, QString(), m_topBar);
+            button->setIconScale(1.45);
             button->setFixedSize(closeSize, closeSize);
             button->setAttribute(Qt::WA_AcceptTouchEvents);
             button->setAccessibleName(name);
@@ -4188,8 +4236,8 @@ public:
             topRow->addWidget(button, 0, Qt::AlignVCenter);
             return button;
         };
-        m_rotateLeft = addRotation(-90, u8("↶"), tr("Повернуть против часовой стрелки"));
-        m_rotateRight = addRotation(90, u8("↷"), tr("Повернуть по часовой стрелке"));
+        m_rotateLeft = addRotation(-90, I_ROTATE_LEFT, tr("Повернуть против часовой стрелки"));
+        m_rotateRight = addRotation(90, I_ROTATE_RIGHT, tr("Повернуть по часовой стрелке"));
 
         m_zoomBtn = new ChromeButton(I_ACTUAL_SIZE, QString(), m_topBar);
         m_zoomBtn->setObjectName(u8("imageViewerZoom"));
@@ -5540,7 +5588,7 @@ private:
         m_confirm->show(); m_confirm->raise();
     }
     void updatePageJump() {
-        updatePageKeypad(m_confirmText, m_confirmYes->font(), m_pageInput, int(m_pageStarts.size()) - 1);
+        m_confirmText->setPage(m_pageInput, int(m_pageStarts.size()) - 1);
     }
     void openPageJump() {
         if (m_pageStarts.size() <= 2 || m_confirm->isVisible()) return;
@@ -5770,7 +5818,7 @@ private:
     }
 
     enum MenuAction { ActCopy, ActCut, ActDelete, ActZip, ActHome, ActRename, ActPaste, ActClose,
-                      ActMkdir, ActCreateText, ActOpenAsText, ActRestore, ActRestoreHere, ActCancelRestore, ActRescanOpen };
+                      ActMkdir, ActCreateText, ActOpenAsText, ActRestore, ActRestoreHere, ActCancelRestore, ActRescanOpen, ActTrashInfo };
 
     void placeActionMenu() {
         if (!m_actions) return;
@@ -5821,6 +5869,7 @@ private:
                     << ActionMenuEntry(u8("Закрыть меню"), ActClose, row);
         } else if (inTrash) {
             if (selected) {
+                if (m_marked.size() == 1) entries << ActionMenuEntry(u8("Информация"), ActTrashInfo, row);
                 if (m_path == m_trash)
                     entries << ActionMenuEntry(u8("Восстановить"), ActRestore, row)
                             << ActionMenuEntry(QString(), 0, separator, false);
@@ -5896,6 +5945,7 @@ private:
             break;
         }
         case ActPaste: paste(); break;
+        case ActTrashInfo: showInfo(); break;
         case ActRestore: restoreSelectedFromTrash(); break;
         case ActRestoreHere: restorePendingToCurrentFolder(); break;
         case ActCancelRestore: cancelRestoreFolderSelection(); break;
@@ -6662,7 +6712,7 @@ private:
 
         if (viewState.showParentRow) {
             QTreeWidgetItem *parent = new QTreeWidgetItem(m_list);
-            parent->setText(0, u8("↰"));
+            parent->setText(0, u8("Родительская папка"));
             parent->setData(0, ROLE_DIR, true);
             parent->setData(0, ROLE_PARENT, true);
             parent->setData(0, ROLE_DETAIL, u8("Родительская папка"));
@@ -6680,6 +6730,10 @@ private:
             if (fi.isSymLink()) detail += u8("  ·  → ") + fi.symLinkTarget();
             const bool readOnly = readOnlyLocalEntry(m_root, m_trash, path, ALLOW_ADDS, m_allowKobo);
             if (readOnly) detail += u8("  ·  защищено");
+            if (m_path == m_trash) {
+                const QString origin = KobrowseTrashView::restoreOrigin(m_root, m_trash, path);
+                if (!origin.isEmpty()) it->setData(0, ROLE_RESTORE_PATH, formatRestoreRelativePath(origin, isDir));
+            }
             it->setData(0, ROLE_DETAIL, detail);
             it->setData(0, ROLE_DATE, displayedDate.toString(u8("dd.MM.yy\nhh:mm")));
             it->setData(0, ROLE_SIZE, isDir ? QString() : fi.isSymLink() ? u8("—") : humanSize(fi.size()));
@@ -7616,7 +7670,7 @@ private:
     QVector<SettingChoiceButton *> m_fontChoices;
     QTreeWidget  *m_actions = nullptr;
     QWidget      *m_confirm = nullptr;
-    QLabel       *m_confirmText = nullptr;
+    ConfirmationText *m_confirmText = nullptr;
     QPushButton  *m_confirmNo = nullptr;
     QPushButton  *m_confirmYes = nullptr;
     QString       m_pendingTextFile, m_pendingBookConfirmation;

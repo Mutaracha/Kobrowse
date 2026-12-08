@@ -36,7 +36,7 @@ inline QString screenshotUnavailable() {
     return QCoreApplication::translate("KobrowseSettings", "Не удалось применить настройку скриншотов в Nickel");
 }
 inline QString pagePrompt() {
-    return QCoreApplication::translate("KobrowsePage", "Страница (1–%1): <u>%2</u>");
+    return QCoreApplication::translate("KobrowsePage", "Страница (1–%1):");
 }
 inline QString pageGo() {
     return QCoreApplication::translate("KobrowsePage", "Перейти");

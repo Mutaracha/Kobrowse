@@ -682,7 +682,7 @@ inline bool createLocalTextFile(const QString &root, const QString &parent, cons
     return true;
 }
 
-inline QString renderMarkdownToHtml(const QString &markdown) {
+inline QString renderMarkdownToHtml(const QString &markdown, int markerSize = 16) {
     bool dummyCrlf = false;
     const QString normalized = KobrowseTextDetail::normalizeLineEndings(markdown, dummyCrlf);
     const QStringList lines = normalized.split(QLatin1Char('\n'));
@@ -694,6 +694,11 @@ inline QString renderMarkdownToHtml(const QString &markdown) {
     QString listPrefix;
     QStringList listLines;
     QStringList paragraphLines;
+
+    const auto markerImage = [markerSize](const char *name) {
+        return QString::fromLatin1("<img src=\"kobrowse-md:%1\" width=\"%2\" height=\"%2\"/> ")
+            .arg(QLatin1String(name)).arg(markerSize);
+    };
 
     auto flushParagraph = [&]() {
         if (paragraphLines.isEmpty()) return;
@@ -831,10 +836,10 @@ inline QString renderMarkdownToHtml(const QString &markdown) {
             flushParagraph();
             flushListItem();
             listIndentPx = 10 + qMin(3, leadingSpaces / 2) * 16;
-            listPrefix = QString::fromUtf8("• ");
+            listPrefix = markerImage("bullet");
             QString item = trimmed.mid(2).trimmed();
             if (item.startsWith(QLatin1String("[x] "), Qt::CaseInsensitive) || item.startsWith(QLatin1String("[ ] "))) {
-                listPrefix = item.at(1).isSpace() ? QString::fromUtf8("☐ ") : QString::fromUtf8("☑ ");
+                listPrefix = markerImage(item.at(1).isSpace() ? "unchecked" : "checked");
                 item.remove(0, 4);
             }
             listLines << KobrowseTextDetail::renderMarkdownInline(item);
