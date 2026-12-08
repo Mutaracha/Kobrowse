@@ -1,3 +1,5 @@
+#include "../src/browser_pages.h"
+#include "../src/browser_selection.h"
 #include "../src/browser_listing.h"
 #include "../src/screenshot_restore.h"
 #include "../src/config_store.h"
@@ -84,6 +86,27 @@ static void writeFile(const QString &path, const QByteArray &data) {
     require(f.open(QIODevice::WriteOnly), "create fixture");
     require(f.write(data) == data.size(), "write fixture");
 }
+static void testBrowserNavigationState() {
+    BrowserPages pages;
+    pages.rebuild({3, 3, 3, 3, 3}, 6);
+    require(pages.count() == 3 && pages.reveal(3) && pages.beginRow() == 2 && pages.endRow() == 4,
+            "reveal selects the whole page containing the row");
+    pages.rebuild({3, 3, 3, 3, 3}, 9);
+    require(pages.index() == 0 && pages.endRow() == 3, "reflow retains the previous first row on screen");
+    require(!pages.turn(-1, false) && pages.turn(-1, true) && pages.index() == 1,
+            "page buttons clamp while swipe can wrap");
+    require(!pages.select(2) && pages.index() == 1, "invalid jump leaves the current page intact");
+
+    BrowserSelection marks;
+    require(marks.toggle("z") && marks.toggle("a") && !marks.toggle("z") && marks.toggle("z"),
+            "marks toggle independently and reselect at the end");
+    require(marks.ordered() == (QStringList() << "a" << "z"), "batch actions preserve selection order");
+    marks.keepFailed(QSet<QString>() << "z", marks.withUnorderedPaths());
+    require(marks.singlePath() == "z" && marks.ordered() == (QStringList() << "z"), "retry keeps failed marks only");
+    marks.clear();
+    require(marks.isEmpty() && marks.ordered().isEmpty(), "clearing selection resets both representations");
+}
+
 static void testBrowserListing() {
     QTemporaryDir fixture;
     require(fixture.isValid(), "browser listing fixture");
@@ -183,6 +206,7 @@ static bool contains(const QFileInfoList &entries, const QString &name) {
 int main(int argc, char **argv) {
     testScreenshotRestore();
     testBrowserListing();
+    testBrowserNavigationState();
     QCoreApplication app(argc, argv);
     testTrashViewState();
     birthFixtureMode = 0;
