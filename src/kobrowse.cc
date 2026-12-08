@@ -6,9 +6,9 @@
 #include <QBrush>
 #include <QDesktopWidget>
 #include <QDateTime>
+#include <QElapsedTimer>
 #include <QDir>
 #include <QDirIterator>
-#include <QElapsedTimer>
 #include <QRegExp>
 #include <QFile>
 #include <QFileInfo>
@@ -459,6 +459,63 @@ static void klog(const QString &msg) {
     if (!isGeneralLoggingEnabled()) return;
     appendLogLineToPath(u8(KOBROWSE_LOG), msg);
 }
+// Observe Nickel's actual view, not the return value of the void dispatch.
+// Class names are diagnostic evidence of UI transitions, not of chapter load.
+static QPointer<QTimer> g_bookViewProbe;
+static unsigned g_bookViewAttempt = 0;
+
+static QWidget *currentNickelBookView() {
+    if (!MWC_sharedInstance || !MWC_currentView) return nullptr;
+    auto *controller = MWC_sharedInstance();
+    return controller ? MWC_currentView(controller) : nullptr;
+}
+
+static QString nickelBookViewClass(QWidget *view) {
+    return view ? QString::fromLatin1(view->metaObject()->className()) : QStringLiteral("none");
+}
+
+static void observeBookDispatch() {
+    if (g_bookViewProbe) {
+        g_bookViewProbe->stop();
+        g_bookViewProbe->deleteLater();
+        g_bookViewProbe.clear();
+    }
+    if (!isGeneralLoggingEnabled(false) || !QCoreApplication::instance()
+        || g_usbClosingWindows.load() || usbPluggedInViewVisible()) return;
+    if (!MWC_sharedInstance || !MWC_currentView) {
+        klog(u8("nickel-book-view: currentView unavailable"));
+        return;
+    }
+    const unsigned attempt = ++g_bookViewAttempt;
+    QPointer<QWidget> previous = currentNickelBookView();
+    QString previousClass = nickelBookViewClass(previous.data());
+    klog(u8("nickel-book-view: attempt=%1 baseline=%2").arg(attempt).arg(previousClass));
+    auto *timer = new QTimer(QCoreApplication::instance());
+    g_bookViewProbe = timer;
+    timer->setSingleShot(true);
+    QElapsedTimer started;
+    started.start();
+    QObject::connect(timer, &QTimer::timeout, timer, [=]() mutable {
+        if (!isGeneralLoggingEnabled(false) || g_usbClosingWindows.load() || usbPluggedInViewVisible()) {
+            timer->deleteLater();
+            return;
+        }
+        QWidget *view = currentNickelBookView();
+        const QString currentClass = nickelBookViewClass(view);
+        const auto elapsed = started.elapsed();
+        const bool changed = view != previous.data() || currentClass != previousClass;
+        if (changed || elapsed >= 5000) {
+            klog(u8("nickel-book-view: attempt=%1 elapsed_ms=%2 %3 view=%4")
+                .arg(attempt).arg(elapsed).arg(changed ? u8("transition") : u8("end")).arg(currentClass));
+        }
+        if (elapsed >= 5000) { timer->deleteLater(); return; }
+        previous = view;
+        previousClass = currentClass;
+        timer->start(100);
+    });
+    timer->start(0);
+}
+
 static void sleeplog(const QString &msg) {
     if (!isSleepLoggingEnabled()) return;
     appendLogLineToPath(u8(KOBROWSE_SLEEP_LOG), msg);
@@ -995,6 +1052,7 @@ static bool openBook(const QString &path, bool viaKobalt, QString &err, bool *mi
     klog(u8("nickel-book: Bookmark constructor call"));
     bmCtor(bm);                             // пустая закладка — Nickel откроет с сохранённой позиции
     klog(u8("nickel-book: Bookmark constructor returned"));
+    observeBookDispatch();
     if (viaKobalt) {
         klog(u8("nickel-book: ReadingViewMixin::showReaderOrInfo call"));
         showOrI(mixin, vol, bm);
