@@ -1195,6 +1195,11 @@ class SettingsUiTest {
             g_imageViewer->m_rotateLeft->click();
             require(g_imageViewer->m_rotation == 0, "counterclockwise button reverses rotation");
             twist(QEvent::TouchBegin, Qt::TouchPointPressed, QPoint(40, 0));
+            twist(QEvent::TouchUpdate, Qt::TouchPointMoved, QPoint(0, 40));
+            twist(QEvent::TouchEnd, Qt::TouchPointReleased, QPoint(0, 40));
+            require(g_imageViewer->m_rotation == 0 && !g_imageViewer->isZoomed(),
+                    "rotating two fingers at a constant distance does not rotate or zoom the image");
+            twist(QEvent::TouchBegin, Qt::TouchPointPressed, QPoint(40, 0));
             twist(QEvent::TouchUpdate, Qt::TouchPointMoved, QPoint(100, 0));
             twist(QEvent::TouchEnd, Qt::TouchPointReleased, QPoint(100, 0));
             require(qFuzzyCompare(g_imageViewer->m_zoom, 2.5) && g_imageViewer->isTopBarVisible(),
@@ -3133,6 +3138,16 @@ public:
         require(!w.m_confirm->isVisible() && w.m_pendingZip.isEmpty()
                 && w.m_footerNotice->text().contains(QString::fromUtf8("недоступны")),
                 "extracting zip inside trash is blocked without confirmation dialog");
+        const QString previewPath = w.m_trash + "/trash-preview.txt";
+        QFile previewFile(previewPath);
+        require(previewFile.open(QIODevice::WriteOnly) && previewFile.write("read only") == 9,
+                "create trash text preview fixture");
+        previewFile.close();
+        w.openFile(previewPath);
+        require(g_editor && g_editor->m_readOnly && !g_editor->m_editBtn->isVisible(),
+                "trash text opens read-only with no edit button");
+        g_editor->close();
+        require(QFile::remove(previewPath), "remove trash text fixture");
         w.m_marked.insert(trashBook); w.m_selectionOrder << trashBook;
         w.m_menuRequested = true; w.updateActions();
         bool hasRestore = false, hasDelete = false, hasForbiddenInTrash = false;

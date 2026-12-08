@@ -104,6 +104,7 @@
 #include "setting_slider.h"
 #include "brightness.h"
 #include "trash_view_state.h"
+#include "trash_view.h"
 #include "native_keyboard.h"
 #include "index_filter.h"
 #include "text_document.h"
@@ -4131,11 +4132,11 @@ class ImageViewerWindow : public QWidget {
 #endif
 public:
     ImageViewerWindow(QWidget *parent, const QString &filePath, const QImage &image,
-                      const QString &root, const QString &trash)
+                      const QString &root, const QString &trash, bool trashPreview = false)
         : QWidget(parent),
           m_path(QDir::cleanPath(QFileInfo(filePath).absoluteFilePath())),
           m_fileName(QFileInfo(filePath).fileName()),
-          m_image(image), m_root(root), m_trash(trash) {
+          m_image(image), m_root(root), m_trash(trash), m_trashPreview(trashPreview) {
         collectImages();
         setAttribute(Qt::WA_DeleteOnClose);
         setAttribute(Qt::WA_AcceptTouchEvents);
@@ -4144,7 +4145,7 @@ public:
 
         const double uiScale = SCREEN_DPI / 300.0;
         const int textInset = qMax(14, GAP + qRound(20 * uiScale));
-        const int vPad = qMax(6, qRound(10 * uiScale));
+        const int vPad = qMax(6, qRound(LIST_PX * .22));
         const int closeSize = qMax(56, qRound(72 * uiScale));
 
         m_topBar = new QWidget(this);
@@ -4352,9 +4353,9 @@ private:
         for (; next >= 0 && next < m_images.size(); next += direction) {
             if (m_unreadable.contains(m_images.at(next))) continue;
             QString error;
-            if (loadViewerImage(m_root, m_trash, m_images.at(next), image, error)) break;
+            if (loadViewerImage(m_root, m_trash, m_images.at(next), image, error, m_trashPreview)) break;
             m_unreadable.insert(m_images.at(next));
-            klog(error);
+            klog(u8("image paging skipped %1: %2").arg(QFileInfo(m_images.at(next)).fileName(), error));
         }
         if (image.isNull()) return;
         screenTrace("action", "image-viewer", direction > 0 ? "next-image" : "previous-image");
@@ -4560,6 +4561,7 @@ private:
     QString m_fileName;
     QImage m_image;
     QString m_root, m_trash;
+    bool m_trashPreview;
     QStringList m_images;
     int m_imageIndex = 0;
     bool m_swipeImage = false;
@@ -4613,7 +4615,7 @@ static bool kimage_open(QWidget *fallbackHost, const QString &root, const QStrin
     if (g_imageViewer) g_imageViewer->close();
     setupLifecycleSignals();
     screenTrace("action", "image-viewer", "open");
-    g_imageViewer = new ImageViewerWindow(host, path, image, root, trash);
+    g_imageViewer = new ImageViewerWindow(host, path, image, root, trash, trashPreview);
     attachSleepWindow(g_imageViewer.data());
     g_imageViewer->setGeometry(host->rect());
     g_imageViewer->show();
@@ -5712,11 +5714,11 @@ private:
         t += (fi.isDir() && !fi.isSymLink() ? u8("Изменена: ") : u8("Изменён: "))
             + (modified.isValid() ? modified.toString(u8("dd.MM.yyyy hh:mm")) : u8("недоступна")) + u8("\n");
         t += u8("Где: ") + fi.absolutePath();
-        TrashEntryMetadata metadata;
-        bool found = false;
-        QString metadataError;
-        if (inTrashView() && loadTrashEntryMetadata(m_root, m_trash, fi.absoluteFilePath(), metadata, found, metadataError) && found)
-            t += u8("\nИсходный путь восстановления: ") + metadata.originalPath;
+        if (inTrashView()) {
+            const QString origin = KobrowseTrashView::restoreOrigin(m_root, m_trash, fi.absoluteFilePath());
+            t += origin.isEmpty() ? u8("\nПапка восстановления будет выбрана при восстановлении")
+                                  : u8("\nИсходный путь восстановления: ") + origin;
+        }
         m_info->setText(t);
         m_info->show();
         ensureMarkedVisible();
@@ -6929,11 +6931,12 @@ private:
     // при ошибке показывается снова с сообщением, при успехе — закрывается.
     void openTrashPreview(const QString &path) {
         QString error;
-        if (isTextFileName(path)) {
+        const auto kind = KobrowseTrashView::previewKind(m_trash, path);
+        if (kind == KobrowseTrashView::TextPreview) {
             TextDocumentData doc;
             if (loadTextDocument(m_root, m_trash, path, ALLOW_ADDS, m_allowKobo, doc, error, true)
                 && ktext_open(this, m_root, m_trash, path, doc, ALLOW_ADDS, m_allowKobo, false)) return;
-        } else if (isImageFileName(path)) {
+        } else if (kind == KobrowseTrashView::ImagePreview) {
             if (kimage_open(this, m_root, m_trash, path, &error, true)) return;
         } else {
             error = u8("Открытие книг и распаковка архивов в корзине недоступны");
