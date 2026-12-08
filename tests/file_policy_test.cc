@@ -1,3 +1,4 @@
+#include "../src/config_store.h"
 #include "../src/file_search.h"
 #include "../src/file_policy.h"
 #include "../src/file_dates.h"
@@ -204,6 +205,37 @@ int main(int argc, char **argv) {
         require(visible.size() == 1 && all.size() == 2 && visible.first().relativeParent == "/Shelf",
                 "file search honors hidden scope and labels the parent without listing partial files");
         require(findLocalFiles(searchRoot, "  ", false, true).isEmpty(), "blank search does not scan all files");
+    }
+    {
+        const QString configPath = root + "/settings-store.json";
+        const KobrowseConfig::Store store{root, configPath, []() { return QStringLiteral("Fixture Font"); }};
+        QJsonObject config;
+        require(!store.read(config, false) && !QFileInfo(configPath).exists(), "settings read-only mode does not create a file");
+        const auto bytesOnDisk = [&]() {
+            QFile file(configPath);
+            require(file.open(QIODevice::ReadOnly), "settings fixture is readable");
+            return file.readAll();
+        };
+        const QByteArray raw("{\"otherPlugin\":true,\"kobrowse\":{\"show_hidden\":true,\"files\":{\"show_hidden\":false},\"open_books\":\"auto\",\"text_pt\":\"10,5\",\"scale_pct\":77,\"unknown\":42}}");
+        writeFile(configPath, raw);
+        require(store.read(config, false) && bytesOnDisk() == raw
+                && !KobrowseConfig::configOptionEnabled(config, "show_hidden"),
+                "read-only settings lookup prefers grouped values without migrating on disk");
+        require(store.read(config, true) && KobrowseConfig::configValue(config, "open_books").toString() == "1"
+                && KobrowseConfig::boundedNumber(config, "text_pt", 10, 4, 30) == 10.5
+                && KobrowseConfig::configValue(config, "list_font").toString() == "Fixture Font"
+                && !config.value("kobrowse").toObject().contains("scale_pct"),
+                "settings migrate legacy keys, comma decimals and supplied font default");
+        const QByteArray migrated = bytesOnDisk();
+        require(store.read(config, true) && bytesOnDisk() == migrated, "settings migration is idempotent");
+        require(store.save(QStringList() << "show_hidden", QStringList() << "1", config)
+                && KobrowseConfig::configOptionEnabled(config, "show_hidden")
+                && KobrowseConfig::configValue(config, "unknown").toInt() == 42 && config.value("otherPlugin").toBool(),
+                "settings save retains unknown keys and other top-level groups");
+        const QByteArray invalid("{\"kobrowse\":{\"files\":false}}");
+        writeFile(configPath, invalid);
+        require(!store.read(config, true) && !store.save(QStringList() << "show_hidden", QStringList() << "0", config)
+                && bytesOnDisk() == invalid, "invalid grouped settings are never replaced");
     }
     QString createError;
     require(createLocalDirectory(root, root + "/Books", QString::fromUtf8("Новая папка"), createError), "create folder in fixture");

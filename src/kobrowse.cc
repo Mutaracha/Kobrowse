@@ -99,6 +99,7 @@
 #include "item_style.h"
 #include "file_kind.h"
 #include "settings_model.h"
+#include "config_store.h"
 #include "footer_notice.h"
 #include "device_status.h"
 #include "setting_slider.h"
@@ -167,26 +168,6 @@ static QString (*g_originalScreenshotPath)(void *) = nullptr;
 static bool    HIDE_KOBO_IMAGES = true, HIDE_KOBO_TEXT = true, HIDE_KOBO_DOTFILES = true;
 
 // Ключи настроек kobrowse.json: имя, значение по умолчанию, пояснение
-struct CfgKey { const char *key, *def, *comment; };
-static const CfgKey CFG_KEYS[] = {
-    { "list_pt",       "8.5",           "Размер шрифта списка, пт: от 7 до 14; шаг 0.5." },
-    { "text_pt",       "10.0",          "Размер шрифта просмотра и правки текста, пт: от 7 до 18; шаг 0.5." },
-    { "list_font",     "Avenir",        "Шрифт списка: пустое значение — системный; по умолчанию Avenir или Avenir Next, если доступен." },
-    { "long_tap_ms",   "450",           "Длительность долгого нажатия, мс: от 350 до 700; шаг 50." },
-    { "allow_adds_edit", "0",           "Разрешить изменение содержимого .adds: 1 — да, 0 — нет. Корень .adds защищён." },
-    { "trash_enabled", "1",             "Корзина: 1 — перемещать в корзину, 0 — удалять после подтверждения." },
-    { "logging_enabled", "0",           "Журнал отладки: 1 — включён, 0 — выключен. Старые записи могут содержать личные данные." },
-    { "screen_logging_enabled", "0", "Диагностика полных перерисовок областей интерфейса Qt." },
-    { "sleep_logging_enabled", "0",     "Отдельный журнал сна и standby; записи могут содержать сведения о модулях." },
-    { "show_hidden",   "1",             "Скрытые файлы и папки: 1 — показывать, 0 — скрывать." },
-    { "archive_screenshots", "0", "Включать штатные скриншоты и сохранять их в .kobrowse_scr." },
-    { "use_native_keyboard", "1",      "Клавиатура: 1 — системная Kobo, 0 — собственная Kobrowse." },
-    { "open_books",    "1",             "Открытие книг: 1 — открывать в читалке, 0 — не открывать." },
-    { "hide_kobo_images", "1",          "Индексация Kobo: 1 — скрывать изображения, 0 — не скрывать." },
-    { "hide_kobo_text", "1",            "Индексация Kobo: 1 — скрывать текстовые файлы редактора (.txt, .log, .md, .json, .ini, .conf), 0 — не скрывать." },
-    { "hide_kobo_dotfiles", "1",        "Индексация Kobo: 1 — скрывать папки и файлы с точкой (кроме .kobo, .kobo-* (включая .kobo-images) и .adobe-digital-editions), 0 — не скрывать." },
-};
-
 static QString defaultListFont() {
     const QStringList available = QFontDatabase().families();
     const char *preferred[] = { "Avenir Next", "Avenir" };
@@ -264,9 +245,7 @@ static QStringList filterSelectableListFonts(
     return result;
 }
 static QString cfgDefault(const QString &key) {
-    if (key == u8("list_font")) return defaultListFont();
-    for (const CfgKey &k : CFG_KEYS) if (key == u8(k.key)) return u8(k.def);
-    return QString();
+    return key == u8("list_font") ? defaultListFont() : KobrowseConfig::defaultValue(key, QString());
 }
 
 static int ptToPx(double pt) { return qRound(pt * SCREEN_DPI / 72.0); }
@@ -300,111 +279,15 @@ static bool bookOpenEnabledFor(const QVariant &value) {
     return false;
 }
 
-static bool validKobrowseConfigObject(const QJsonObject &root) {
-    if (!root.contains(u8("kobrowse"))) return true;
-    if (!root.value(u8("kobrowse")).isObject()) return false;
-    const QJsonObject kb = root.value(u8("kobrowse")).toObject();
-    for (int g = 0; g < GroupCount; ++g) {
-        const char *gName = settingGroupJsonName(static_cast<SettingGroup>(g));
-        if (!gName) continue;
-        const QString gKey = QString::fromLatin1(gName);
-        if (kb.contains(gKey) && !kb.value(gKey).isObject()) return false;
-    }
-    return true;
+static KobrowseConfig::Store configStore() {
+    return {u8(KOBROWSE_ROOT), u8(KOBROWSE_JSON), defaultListFont};
 }
-
-// Organize known keys into logical group sub-objects, drop obsolete appearance keys,
-// and preserve unknown keys.
-static bool normalizeGroupedKobrowseSettings(QJsonObject &kb) {
-    bool changed = false;
-    static const char *const obsoleteKeys[] = {
-        "scale_pct", "icon_pt", "btn_radius_pt", "btn_font", "btn_pt", "msg_pt",
-        "gap_pt", "btn_margin_pt", "btn_height_pt", "btn_pen_pt",
-        "key_font_pt", "func_pt", "key_pt", "search_list_pt", "search_list_font"
-    };
-    for (const char *obsolete : obsoleteKeys) {
-        const QString key = QString::fromLatin1(obsolete);
-        if (kb.contains(key)) {
-            kb.remove(key);
-            changed = true;
-        }
-    }
-    for (const CfgKey &entry : CFG_KEYS) {
-        const QString k = u8(entry.key);
-        const char *gName = settingGroupJsonName(settingGroup(k));
-        if (!gName) continue;
-        const QString gKey = QString::fromLatin1(gName);
-        QJsonObject gObj = kb.value(gKey).toObject();
-        if (!gObj.contains(k)) {
-            if (kb.contains(k) && !kb.value(k).isObject()) {
-                QJsonValue migratedVal = kb.value(k);
-                if (k == u8("open_books") && migratedVal.isString()
-                    && migratedVal.toString().trimmed().toLower() == u8("auto"))
-                    migratedVal = u8("1");
-                gObj.insert(k, migratedVal);
-            } else {
-                gObj.insert(k, cfgDefault(k));
-            }
-            changed = true;
-        } else if (k == u8("open_books") && gObj.value(k).isString()
-                   && gObj.value(k).toString().trimmed().toLower() == u8("auto")) {
-            gObj.insert(k, u8("1"));
-            changed = true;
-        }
-        if (kb.contains(k) && !kb.value(k).isObject()) {
-            kb.remove(k);
-            changed = true;
-        }
-        if (kb.value(gKey).toObject() != gObj) {
-            kb.insert(gKey, gObj);
-            changed = true;
-        }
-    }
-    return changed;
-}
-
-static bool writeConfigDocument(const QString &jsonPath, const QJsonObject &config) {
-    QSaveFile output(jsonPath);
-    if (!output.open(QIODevice::WriteOnly)) return false;
-    const QByteArray bytes = QJsonDocument(config).toJson(QJsonDocument::Indented);
-    return output.write(bytes) == bytes.size() && output.commit();
-}
-
-// Existing invalid JSON is never replaced.
 static bool configRead(QJsonObject &out, bool initialize) {
-    const QString root = u8(KOBROWSE_ROOT), json = u8(KOBROWSE_JSON);
-    if (!safeLocalPath(root, json, true)) return false;
-    QFile f(json);
-    if (f.open(QIODevice::ReadOnly)) {
-        const QByteArray data = f.readAll();
-        QJsonParseError error;
-        const QJsonDocument doc = QJsonDocument::fromJson(data, &error);
-        if (f.error() != QFile::NoError || error.error != QJsonParseError::NoError || !doc.isObject()) return false;
-        out = doc.object();
-        if (!validKobrowseConfigObject(out)) return false;
-        if (initialize) {
-            QJsonObject kb = out.value(u8("kobrowse")).toObject();
-            if (!out.contains(u8("kobrowse")) || normalizeGroupedKobrowseSettings(kb)) {
-                out.insert(u8("kobrowse"), kb);
-                writeConfigDocument(json, out);
-            }
-        }
-        return true;
-    }
-    if (QFileInfo(json).exists() || QFileInfo(json).isSymLink() || !initialize) return false;
-    QJsonObject settings;
-    normalizeGroupedKobrowseSettings(settings);
-    out.insert(u8("kobrowse"), settings);
-    return writeConfigDocument(json, out);
+    return configStore().read(out, initialize);
 }
-static QVariant configValue(const QJsonObject &config, const QString &key, const QVariant &fallback = QVariant()) {
-    const QJsonObject kb = config.value(u8("kobrowse")).toObject();
-    if (const char *gName = settingGroupJsonName(settingGroup(key))) {
-        const QJsonObject gObj = kb.value(QString::fromLatin1(gName)).toObject();
-        if (gObj.contains(key)) return gObj.value(key).toVariant();
-    }
-    return (kb.contains(key) && !kb.value(key).isObject()) ? kb.value(key).toVariant() : fallback;
-}
+using KobrowseConfig::configValue;
+using KobrowseConfig::configOptionEnabled;
+using KobrowseConfig::configOptionEnabledDefault;
 
 static std::atomic<bool> g_loggingEnabled(false);
 static std::atomic<bool> g_sleepLoggingEnabled(false);
@@ -416,21 +299,6 @@ static int g_testLogConfigReads = 0;
 static int g_testSlotScans = 0;
 #endif
 
-static bool configOptionEnabled(const QJsonObject &config, const QString &key) {
-    const QVariant val = configValue(config, key, 0);
-    if (val.type() == QVariant::Bool) return val.toBool();
-    bool ok = false;
-    const double num = val.toString().trimmed().toDouble(&ok);
-    return ok ? (num != 0.0) : val.toBool();
-}
-static bool configOptionEnabledDefault(const QJsonObject &config, const QString &key, bool defaultValue) {
-    const QVariant val = configValue(config, key);
-    if (!val.isValid()) return defaultValue;
-    if (val.type() == QVariant::Bool) return val.toBool();
-    bool ok = false;
-    const double num = val.toString().trimmed().toDouble(&ok);
-    return ok ? (num != 0.0) : defaultValue;
-}
 static void syncNickelIndexFilterFlags(const QJsonObject &config, bool valid) {
     const bool hideImages = valid ? configOptionEnabledDefault(config, u8("hide_kobo_images"), true) : true;
     const bool hideText = valid ? configOptionEnabledDefault(config, u8("hide_kobo_text"), true) : true;
@@ -482,28 +350,9 @@ static bool isSleepLoggingEnabled(bool allowLazyRefresh = true) {
 }
 
 static bool saveConfig(const QStringList &keys, const QStringList &vals) {
-    if (keys.size() != vals.size()) return false;
-    QJsonObject config;
-    if (!configRead(config, true)) return false;
-    QJsonObject kb = config.value(u8("kobrowse")).toObject();
-    normalizeGroupedKobrowseSettings(kb);
-    for (int i = 0; i < keys.size(); ++i) {
-        const QString &key = keys.at(i);
-        if (const char *gName = settingGroupJsonName(settingGroup(key))) {
-            const QString gKey = QString::fromLatin1(gName);
-            QJsonObject gObj = kb.value(gKey).toObject();
-            gObj.insert(key, vals.at(i));
-            kb.remove(key);
-            kb.insert(gKey, gObj);
-        } else {
-            kb.insert(key, vals.at(i));
-        }
-    }
-    config.insert(u8("kobrowse"), kb);
-    const QString path = u8(KOBROWSE_JSON);
-    if (!safeLocalPath(u8(KOBROWSE_ROOT), path, true)) return false;
-    if (!writeConfigDocument(path, config)) return false;
-    syncCachedLogFlags(config, true);
+    QJsonObject saved;
+    if (!configStore().save(keys, vals, saved)) return false;
+    syncCachedLogFlags(saved, true);
     return true;
 }
 static void loadConfig() {
@@ -514,12 +363,7 @@ static void loadConfig() {
     const bool canUpdate = configRead(st, true);
     syncCachedLogFlags(st, canUpdate);
     auto num = [&st, canUpdate](const char *key, double def, double lo, double hi) {
-        if (!canUpdate) return def;
-        bool ok = false;
-        const QVariant value = configValue(st, u8(key));
-        const double v = value.type() == QVariant::Bool ? (ok = true, value.toBool() ? 1.0 : 0.0)
-            : value.toString().replace(QLatin1Char(','), QLatin1Char('.')).toDouble(&ok);
-        return (ok && v >= lo && v <= hi) ? v : def;
+        return canUpdate ? KobrowseConfig::boundedNumber(st, key, def, lo, hi) : def;
     };
     OPEN_BOOKS = canUpdate ? bookOpenEnabledFor(configValue(st, u8("open_books"), u8("1"))) : true;
     const double listPt = qBound(7.0, num("list_pt", 8.5, 4, 24), 14.0);
