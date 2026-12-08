@@ -2955,7 +2955,7 @@ public:
                 "Ъ shortcut belongs to ь, not to the adjacent key");
         for (int shift : {0, 1, 2}) {
             input->m_shift = shift;
-            input->m_field->clear(); input->setCursorPos(0);
+            input->m_field->setText(QString()); input->setCursorPos(0);
             input->onLongPress(softSign);
             require(input->m_field->text() == QString::fromUtf8("Ъ"), "hard sign stays uppercase in every shift state");
         }
