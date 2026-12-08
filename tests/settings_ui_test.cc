@@ -477,12 +477,12 @@ class SettingsUiTest {
         QTemporaryDir dir;
         require(dir.isValid(), "screenshot fixture root");
         const QString original = dir.filePath("screen_001.png");
-        const QString target = dir.filePath("kobrowse_scr/screen_001.png");
+        const QString target = dir.filePath(".kobrowse_scr/screen_001.png");
         require(screenshotPathInFolder(original, dir.path(), false) == original
-                && !QFileInfo::exists(dir.filePath("kobrowse_scr")), "disabled hook leaves original path and volume alone");
+                && !QFileInfo::exists(dir.filePath(".kobrowse_scr")), "disabled hook leaves original path and volume alone");
         const QString other = dir.filePath("other.png");
         require(screenshotPathInFolder(other, dir.path(), true) == other, "unexpected template is not redirected");
-        QFile obstruction(dir.filePath("kobrowse_scr"));
+        QFile obstruction(dir.filePath(".kobrowse_scr"));
         require(obstruction.open(QIODevice::WriteOnly), "create directory obstruction");
         obstruction.close();
         require(screenshotPathInFolder(original, dir.path(), true) == original, "blocked destination falls back");
@@ -949,7 +949,7 @@ class SettingsUiTest {
                 if (key->text() == QString::fromUtf8("⌫")) erase = key;
             }
             require(two && erase, "fixture has digit and erase keys");
-            require(g_editor->m_confirmText->text().contains("&#8199;")
+            require(g_editor->m_confirmText->text().contains("_")
                     && g_editor->m_confirmYes->isEnabled(), "empty page field leaves Go enabled and reserves digit space");
             const int digits = QString::number(ce->pageCount()).size();
             for (int i = 0; i <= digits; ++i) two->click();
@@ -1189,10 +1189,11 @@ class SettingsUiTest {
                 QTouchEvent event(type, &twistDevice, Qt::NoModifier, state, QList<QTouchEvent::TouchPoint>() << a << b);
                 g_imageViewer->handleTouch(&event);
             };
-            twist(QEvent::TouchBegin, Qt::TouchPointPressed, QPoint(40, 0));
-            twist(QEvent::TouchUpdate, Qt::TouchPointMoved, QPoint(0, 40));
-            twist(QEvent::TouchEnd, Qt::TouchPointReleased, QPoint(0, 40));
-            require(g_imageViewer->m_rotation == 90, "two-finger clockwise twist rotates 90 degrees");
+            g_imageViewer->setTopBarVisible(true);
+            g_imageViewer->m_rotateRight->click();
+            require(g_imageViewer->m_rotation == 90, "clockwise button rotates 90 degrees");
+            g_imageViewer->m_rotateLeft->click();
+            require(g_imageViewer->m_rotation == 0, "counterclockwise button reverses rotation");
             twist(QEvent::TouchBegin, Qt::TouchPointPressed, QPoint(40, 0));
             twist(QEvent::TouchUpdate, Qt::TouchPointMoved, QPoint(100, 0));
             twist(QEvent::TouchEnd, Qt::TouchPointReleased, QPoint(100, 0));
@@ -2903,11 +2904,11 @@ public:
             for (QPushButton *button : input->m_btns) {
                 require(button->property("role").toString() != "Digit", "language layout has no separate digit row");
                 const QString digit = button->property("holdDigit").toString();
-                if (!digit.isEmpty()) ++hints;
+                if (digit.size() == 1 && digit.at(0).isDigit()) ++hints;
                 if (digit == "0") zero = button;
             }
-            require(hints == 10 && zero && zero->text() == (language ? QStringLiteral("p") : QString::fromUtf8("з")),
-                    "zero belongs to P or З, with exactly ten digit hints");
+            require(hints == 10 && zero && zero->text() == (language ? QStringLiteral("p") : QString::fromUtf8("х")),
+                    "zero belongs to P or Х, with exactly ten digit hints");
             const QPoint key = zero->mapTo(input, zero->rect().center());
             touchSearch(*input, QEvent::TouchBegin, key);
             require(input->m_longTimer.isActive(), "digit shortcut arms long press");

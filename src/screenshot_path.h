@@ -14,7 +14,7 @@ inline QString screenshotPathInFolder(const QString &original, const QString &ro
     for (int i = 7; i < name.size() - 4; ++i)
         if (name.at(i) < QLatin1Char('0') || name.at(i) > QLatin1Char('9')) return original;
 
-    static const char folder[] = "kobrowse_scr";
+    static const char folder[] = ".kobrowse_scr";
     const int rootFd = openLocalDirectoryFd(root, root);
     if (rootFd < 0) return original;
     const int flags = O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC;
@@ -25,6 +25,6 @@ inline QString screenshotPathInFolder(const QString &original, const QString &ro
     if (folderFd < 0) return original;
     const bool writable = ::faccessat(folderFd, ".", W_OK | X_OK, 0) == 0;
     ::close(folderFd);
-    return writable ? root + QLatin1String("/kobrowse_scr/") + name : original;
+    return writable ? root + QLatin1String("/.kobrowse_scr/") + name : original;
 }
 #endif

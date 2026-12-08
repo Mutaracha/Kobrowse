@@ -2,6 +2,7 @@
 #define KOBROWSE_TEXT_DOCUMENT_H
 
 #include "atomic_file_ops.h"
+#include <QRegExp>
 #include "file_kind.h"
 #include "file_policy.h"
 
@@ -409,12 +410,13 @@ inline QByteArray encodeTextBytes(const QString &text, TextDocumentEncoding &enc
 
 inline TextInspectStatus inspectTextDocument(const QString &root, const QString &trash,
                                              const QString &path, qint64 &sizeOut,
-                                             QString &errorOut) {
+                                             QString &errorOut, bool trashPreview = false) {
     sizeOut = 0;
     errorOut.clear();
     const QString cleanPath = QDir::cleanPath(QFileInfo(path).absoluteFilePath());
     const QString cleanTrash = trash.isEmpty() ? QString() : QDir::cleanPath(QFileInfo(trash).absoluteFilePath());
-    if ((!cleanTrash.isEmpty() && pathWithin(cleanPath, cleanTrash)) || trashSubtreePath(root, path)) {
+    if (((!cleanTrash.isEmpty() && pathWithin(cleanPath, cleanTrash)) || trashSubtreePath(root, path))
+        && !(trashPreview && pathWithin(cleanPath, cleanTrash) && !isTrashMetadataPath(cleanTrash, cleanPath))) {
         errorOut = QString::fromUtf8("Открытие и правка файлов в корзине недоступны");
         return TextInspectError;
     }
@@ -451,9 +453,9 @@ inline TextInspectStatus inspectTextDocument(const QString &root, const QString 
 
 inline bool loadTextDocument(const QString &root, const QString &trash, const QString &path,
                              bool allowAdds, bool allowKobo,
-                             TextDocumentData &out, QString &errorOut) {
+                             TextDocumentData &out, QString &errorOut, bool trashPreview = false) {
     qint64 inspectedSize = 0;
-    const TextInspectStatus status = inspectTextDocument(root, trash, path, inspectedSize, errorOut);
+    const TextInspectStatus status = inspectTextDocument(root, trash, path, inspectedSize, errorOut, trashPreview);
     if (status == TextInspectError || status == TextInspectTooLarge) return false;
 
     const QFileInfo fi(QDir::cleanPath(QFileInfo(path).absoluteFilePath()));
@@ -507,7 +509,7 @@ inline bool loadTextDocument(const QString &root, const QString &trash, const QS
     if (!decodeTextBytes(raw, out, errorOut)) return false;
 
     const QString parent = fi.absolutePath();
-    out.readOnly = readOnlyLocalEntry(root, trash, fi.absoluteFilePath(), allowAdds, allowKobo)
+    out.readOnly = trashPreview || readOnlyLocalEntry(root, trash, fi.absoluteFilePath(), allowAdds, allowKobo)
         || !writableLocalDirectory(root, parent, allowAdds, allowKobo)
         || (::access(QFile::encodeName(fi.absoluteFilePath()).constData(), W_OK) != 0);
     return true;
@@ -711,6 +713,12 @@ inline QString renderMarkdownToHtml(const QString &markdown) {
         hasListItem = false;
     };
 
+    const auto tableCells = [](QString row) {
+        row = row.trimmed();
+        if (row.startsWith(QLatin1Char('|'))) row.remove(0, 1);
+        if (row.endsWith(QLatin1Char('|'))) row.chop(1);
+        return row.split(QLatin1Char('|'));
+    };
     for (int i = 0; i < lines.size(); ++i) {
         const QString &line = lines.at(i);
         const QString trimmed = line.trimmed();
@@ -783,6 +791,39 @@ inline QString renderMarkdownToHtml(const QString &markdown) {
                   + QLatin1String("</i></p>");
             continue;
         }
+        if (trimmed.contains(QLatin1Char('|'))) {
+            int separator = i + 1;
+            while (separator < lines.size() && lines.at(separator).trimmed().isEmpty()) ++separator;
+            const QStringList heading = tableCells(trimmed);
+            const QStringList rules = separator < lines.size() ? tableCells(lines.at(separator)) : QStringList();
+            bool valid = heading.size() >= 2 && heading.size() == rules.size();
+            const QRegExp marker(QLatin1String(":?-{3,}:?"));
+            for (const QString &rule : rules) valid = valid && marker.exactMatch(rule.trimmed());
+            if (valid) {
+                flushParagraph(); flushListItem();
+                html += QLatin1String("<table width='100%' border='1' cellspacing='0' cellpadding='5'>");
+                const auto addRow = [&](const QStringList &cells, bool header) {
+                    html += QLatin1String("<tr>");
+                    for (int col = 0; col < heading.size(); ++col) {
+                        html += header ? QLatin1String("<th>") : QLatin1String("<td>");
+                        html += KobrowseTextDetail::renderMarkdownInline(cells.value(col).trimmed());
+                        html += header ? QLatin1String("</th>") : QLatin1String("</td>");
+                    }
+                    html += QLatin1String("</tr>");
+                };
+                addRow(heading, true);
+                i = separator;
+                for (int next = i + 1; next < lines.size(); ++next) {
+                    const QString row = lines.at(next).trimmed();
+                    if (row.isEmpty()) continue;
+                    if (!row.contains(QLatin1Char('|')) || tableCells(row).size() != heading.size()) break;
+                    addRow(tableCells(row), false);
+                    i = next;
+                }
+                html += QLatin1String("</table>");
+                continue;
+            }
+        }
         // Unordered list: - item, * item, + item
         if (trimmed.size() >= 2
             && (trimmed.at(0) == QLatin1Char('-') || trimmed.at(0) == QLatin1Char('*') || trimmed.at(0) == QLatin1Char('+'))
@@ -791,7 +832,12 @@ inline QString renderMarkdownToHtml(const QString &markdown) {
             flushListItem();
             listIndentPx = 10 + qMin(3, leadingSpaces / 2) * 16;
             listPrefix = QString::fromUtf8("• ");
-            listLines << KobrowseTextDetail::renderMarkdownInline(trimmed.mid(2).trimmed());
+            QString item = trimmed.mid(2).trimmed();
+            if (item.startsWith(QLatin1String("[x] "), Qt::CaseInsensitive) || item.startsWith(QLatin1String("[ ] "))) {
+                listPrefix = item.at(1).isSpace() ? QString::fromUtf8("☐ ") : QString::fromUtf8("☑ ");
+                item.remove(0, 4);
+            }
+            listLines << KobrowseTextDetail::renderMarkdownInline(item);
             hasListItem = true;
             continue;
         }

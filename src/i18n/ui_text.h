@@ -26,7 +26,7 @@ inline QString screenshotLabel() {
     return QCoreApplication::translate("KobrowseSettings", "Скриншоты кнопкой питания");
 }
 inline QString screenshotHint() {
-    return QCoreApplication::translate("KobrowseSettings", "Включает штатные снимки и сохраняет их в kobrowse_scr. При выключении кнопка питания снова работает штатно.");
+    return QCoreApplication::translate("KobrowseSettings", "Включает штатные снимки и сохраняет их в .kobrowse_scr. При выключении кнопка питания снова работает штатно.");
 }
 inline QString screenshotState(bool enabled) {
     return enabled ? QCoreApplication::translate("KobrowseSettings", "включены")

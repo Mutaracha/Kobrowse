@@ -1020,6 +1020,12 @@ int main(int argc, char **argv) {
                 && !html.contains("<script>"),
                 "renderMarkdownToHtml formats Markdown and escapes raw HTML");
 
+        const QString table = renderMarkdownToHtml(QString::fromUtf8(
+            "| Name | Value |\n\n| --- | ---: |\n\n| **Bold** | <raw> |\n\n- [x] Done\n- [ ] Later"));
+        require(table.contains("<th>Name</th>") && table.contains("<td>&lt;raw&gt;</td>")
+                && table.contains(QString::fromUtf8("☑ Done")) && table.contains(QString::fromUtf8("☐ Later")),
+                "Markdown preview renders spaced pipe tables and task lists safely");
+
         const QString orderedMd = renderMarkdownToHtml(QString::fromUtf8(
             "5. **Повторные проверки в одном окне / режиме**\n"
             "   вторая строка описания пятого пункта\n"

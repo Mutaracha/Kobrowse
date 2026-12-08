@@ -11,7 +11,7 @@
 #include <unistd.h>
 
 inline bool loadViewerImage(const QString &root, const QString &trash, const QString &path,
-                            QImage &outImage, QString &errorOut) {
+                            QImage &outImage, QString &errorOut, bool trashPreview = false) {
     if (path.endsWith(QLatin1String(".webp"), Qt::CaseInsensitive)) {
         errorOut = KobrowseUi::unsupportedWebp();
         return false;
@@ -19,7 +19,8 @@ inline bool loadViewerImage(const QString &root, const QString &trash, const QSt
     const QString cleanRoot = QDir::cleanPath(QFileInfo(root).absoluteFilePath());
     const QString cleanTrash = trash.isEmpty() ? QString() : QDir::cleanPath(QFileInfo(trash).absoluteFilePath());
     const QString cleanPath = QDir::cleanPath(QFileInfo(path).absoluteFilePath());
-    if ((!cleanTrash.isEmpty() && pathWithin(cleanPath, cleanTrash)) || trashSubtreePath(cleanRoot, cleanPath)) {
+    if (((!cleanTrash.isEmpty() && pathWithin(cleanPath, cleanTrash)) || trashSubtreePath(cleanRoot, cleanPath))
+        && !(trashPreview && pathWithin(cleanPath, cleanTrash) && !isTrashMetadataPath(cleanTrash, cleanPath))) {
         errorOut = QCoreApplication::translate("ImageViewer", "Открытие и распаковка файлов в корзине недоступны");
         return false;
     }

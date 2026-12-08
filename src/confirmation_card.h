@@ -136,11 +136,14 @@ inline QWidget *buildPageKeypad(QWidget *card, const QFont &font, QString &input
 }
 
 inline void updatePageKeypad(QLabel *text, const QFont &keyFont, const QString &input, int total) {
-    const QFont font = pageDigitFont(keyFont);
+    QFont font = keyFont;
+    font.setFamily(QStringLiteral("monospace"));
+    if (text->font().pixelSize() > 0) font.setPixelSize(text->font().pixelSize());
+    else font.setPointSizeF(text->font().pointSizeF());
     const int fieldWidth = QString::number(qMax(1, total)).size();
     QString field = input.toHtmlEscaped();
-    // Figure spaces keep a digit-sized underline while the field is empty.
-    for (int i = input.size(); i < fieldWidth; ++i) field += QStringLiteral("&#8199;");
+    // Qt 5.2 does not paint an underline for trailing figure spaces.
+    for (int i = input.size(); i < fieldWidth; ++i) field += QStringLiteral("_");
     const QString size = font.pixelSize() > 0 ? QStringLiteral("%1px").arg(font.pixelSize())
                                               : QStringLiteral("%1pt").arg(font.pointSizeF());
     const QString numeric = QStringLiteral("<span style=\"font-family:'%1';font-size:%2;font-weight:%3\">%4</span>")

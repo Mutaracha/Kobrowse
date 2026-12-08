@@ -272,7 +272,7 @@ inline void buildKeyRows(QWidget *box, QVBoxLayout *layout, QVector<QPushButton 
             } else {
                 b = new QPushButton(box);
             }
-            b->setFont(isIconRole(d.role) ? functionFont : (d.role == "out" ? keyFont : functionFont));
+            b->setFont(d.role == "out" || d.role == "Digit" ? keyFont : functionFont);
             b->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
             b->setFixedSize(widths.at(i), kh);
             b->setFocusPolicy(Qt::NoFocus);

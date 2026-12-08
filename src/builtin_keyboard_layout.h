@@ -54,7 +54,10 @@ static const QVector<KbLayout> KB = makeLayouts();
 static const QVector<KeyDef> KB_DIGITS(10, KD("Digit"));
 inline QString keyboardDigit(int column) { return QString::number((column + 1) % 10); }
 inline QString keyboardHoldDigit(int layout, int row, int column) {
-    return layout < 2 && row == 0 && column >= 0 && column < 10 ? keyboardDigit(column) : QString();
+    if (layout == 0 && row == 2 && column == 6) return QString::fromUtf8("Ъ");
+    if (row != 0 || column < 0) return QString();
+    if (layout == 0) return column == 0 ? QString::fromUtf8("ё") : column <= 10 ? keyboardDigit(column - 1) : QString();
+    return layout == 1 && column < 10 ? keyboardDigit(column) : QString();
 }
 
 

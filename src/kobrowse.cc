@@ -175,7 +175,7 @@ static const CfgKey CFG_KEYS[] = {
     { "screen_logging_enabled", "0", "Диагностика полных перерисовок областей интерфейса Qt." },
     { "sleep_logging_enabled", "0",     "Отдельный журнал сна и standby; записи могут содержать сведения о модулях." },
     { "show_hidden",   "1",             "Скрытые файлы и папки: 1 — показывать, 0 — скрывать." },
-    { "archive_screenshots", "0", "Включать штатные скриншоты и сохранять их в kobrowse_scr." },
+    { "archive_screenshots", "0", "Включать штатные скриншоты и сохранять их в .kobrowse_scr." },
     { "use_native_keyboard", "1",      "Клавиатура: 1 — системная Kobo, 0 — собственная Kobrowse." },
     { "open_books",    "1",             "Открытие книг: 1 — открывать в читалке, 0 — не открывать." },
     { "hide_kobo_images", "1",          "Индексация Kobo: 1 — скрывать изображения, 0 — не скрывать." },
@@ -2257,7 +2257,7 @@ private:
     }
     void onLongPress(QPushButton *b) {
         const QString digit = b->property("holdDigit").toString();
-        if (!digit.isEmpty()) { insertText(digit); return; }
+        if (!digit.isEmpty()) { insertText(m_shift ? digit.toUpper() : digit); return; }
         const QString role = b->property("role").toString();
         if (role == "Spc") { showLayoutMenu(); return; }
         if (role == "DB") { deleteWord(-1); return; }
@@ -2738,7 +2738,7 @@ public:
 
     QFont gutterFont() const {
         QFont gf = font();
-        gf.setPixelSize(qMax(11, qRound(font().pixelSize() * 0.80)));
+        gf.setPixelSize(qMax(11, qRound(font().pixelSize() * 0.75)));
         gf.setBold(false);
         return gf;
     }
@@ -3860,7 +3860,7 @@ private:
     void onLongPress(QPushButton *b) {
         if (!b || !m_editMode || m_readOnly) return;
         const QString digit = b->property("holdDigit").toString();
-        if (!digit.isEmpty()) { insertEditorText(digit); return; }
+        if (!digit.isEmpty()) { insertEditorText(m_shift ? digit.toUpper() : digit); return; }
         const QString role = b->property("role").toString();
         if (role == u8("Spc")) {
             const int h = KB.size() * (m_kh + 4) + 8;
@@ -4161,7 +4161,7 @@ public:
         m_titleLabel = new PlainLabel(m_fileName, m_topBar);
         m_titleLabel->setObjectName(u8("imageViewerTitle"));
         QFont titleFont = georgiaFont();
-        titleFont.setPixelSize(qMax(20, qRound(FONT_MSG * 1.45)));
+        titleFont.setPixelSize(qMax(16, qRound(LIST_PX * .9)));
         titleFont.setLetterSpacing(QFont::AbsoluteSpacing, 0);
         titleFont.setWordSpacing(0);
         titleFont.setStretch(QFont::Unstretched);
@@ -4169,6 +4169,26 @@ public:
         m_titleLabel->setFont(titleFont);
         m_titleLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
         topRow->addWidget(m_titleLabel, 1, Qt::AlignVCenter);
+
+        const auto addRotation = [&](int degrees, const QString &label, const QString &name) {
+            auto *button = new QPushButton(label, m_topBar);
+            button->setFont(titleFont);
+            button->setFixedSize(closeSize, closeSize);
+            button->setAttribute(Qt::WA_AcceptTouchEvents);
+            button->setAccessibleName(name);
+            button->setStyleSheet(u8("QPushButton{border:none;background:white;} QPushButton:pressed{background:black;color:white;}"));
+            connect(button, &QPushButton::clicked, this, [this, degrees]() {
+                screenTrace("action", "image-viewer", "rotate");
+                m_rotation = (m_rotation + degrees + 360) % 360;
+                m_cachedSize = QSize();
+                clampPan();
+                update();
+            });
+            topRow->addWidget(button, 0, Qt::AlignVCenter);
+            return button;
+        };
+        m_rotateLeft = addRotation(-90, u8("↶"), tr("Повернуть против часовой стрелки"));
+        m_rotateRight = addRotation(90, u8("↷"), tr("Повернуть по часовой стрелке"));
 
         m_zoomBtn = new ChromeButton(I_ACTUAL_SIZE, QString(), m_topBar);
         m_zoomBtn->setObjectName(u8("imageViewerZoom"));
@@ -4186,6 +4206,7 @@ public:
         });
         topRow->addWidget(m_zoomBtn, 0, Qt::AlignVCenter);
 
+        topRow->addSpacing(qMax(8, GAP));
         m_closeBtn = new ChromeButton(I_CLOSE, QString(), m_topBar);
         m_closeBtn->setObjectName(u8("closeImageViewer"));
         m_closeBtn->setAttribute(Qt::WA_AcceptTouchEvents);
@@ -4195,7 +4216,9 @@ public:
         connect(m_closeBtn, &QPushButton::clicked, this, [this]() { close(); });
         topRow->addWidget(m_closeBtn, 0, Qt::AlignVCenter);
 
-        m_barHeight = closeSize + 2 * vPad + 1;
+        QFont detailFont = LIST_FONT.isEmpty() ? font() : QFont(LIST_FONT);
+        detailFont.setPixelSize(qMax(1, LIST_DETAIL_PX));
+        m_barHeight = qMax(closeSize, 2 * QFontMetrics(detailFont).lineSpacing()) + 2 * vPad + 1;
         m_topBar->hide();
         qApp->installEventFilter(this);
     }
@@ -4350,7 +4373,7 @@ private:
         if (!m_topBar) return;
         m_topBar->setGeometry(0, 0, width(), m_barHeight);
         if (m_titleLabel && m_closeBtn) {
-            const int avail = qMax(80, width() - m_closeBtn->width() - m_zoomBtn->width() - GAP * 3 - 40);
+            const int avail = qMax(80, width() - 4 * m_closeBtn->width() - GAP * 4 - 56);
             const QFontMetrics fm(m_titleLabel->font());
             const QString prefix = u8("%1 / %2  ·  ").arg(m_imageIndex + 1).arg(m_images.size());
             m_titleLabel->setText(prefix + fm.elidedText(m_fileName, Qt::ElideMiddle, qMax(0, avail - fm.width(prefix))));
@@ -4359,7 +4382,7 @@ private:
 
     QPushButton *buttonAt(const QPoint &p) const {
         if (!m_topBar || !m_topBar->isVisible() || !m_closeBtn) return nullptr;
-        for (QPushButton *button : {m_closeBtn, m_zoomBtn})
+        for (QPushButton *button : {static_cast<QPushButton *>(m_closeBtn), static_cast<QPushButton *>(m_zoomBtn), m_rotateLeft, m_rotateRight})
             if (button->rect().contains(button->mapFrom(this, p))) return button;
         return nullptr;
     }
@@ -4397,9 +4420,9 @@ private:
         const QList<QTouchEvent::TouchPoint> pts = static_cast<QTouchEvent *>(e)->touchPoints();
         const QPoint p = pts.isEmpty() ? QPoint() : mapFromGlobal(pts.first().screenPos().toPoint());
 
-        // Choose pinch or twist once the movement passes a threshold. Stable
-        // touch IDs prevent a reordered point list from faking a rotation.
-        if (t == QEvent::TouchBegin) { m_multi = Idle; m_startDistance = 0; m_twistAngle = 0; }
+        // Track pinch once the movement passes a threshold. Stable
+        // touch IDs keep the point ordering consistent.
+        if (t == QEvent::TouchBegin) { m_multi = Idle; m_startDistance = 0; }
         if ((t == QEvent::TouchBegin || t == QEvent::TouchUpdate) && pts.size() == 2) {
             auto a = pts.at(0), b = pts.at(1);
             if (a.id() > b.id()) qSwap(a, b);
@@ -4407,21 +4430,14 @@ private:
             const QPointF midpoint = mapFromGlobal(axis.pointAt(.5).toPoint()) - QPointF(width()/2.0, height()/2.0);
             if (axis.length() >= 20) {
                 if (!m_startDistance) {
-                    m_startDistance = axis.length(); m_startAngle = axis.angle();
+                    m_startDistance = axis.length();
                     m_startZoom = m_actualSize ? qreal(m_image.width()) / qMax(1, fitImageSize().width()) : m_zoom; m_startPan = m_pan; m_startMidpoint = midpoint;
                 }
                 const qreal ratio = axis.length() / m_startDistance;
-                qreal delta = axis.angle() - m_startAngle;
-                if (delta > 180) delta -= 360;
-                if (delta < -180) delta += 360;
-                if (m_multi == Tracking) {
-                    if (qAbs(delta) >= 30 && qAbs(delta) / 30 > qAbs(ratio - 1) / .15) m_multi = Twist;
-                    else if (qAbs(ratio - 1) >= .15) {
-                        screenTrace("action", "image-viewer", "pinch");
-                        m_multi = Pinch;
-                    }
+                if (m_multi == Tracking && qAbs(ratio - 1) >= .15) {
+                    screenTrace("action", "image-viewer", "pinch");
+                    m_multi = Pinch;
                 }
-                if (m_multi == Twist) m_twistAngle = delta;
                 if (m_multi == Pinch) {
                     const qreal zoom = qBound<qreal>(1, m_startZoom * ratio, qMax<qreal>(3, m_startZoom));
                     const QPointF oldPan = m_pan;
@@ -4440,13 +4456,6 @@ private:
             e->accept(); return true;
         }
         if (m_multi != Idle && t != QEvent::TouchBegin) {
-            if (t == QEvent::TouchEnd && m_multi == Twist && qAbs(m_twistAngle) >= 30) {
-                screenTrace("action", "image-viewer", "rotate");
-                m_rotation = (m_rotation + (m_twistAngle < 0 ? 90 : 270)) % 360;
-                m_cachedSize = QSize();
-                clampPan();
-                update();
-            }
             if (t == QEvent::TouchEnd || t == QEvent::TouchCancel) m_multi = Idle;
             e->accept(); return true;
         }
@@ -4540,8 +4549,9 @@ private:
     int m_swipeDirection = 0;
     bool m_swipeUp = false, m_actualSize = false;
     ChromeButton *m_zoomBtn = nullptr;
-    enum MultiGesture { Idle, Tracking, Pinch, Twist } m_multi = Idle;
-    qreal m_startDistance = 0, m_startAngle = 0, m_twistAngle = 0, m_startZoom = 1;
+    QPushButton *m_rotateLeft = nullptr, *m_rotateRight = nullptr;
+    enum MultiGesture { Idle, Tracking, Pinch } m_multi = Idle;
+    qreal m_startDistance = 0, m_startZoom = 1;
     int m_rotation = 0;
     qreal m_zoom = 1;
     QPointF m_pan, m_dragStart, m_startPan, m_startMidpoint;
@@ -4586,7 +4596,7 @@ static bool ktext_open(QWidget *fallbackHost, const QString &root, const QString
 }
 
 static bool kimage_open(QWidget *fallbackHost, const QString &root, const QString &trash,
-                        const QString &path, QString *errorOut = nullptr) {
+                        const QString &path, QString *errorOut = nullptr, bool trashPreview = false) {
     QWidget *host = koboHostWindow();
     if (!host && fallbackHost) host = fallbackHost->window();
     if (!host) {
@@ -4595,7 +4605,7 @@ static bool kimage_open(QWidget *fallbackHost, const QString &root, const QStrin
     }
     QImage image;
     QString err;
-    if (!loadViewerImage(root, trash, path, image, err)) {
+    if (!loadViewerImage(root, trash, path, image, err, trashPreview)) {
         if (errorOut) *errorOut = err;
         return false;
     }
@@ -5702,6 +5712,11 @@ private:
         t += (fi.isDir() && !fi.isSymLink() ? u8("Изменена: ") : u8("Изменён: "))
             + (modified.isValid() ? modified.toString(u8("dd.MM.yyyy hh:mm")) : u8("недоступна")) + u8("\n");
         t += u8("Где: ") + fi.absolutePath();
+        TrashEntryMetadata metadata;
+        bool found = false;
+        QString metadataError;
+        if (inTrashView() && loadTrashEntryMetadata(m_root, m_trash, fi.absoluteFilePath(), metadata, found, metadataError) && found)
+            t += u8("\nИсходный путь восстановления: ") + metadata.originalPath;
         m_info->setText(t);
         m_info->show();
         ensureMarkedVisible();
@@ -6645,7 +6660,7 @@ private:
 
         if (viewState.showParentRow) {
             QTreeWidgetItem *parent = new QTreeWidgetItem(m_list);
-            parent->setText(0, u8(".."));
+            parent->setText(0, u8("↰"));
             parent->setData(0, ROLE_DIR, true);
             parent->setData(0, ROLE_PARENT, true);
             parent->setData(0, ROLE_DETAIL, u8("Родительская папка"));
@@ -6747,7 +6762,7 @@ private:
             return;
         }
         if (inTrashView() || pathWithin(path, m_trash) || trashSubtreePath(m_root, path)) {
-            showMessage(u8("Открытие и распаковка файлов в корзине недоступны"));
+            openTrashPreview(path);
             return;
         }
         // The internal reader stages and verifies the entire archive; the ZIP
@@ -6912,9 +6927,23 @@ private:
 
     // Открыть книгу. Окно менеджера сначала прячется (иначе останется поверх читалки);
     // при ошибке показывается снова с сообщением, при успехе — закрывается.
+    void openTrashPreview(const QString &path) {
+        QString error;
+        if (isTextFileName(path)) {
+            TextDocumentData doc;
+            if (loadTextDocument(m_root, m_trash, path, ALLOW_ADDS, m_allowKobo, doc, error, true)
+                && ktext_open(this, m_root, m_trash, path, doc, ALLOW_ADDS, m_allowKobo, false)) return;
+        } else if (isImageFileName(path)) {
+            if (kimage_open(this, m_root, m_trash, path, &error, true)) return;
+        } else {
+            error = u8("Открытие книг и распаковка архивов в корзине недоступны");
+        }
+        showMessage(error.isEmpty() ? u8("Не удалось открыть файл") : error);
+    }
+
     void openFile(const QString &path) {
         if (inTrashView() || pathWithin(path, m_trash) || trashSubtreePath(m_root, path)) {
-            showMessage(u8("Открытие и распаковка файлов в корзине недоступны"));
+            openTrashPreview(path);
             return;
         }
         if (isTextFileName(path)) {
@@ -8395,13 +8424,13 @@ static struct nh_info kobrowse_info = {
 // A C-linkage symbol with the same C++ QString return ABI and explicit this
 // argument as ScreenshotMaker::fileName(). The native function still owns the
 // counter; Nickel checks existence and saves using the returned path.
-extern "C" __attribute__((visibility("default"))) QString kobrowse_screenshot_path(void *maker) {
+extern "C" __attribute__((visibility("default"))) QString .kobrowse_screenshot_path(void *maker) {
     const QString original = g_originalScreenshotPath ? g_originalScreenshotPath(maker) : QString();
     return screenshotPathInFolder(original, u8(KOBROWSE_ROOT), g_redirectScreenshots.load());
 }
 
 static struct nh_hook kobrowse_hook[] = {
-    { .sym = "_ZN15ScreenshotMaker8fileNameEv", .sym_new = "kobrowse_screenshot_path",
+    { .sym = "_ZN15ScreenshotMaker8fileNameEv", .sym_new = ".kobrowse_screenshot_path",
       .lib = "libnickel.so.1.0.0", .out = nh_symoutptr(g_originalScreenshotPath),
       .desc = "Optional native screenshot directory", .optional = true },
     {0},
