@@ -1,4 +1,5 @@
 #include "../src/sleep_lifecycle.h"
+#include "../src/usb_lifecycle.h"
 #include <QApplication>
 #include <QWidget>
 #include <QTextStream>
@@ -17,14 +18,61 @@ signals:
     void resumingFromSleep();
     void resumedFromSleep();
 };
+class FakeUsbManager : public QObject {
+    Q_OBJECT
+public:
+    void plug() { emit plugged(); }
+    void unplug() { emit unplugged(); }
+    void connectStorage() { emit aboutToConnect(); }
+signals:
+    void plugged();
+    void unplugged();
+    void aboutToConnect();
+};
 static void require(bool ok, const char *message) {
     if (!ok) { QTextStream(stderr) << "FAIL: " << message << '\n'; std::exit(1); }
 }
 static void restoreNow(SleepLifecycle &lifecycle) {
     require(QMetaObject::invokeMethod(&lifecycle, "tryRestore", Qt::DirectConnection), "invoke wake attempt");
 }
+static void testUsbLifecycle() {
+    FakeUsbManager plug, workflow;
+    std::atomic<bool> closing(false);
+    UsbLifecycle::Jobs jobs{true, false};
+    int closes = 0, cancellations = 0, restores = 0, logs = 0;
+    bool pending = false, silenced = false;
+    UsbLifecycle lifecycle({[&]() { return jobs; }, [&]() { ++cancellations; },
+        []() { return true; }, [&]() { ++closes; silenced = closing.load(); },
+        [&](const QString &) { ++logs; }, [&]() { ++restores; pending = true; },
+        [&]() { return pending; }}, closing, nullptr);
+    lifecycle.bind(&plug, &workflow);
+    lifecycle.bind(&plug, &workflow);
+    require(lifecycle.managersBound(), "both USB managers are bound");
+    plug.plug();
+    require(cancellations == 1 && restores == 1 && closes == 0 && logs == 0
+            && !closing.load() && lifecycle.retryTimer().isActive() && lifecycle.retryTimer().interval() == 200,
+            "native plug is synchronous, cancels pending work once and defers silent close");
+    jobs.paste = false;
+    require(QMetaObject::invokeMethod(const_cast<QTimer *>(&lifecycle.retryTimer()), "timeout", Qt::DirectConnection)
+            && closes == 1 && silenced && !closing.load() && !lifecycle.retryTimer().isActive()
+            && lifecycle.retryTimer().interval() == 0, "worker drain closes with USB guard and resets retry");
+    plug.unplug();
+    require(restores == 2 && closes == 1, "unplug only requests screenshot restoration");
+    lifecycle.observeNativeView();
+    require(restores == 2 && closes == 2 && silenced, "visible USB view closes without duplicating pending restoration");
+    workflow.connectStorage();
+    require(restores == 3 && closes == 3 && logs == 0, "aboutToConnect is also handled synchronously and silently");
+    jobs.zip = true;
+    lifecycle.close(false); lifecycle.close(false);
+    require(logs == 1 && closes == 3, "non-signal drain logs only once during retries");
+    jobs.zip = false;
+    lifecycle.close(false);
+    require(logs == 2 && closes == 4 && !silenced, "non-USB close retains normal logging");
+}
+
 int main(int argc, char **argv) {
     QApplication app(argc, argv);
+    testUsbLifecycle();
     QWidget host; host.resize(600, 800); host.show();
     QWidget browser(&host), search(&host); browser.show(); search.show(); app.processEvents();
     SleepViewState state(true, false, false, false, false);

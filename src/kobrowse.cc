@@ -80,6 +80,7 @@
 #include "path_label.h"
 #include "sleep_policy.h"
 #include "sleep_lifecycle.h"
+#include "usb_lifecycle.h"
 #include "firmware_version.h"
 #include "file_policy.h"
 #include "screenshot_path.h"
@@ -4320,34 +4321,34 @@ static QFileSystemWatcher  *g_watch = nullptr;
 static QTimer              *g_poll = nullptr;  // страховка: inotify на /tmp иногда молчит
 
 // Signals and read-only queries do not replace Kobalt's NickelHook entries.
-static QTimer *g_lifecycleClose = nullptr;
-static QAction *g_usbPlugAction = nullptr;
-static QAction *g_usbUnplugAction = nullptr;
 static SleepLifecycle *g_sleepLifecycle = nullptr;
-static QPointer<QObject> g_plugManager;
-static QPointer<QObject> g_plugWorkflow;
+static QPointer<UsbLifecycle> g_usbLifecycle;
 
-static void closeForLifecycle(bool usbSignal = false);
-
-static QTimer *ensureLifecycleCloseTimer() {
-    if (!g_lifecycleClose) {
-        g_lifecycleClose = new QTimer(QCoreApplication::instance());
-        g_lifecycleClose->setSingleShot(true);
-        g_lifecycleClose->setInterval(0);
-        QObject::connect(g_lifecycleClose, &QTimer::timeout, []() { closeForLifecycle(true); });
+static UsbLifecycle *ensureUsbLifecycle() {
+    if (!g_usbLifecycle) {
+        const UsbLifecycle::Host host = {
+            []() -> UsbLifecycle::Jobs {
+                return {PasteRunner::activeJobs() > 0, ZipCreateRunner::activeJobs() > 0 || ZipExtractRunner::activeJobs() > 0};
+            },
+            []() { PasteRunner::cancelAll(); ZipCreateRunner::cancelAll(); ZipExtractRunner::cancelAll(); },
+            []() -> bool { return g_editor || g_imageViewer || g_search || g_win; },
+            []() {
+                if (g_editor) g_editor->close();
+                if (g_imageViewer) g_imageViewer->close();
+                if (g_search) g_search->close();
+                if (g_win) g_win->close();
+            },
+            [](const QString &message) { klog(message); },
+            []() { queueScreenshotRestore(); },
+            []() { return g_screenshotRestorePending; }
+        };
+        g_usbLifecycle = new UsbLifecycle(host, g_usbClosingWindows, QCoreApplication::instance());
     }
-    return g_lifecycleClose;
+    return g_usbLifecycle;
 }
 
-static QAction *ensureUsbPlugAction() {
-    if (!g_usbPlugAction && QCoreApplication::instance()) {
-        g_usbPlugAction = new QAction(QCoreApplication::instance());
-        QObject::connect(g_usbPlugAction, &QAction::triggered, []() {
-            queueScreenshotRestore();
-            closeForLifecycle(true);
-        });
-    }
-    return g_usbPlugAction;
+static void closeForLifecycle(bool usbSignal = false) {
+    ensureUsbLifecycle()->close(usbSignal);
 }
 
 static void attachSleepWindow(QWidget *window) {
@@ -4365,53 +4366,6 @@ static void attachSleepWindow(QWidget *window) {
     if (isSleepLoggingEnabled())
         sleeplog(connected ? u8("sleep: lifecycle connected")
                            : u8("sleep: lifecycle signals or native queries unavailable"));
-}
-static bool g_lifecycleStopLogged = false;
-static void closeForLifecycle(bool usbSignal) {
-    // При USB просим фоновые потоки остановиться в безопасной точке и закрываем
-    // окна только после их выхода и очистки временных файлов. Сон обрабатывается
-    // отдельно: сигнал лишь запрашивает отмену и не ждёт worker.
-    const bool pasteActive = PasteRunner::activeJobs() > 0;
-    const bool zipActive = ZipCreateRunner::activeJobs() > 0
-                        || ZipExtractRunner::activeJobs() > 0;
-    if (pasteActive || zipActive) {
-        // Накопитель вот-вот будет передан: текущий неполный элемент или архив
-        // не будет опубликован, уже завершённые элементы останутся. Записываем
-        // в журнал только один раз за остановку, чтобы при включённом Авто USB
-        // не переоткрывать файл на /mnt/onboard каждые 200 мс перед umount.
-        PasteRunner::cancelAll();
-        ZipCreateRunner::cancelAll();
-        ZipExtractRunner::cancelAll();
-        if (!usbSignal && !g_lifecycleStopLogged) {
-            g_lifecycleStopLogged = true;
-            klog(pasteActive ? u8("USB lifecycle: stopping paste before closing")
-                             : u8("USB lifecycle: stopping zip before closing"));
-        }
-        QTimer *timer = ensureLifecycleCloseTimer();
-        if (!timer->isActive()) timer->start(200);
-        return;
-    }
-    g_lifecycleStopLogged = false;
-    // Ждать больше нечего: снимаем взведённое ожидание и возвращаем нулевой
-    // интервал для следующего вызова.
-    if (g_lifecycleClose) {
-        if (g_lifecycleClose->isActive()) g_lifecycleClose->stop();
-        g_lifecycleClose->setInterval(0);
-    }
-    struct UsbLogSilenceGuard {
-        bool active;
-        explicit UsbLogSilenceGuard(bool enable) : active(enable) {
-            if (active) g_usbClosingWindows.store(true);
-        }
-        ~UsbLogSilenceGuard() {
-            if (active) g_usbClosingWindows.store(false);
-        }
-    } silenceLogs(usbSignal);
-    if (!usbSignal && (g_editor || g_imageViewer || g_search || g_win)) klog(u8("USB lifecycle: closing windows"));
-    if (g_editor) g_editor->close();
-    if (g_imageViewer) g_imageViewer->close();
-    if (g_search) g_search->close();
-    if (g_win) g_win->close();
 }
 // Единственная точка создания службы сна. Тест вызывает её же, поэтому связка
 // «сон → остановка пакета» проверяется без запуска всего плагина.
@@ -4458,37 +4412,17 @@ static bool tryBindSleepLifecycle(bool logIfDeferred) {
     return bound;
 }
 static void setupLifecycleSignals() {
-    QAction *usbAction = ensureUsbPlugAction();
+    if (!QCoreApplication::instance()) return;
+    UsbLifecycle *lifecycle = ensureUsbLifecycle();
     typedef QObject *(*Manager)();
-    Manager plug = nsym<Manager>("_ZN11PlugManager14sharedInstanceEv");
-    QObject *p = plug ? plug() : nullptr;
-    if (p && usbAction && p != g_plugManager) {
-        g_plugManager = p;
-        // AutoConnection вызывает слот синхронно на потоке GUI без постановки
-        // в конец очереди событий, как делал QTimer::start().
-        QObject::connect(p, SIGNAL(plugged()), usbAction, SLOT(trigger()), Qt::AutoConnection);
-        if (!g_usbUnplugAction) {
-            g_usbUnplugAction = new QAction(QCoreApplication::instance());
-            QObject::connect(g_usbUnplugAction, &QAction::triggered, []() { queueScreenshotRestore(); });
-        }
-        if (p->metaObject()->indexOfSignal("unplugged()") >= 0)
-            QObject::connect(p, SIGNAL(unplugged()), g_usbUnplugAction, SLOT(trigger()), Qt::AutoConnection);
-    }
-    // PlugWorkflowManager испускает aboutToConnect() перед передачей тома по USB
-    // (и при диалоге, и при включённом Авто USB).
-    Manager usbWorkflow = nsym<Manager>("_ZN19PlugWorkflowManager14sharedInstanceEv");
-    QObject *usb = usbWorkflow ? usbWorkflow() : nullptr;
-    if (usb && usbAction && usb != g_plugWorkflow) {
-        g_plugWorkflow = usb;
-        QObject::connect(usb, SIGNAL(aboutToConnect()), usbAction, SLOT(trigger()), Qt::AutoConnection);
-    }
-    // Fallback if a signal was missed, using the same optional Nickel queries as Kobalt.
-    typedef bool (*Query)(const void *);
-    Query usbVisible = nsym<Query>("_ZN19PlugWorkflowManager20pluggedInViewVisibleEv");
-    if (usb && usbVisible && usbVisible(usb)) {
-        if (!g_screenshotRestorePending) queueScreenshotRestore();
-        closeForLifecycle(true);
-    }
+    const auto plug = nsym<Manager>("_ZN11PlugManager14sharedInstanceEv");
+    const auto workflow = nsym<Manager>("_ZN19PlugWorkflowManager14sharedInstanceEv");
+    QObject *manager = plug ? plug() : nullptr;
+    QObject *usb = workflow ? workflow() : nullptr;
+    lifecycle->bind(manager, usb);
+    // Fallback if a signal was missed; leave the native query in the adapter.
+    const auto visible = nsym<bool (*)(const void *)>("_ZN19PlugWorkflowManager20pluggedInViewVisibleEv");
+    if (usb && visible && visible(usb)) lifecycle->observeNativeView();
 }
 
 // Главное окно Nickel. MWC_currentView на главном экране может вернуть nullptr —
@@ -4710,7 +4644,7 @@ static void kobrowse_font_diag() {
 static int g_sleepBindTicks = 0;
 static void checkKobrowseTriggers() {
     if (g_win || g_search || g_editor || g_imageViewer
-        || (g_screenshotsRequested && (!g_plugManager || !g_plugWorkflow))) setupLifecycleSignals();
+        || (g_screenshotsRequested && (!g_usbLifecycle || !g_usbLifecycle->managersBound()))) setupLifecycleSignals();
     if (g_sleepLifecycle) {
         if (g_win || g_search || g_editor || g_imageViewer) {
             if (!g_sleepLifecycle->connected()) tryBindSleepLifecycle(false);
@@ -4815,8 +4749,7 @@ static int kobrowse_init() {
              .arg(QString::fromLatin1(KOBROWSE_BUILD_NUMBER))
              .arg(describeCanSuspendSlots()));
     }
-    ensureLifecycleCloseTimer();
-    ensureUsbPlugAction();
+    ensureUsbLifecycle();
     QObject::connect(QCoreApplication::instance(), &QCoreApplication::aboutToQuit, []() { closeForLifecycle(false); });
     // Не дёргаем ленивые синглтоны Nickel синхронно внутри dlopen imageformats:
     // привязываем сигналы сна и USB в цикле событий после завершения старта.
