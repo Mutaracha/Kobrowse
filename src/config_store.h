@@ -49,6 +49,9 @@ struct Store {
     QString (*listFont)();
     bool read(QJsonObject &out, bool initialize) const;
     bool save(const QStringList &keys, const QStringList &values, QJsonObject &saved) const;
+
+private:
+    bool readDocument(QJsonObject &out, bool allowMissing) const;
 };
 
 inline bool validKobrowseConfigObject(const QJsonObject &root) {
@@ -132,36 +135,38 @@ inline QVariant configValue(const QJsonObject &config, const QString &key, const
     return (kb.contains(key) && !kb.value(key).isObject()) ? kb.value(key).toVariant() : fallback;
 }
 
-// Existing invalid JSON is never replaced.
-inline bool Store::read(QJsonObject &out, bool initialize) const {
+// Only a genuinely absent file may be initialized; invalid JSON stays intact.
+inline bool Store::readDocument(QJsonObject &out, bool allowMissing) const {
     if (!safeLocalPath(root, json, true)) return false;
     QFile f(json);
-    if (f.open(QIODevice::ReadOnly)) {
-        const QByteArray data = f.readAll();
-        QJsonParseError error;
-        const QJsonDocument doc = QJsonDocument::fromJson(data, &error);
-        if (f.error() != QFile::NoError || error.error != QJsonParseError::NoError || !doc.isObject()) return false;
-        out = doc.object();
-        if (!validKobrowseConfigObject(out)) return false;
-        if (initialize) {
-            QJsonObject kb = out.value(QString::fromLatin1("kobrowse")).toObject();
-            if (!out.contains(QString::fromLatin1("kobrowse")) || normalizeGroupedKobrowseSettings(kb, listFont)) {
-                out.insert(QString::fromLatin1("kobrowse"), kb);
-                writeConfigDocument(json, out);
-            }
-        }
+    if (!f.open(QIODevice::ReadOnly)) {
+        if (!allowMissing || QFileInfo(json).exists() || QFileInfo(json).isSymLink()) return false;
+        out = QJsonObject();
         return true;
     }
-    if (QFileInfo(json).exists() || QFileInfo(json).isSymLink() || !initialize) return false;
-    QJsonObject settings;
-    normalizeGroupedKobrowseSettings(settings, listFont);
-    out.insert(QString::fromLatin1("kobrowse"), settings);
+    const QByteArray data = f.readAll();
+    QJsonParseError error;
+    const QJsonDocument doc = QJsonDocument::fromJson(data, &error);
+    if (f.error() != QFile::NoError || error.error != QJsonParseError::NoError || !doc.isObject()
+        || !validKobrowseConfigObject(doc.object())) return false;
+    out = doc.object();
+    return true;
+}
+
+inline bool Store::read(QJsonObject &out, bool initialize) const {
+    if (!readDocument(out, initialize)) return false;
+    if (!initialize) return true;
+    QJsonObject kb = out.value(QString::fromLatin1("kobrowse")).toObject();
+    if (!normalizeGroupedKobrowseSettings(kb, listFont)) return true;
+    out.insert(QString::fromLatin1("kobrowse"), kb);
     return writeConfigDocument(json, out);
 }
+
 inline bool Store::save(const QStringList &keys, const QStringList &vals, QJsonObject &saved) const {
     if (keys.size() != vals.size()) return false;
     QJsonObject config;
-    if (!read(config, true)) return false;
+    if (!readDocument(config, true)) return false;
+    const QJsonObject original = config;
     QJsonObject kb = config.value(QString::fromLatin1("kobrowse")).toObject();
     normalizeGroupedKobrowseSettings(kb, listFont);
     for (int i = 0; i < keys.size(); ++i) {
@@ -178,7 +183,7 @@ inline bool Store::save(const QStringList &keys, const QStringList &vals, QJsonO
     }
     config.insert(QString::fromLatin1("kobrowse"), kb);
     if (!safeLocalPath(root, json, true)) return false;
-    if (!writeConfigDocument(json, config)) return false;
+    if (config != original && !writeConfigDocument(json, config)) return false;
     saved = config;
     return true;
 }

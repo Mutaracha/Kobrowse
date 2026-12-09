@@ -381,6 +381,15 @@ int main(int argc, char **argv) {
                 && KobrowseConfig::configOptionEnabled(config, "show_hidden")
                 && KobrowseConfig::configValue(config, "unknown").toInt() == 42 && config.value("otherPlugin").toBool(),
                 "settings save retains unknown keys and other top-level groups");
+        const QByteArray unchanged = QJsonDocument(config).toJson(QJsonDocument::Compact);
+        writeFile(configPath, unchanged);
+        require(store.save(QStringList() << "show_hidden", QStringList() << "1", config)
+                && bytesOnDisk() == unchanged, "saving an unchanged setting does not rewrite JSON");
+        writeFile(configPath, raw);
+        require(store.save(QStringList() << "list_pt", QStringList() << "9", config)
+                && KobrowseConfig::configValue(config, "list_pt").toString() == "9"
+                && KobrowseConfig::configValue(config, "unknown").toInt() == 42
+                && KobrowseConfig::configValue(config, "open_books").toString() == "1", "direct save combines migration and edit");
         const QByteArray invalid("{\"kobrowse\":{\"files\":false}}");
         writeFile(configPath, invalid);
         require(!store.read(config, true) && !store.save(QStringList() << "show_hidden", QStringList() << "0", config)
