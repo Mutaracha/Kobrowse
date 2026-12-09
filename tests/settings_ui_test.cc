@@ -122,7 +122,20 @@ class SettingsUiTest {
         model.setData(index, QString::fromUtf8("01.01.26\n12:34"), ROLE_DATE);
         QImage date(400, 90, QImage::Format_RGB32); date.fill(Qt::white);
         QPainter datePainter(&date); w.m_fileDelegate->paint(&datePainter, option, index); datePainter.end();
-        const BrowserColumns cols = browserColumns(400, w.m_list->font());
+        double dpi = 300;
+        int iconPx = 32, detailPx = 20;
+        const BrowserRowMetrics metrics{dpi, iconPx, detailPx};
+        for (int width : {120, 400, 1024}) {
+            const BrowserColumns c = browserColumns(width, w.m_list->font(), metrics);
+            require(c.name > 0 && c.date > 0 && c.size > 0 && c.name + c.date + c.size == width,
+                    "header and row can share positive column widths with no gaps");
+        }
+        const BrowserColumns before = browserColumns(1024, w.m_list->font(), metrics);
+        detailPx = 60;
+        const BrowserColumns after = browserColumns(1024, w.m_list->font(), metrics);
+        require(after.date > before.date && after.name < before.name,
+                "shared row metrics reflect live detail font changes");
+        const BrowserColumns cols = browserColumns(400, w.m_list->font(), currentBrowserRowMetrics());
         bool darkGrayText = false;
         for (int y = 10; y < 80; ++y) for (int x = cols.name + 3; x < cols.name + cols.date - 3; ++x)
             if (QColor(date.pixel(x, y)) == QColor(80, 80, 80)) darkGrayText = true;
@@ -137,7 +150,7 @@ class SettingsUiTest {
             w.resize(width, 1024); QApplication::processEvents();
             const QString shown = w.m_fileDelegate->displayedName(index);
             require(!shown.contains(QLatin1Char('\n')), "file name remains a single line");
-            const int available = browserColumns(w.m_list->viewport()->width(), w.m_list->font()).name - qMax(32, 2 * ICON_PX) - 18;
+            const int available = browserColumns(w.m_list->viewport()->width(), w.m_list->font(), currentBrowserRowMetrics()).name - qMax(32, 2 * ICON_PX) - 18;
             require(QFontMetrics(w.m_list->font()).width(shown) <= available, "elided name fits viewport");
             require(shown.startsWith(QLatin1Char('A')) && !shown.contains(QString::fromUtf8(".epub")), "known extensions hidden and beginning retained");
             if (shown.endsWith(QString::fromUtf8("…"))) require(!shown.contains(QString::fromUtf8("ending")), "name elides only at the end");
