@@ -4208,8 +4208,8 @@ static bool hideBrowserForBookRescan() {
 static void restoreBrowserAfterBookRescan(bool wasVisible) {
     if (wasVisible && g_win) { g_win->show(); g_win->raise(); }
 }
-static QFileSystemWatcher  *g_watch = nullptr;
-static QTimer              *g_poll = nullptr;  // страховка: inotify на /tmp иногда молчит
+static QPointer<QFileSystemWatcher> g_watch;
+static QPointer<QTimer> g_poll;  // страховка: inotify на /tmp иногда молчит
 
 // Signals and read-only queries do not replace Kobalt's NickelHook entries.
 static SleepLifecycle *g_sleepLifecycle = nullptr;
@@ -4439,7 +4439,7 @@ static void diagRender(const QString &path, const QString &text, const QFont &f)
 // (диалог, экран подключения USB). Результат — в /tmp/kobrowse_diag (на экране USB /mnt/onboard отключён);
 // на диск его переносит пункт NickelMenu «Диагностика: сохранить».
 static const int DIAG_DELAY_MS = 25000;
-static QTimer *g_diagTimer = nullptr;
+static QPointer<QTimer> g_diagTimer;
 static void kobrowse_font_diag() {
     QString out;
     QFontDatabase db;
@@ -4552,7 +4552,18 @@ static void checkKobrowseTriggers() {
     if (QFile::exists(u8(KSEARCH_TRIGGER))) { QFile::remove(u8(KSEARCH_TRIGGER)); ksearch_open(); }
     if (QFile::exists(u8(KOBROWSE_DIAG))) {
         QFile::remove(u8(KOBROWSE_DIAG));
-        if (g_diagTimer) g_diagTimer->start();
+        if (g_diagTimer && g_poll && g_poll->isActive()) g_diagTimer->start();
+    }
+}
+
+// Disable all trigger sources together, including a diagnostic already queued.
+static void stopApplicationTriggers() {
+    if (g_poll) g_poll->stop();
+    if (g_diagTimer) g_diagTimer->stop();
+    if (g_watch) {
+        g_watch->disconnect();
+        g_watch->deleteLater();
+        g_watch.clear();
     }
 }
 
@@ -4568,8 +4579,7 @@ static void checkUninstallRequest() {
         || !uninstallRequested(root)) return;
     if (QFileInfo(plugin + u8(".failsafe")).exists() || !QFileInfo(plugin).exists()) return;
     if (g_uninstallTimer) g_uninstallTimer->stop();
-    if (g_poll) g_poll->stop();
-    if (g_watch) { delete g_watch; g_watch = nullptr; }
+    stopApplicationTriggers();
     closeForLifecycle(false);
     QString error;
     if (!cleanupAppInstall(root, plugin, error)) {
@@ -4608,8 +4618,7 @@ static bool enforceMinimumFirmware() {
         nh_log("failed to request auto-uninstall: %s", QFile::encodeName(reqErr).constData());
         nh_dump_log();
     }
-    if (g_poll) g_poll->stop();
-    if (g_watch) { delete g_watch; g_watch = nullptr; }
+    stopApplicationTriggers();
     closeForLifecycle(false);
     ensureUninstallTimerStarted(2000);
     checkUninstallRequest();
@@ -4658,13 +4667,14 @@ static int kobrowse_init() {
     });
     startupBind->start();
     // inotify на /tmp — основной путь; таймер раз в 700 мс — страховка от пропущенного сигнала
-    g_watch = new QFileSystemWatcher(QStringList() << u8("/tmp"));
+    g_watch = new QFileSystemWatcher(QStringList() << u8("/tmp"), QCoreApplication::instance());
     QObject::connect(g_watch, &QFileSystemWatcher::directoryChanged,
                      [](const QString &) { checkKobrowseTriggers(); });
-    g_poll = new QTimer();
+    g_poll = new QTimer(QCoreApplication::instance());
     g_poll->setInterval(700);
     QObject::connect(g_poll, &QTimer::timeout, []() {
         checkKobrowseTriggers();
+        if (!g_poll || !g_poll->isActive()) return;
         if (g_screenshotConfigPending && !usbPluggedInViewVisible()) {
             g_screenshotConfigPending = false;
             QJsonObject config;
@@ -4685,7 +4695,7 @@ static int kobrowse_init() {
         }
     });
     g_poll->start();
-    g_diagTimer = new QTimer();
+    g_diagTimer = new QTimer(QCoreApplication::instance());
     g_diagTimer->setSingleShot(true);
     g_diagTimer->setInterval(DIAG_DELAY_MS);
     QObject::connect(g_diagTimer, &QTimer::timeout, []() { kobrowse_font_diag(); });

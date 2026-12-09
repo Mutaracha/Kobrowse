@@ -1733,6 +1733,41 @@ class SettingsUiTest {
         require(QMetaObject::invokeMethod(&life, "tryRestore", Qt::DirectConnection) && !life.pending(),
                 "resume cannot restore closed windows");
     }
+    static void testRepeatedWindowCleanup() {
+        QWidget host; host.resize(768, 1024); host.show();
+        const int baseline = host.findChildren<QWidget *>().size();
+        for (int cycle = 0; cycle < 8; ++cycle) {
+            auto *browser = new KobrowseWindow(&host); g_win = browser; browser->show();
+            auto *search = new SearchWindow(&host, searchHost()); g_search = search; search->show();
+            QPointer<KobrowseWindow> browserGuard(browser);
+            QPointer<SearchWindow> searchGuard(search);
+            if (cycle % 2) closeForLifecycle(true);
+            else browser->close();
+            QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+            QApplication::processEvents();
+            require(!g_win && !g_search && !browserGuard && !searchGuard
+                    && host.findChildren<QWidget *>().size() == baseline,
+                    "repeated normal and USB close release browser, search, and child widgets");
+        }
+    }
+
+    static void testTriggerShutdown() {
+        g_poll = new QTimer(qApp);
+        g_diagTimer = new QTimer(qApp);
+        g_watch = new QFileSystemWatcher(qApp);
+        QPointer<QFileSystemWatcher> watcher(g_watch);
+        g_poll->start(1000);
+        g_diagTimer->start(1000);
+        stopApplicationTriggers();
+        stopApplicationTriggers();
+        require(!g_poll->isActive() && !g_diagTimer->isActive() && !g_watch,
+                "shutdown stops both timers and detaches the watcher synchronously");
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        require(watcher.isNull(), "detached watcher is released after event delivery");
+        delete g_poll.data();
+        delete g_diagTimer.data();
+    }
+
     static void testPendingWorkLifecycle() {
         QWidget host; host.resize(768, 1024); host.show();
         workLifecycleState = queryTestWorkState;
@@ -3764,7 +3799,7 @@ public:
         require(!fresh.m_allowKobo, "new browser starts without kobo permission");
         testScreenshotPath(); testSuccessfulBookHandoff(); testLibraryRescanAndOpenBook(); testMinimumFirmwareEnforcement();
         testTextEditorAndCreateTextFile(); testCloseBrowserLibraryRescanPrompt();
-        testExitCleanup(); testPendingWorkLifecycle(); testRunningWorkLifecycleOrdering();
+        testExitCleanup(); testRepeatedWindowCleanup(); testTriggerShutdown(); testPendingWorkLifecycle(); testRunningWorkLifecycleOrdering();
     }
 };
 
