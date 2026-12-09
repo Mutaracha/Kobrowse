@@ -1751,6 +1751,24 @@ class SettingsUiTest {
         }
     }
 
+    static void testBookSurfaceTrace() {
+        int reports = 0;
+        auto *timer = new QTimer(qApp);
+        g_bookViewProbe = timer;
+        auto *trace = new BookSurfaceTrace(timer, [&reports](const QString &, qint64) { ++reports; });
+        g_bookSurfaceTrace = trace;
+        QPointer<BookSurfaceTrace> guard(trace);
+        qApp->installEventFilter(trace);
+        QWidget unrelated;
+        unrelated.show();
+        require(reports == 0, "book probe ignores unrelated widget show events");
+        stopBookViewProbe();
+        stopBookViewProbe();
+        require(!g_bookViewProbe && !g_bookSurfaceTrace, "book probe detaches synchronously");
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        require(!guard, "book event filter is released with its timer");
+    }
+
     static void testTriggerShutdown() {
         g_poll = new QTimer(qApp);
         g_diagTimer = new QTimer(qApp);
@@ -3799,7 +3817,7 @@ public:
         require(!fresh.m_allowKobo, "new browser starts without kobo permission");
         testScreenshotPath(); testSuccessfulBookHandoff(); testLibraryRescanAndOpenBook(); testMinimumFirmwareEnforcement();
         testTextEditorAndCreateTextFile(); testCloseBrowserLibraryRescanPrompt();
-        testExitCleanup(); testRepeatedWindowCleanup(); testTriggerShutdown(); testPendingWorkLifecycle(); testRunningWorkLifecycleOrdering();
+        testExitCleanup(); testRepeatedWindowCleanup(); testBookSurfaceTrace(); testTriggerShutdown(); testPendingWorkLifecycle(); testRunningWorkLifecycleOrdering();
     }
 };
 

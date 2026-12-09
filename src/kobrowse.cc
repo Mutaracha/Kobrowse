@@ -66,6 +66,7 @@
 #include <atomic>   // счётчики защиты от standby читаются из хука
 #include <dlfcn.h>  // dlsym — функции Nickel
 #include <cstring>
+#include "book_surface_trace.h"
 #include "screen_trace.h"
 #include "confirmation_card.h"
 #include "viewer_image_loader.h"
@@ -453,6 +454,19 @@ static void klog(const QString &msg) {
 // Observe Nickel's actual view, not the return value of the void dispatch.
 // Class names are diagnostic evidence of UI transitions, not of chapter load.
 static QPointer<QTimer> g_bookViewProbe;
+static QPointer<BookSurfaceTrace> g_bookSurfaceTrace;
+
+static void stopBookViewProbe() {
+    if (g_bookSurfaceTrace) {
+        QCoreApplication::instance()->removeEventFilter(g_bookSurfaceTrace.data());
+        g_bookSurfaceTrace.clear();
+    }
+    if (g_bookViewProbe) {
+        g_bookViewProbe->stop();
+        g_bookViewProbe->deleteLater();
+        g_bookViewProbe.clear();
+    }
+}
 static unsigned g_bookViewAttempt = 0;
 
 static QWidget *currentNickelBookView() {
@@ -466,16 +480,11 @@ static QString nickelBookViewClass(QWidget *view) {
 }
 
 static void observeBookDispatch() {
-    if (g_bookViewProbe) {
-        g_bookViewProbe->stop();
-        g_bookViewProbe->deleteLater();
-        g_bookViewProbe.clear();
-    }
+    stopBookViewProbe();
     if (!isGeneralLoggingEnabled(false) || !QCoreApplication::instance()
         || g_usbClosingWindows.load() || usbPluggedInViewVisible()) return;
     if (!MWC_sharedInstance || !MWC_currentView) {
         klog(u8("nickel-book-view: currentView unavailable"));
-        return;
     }
     const unsigned attempt = ++g_bookViewAttempt;
     QPointer<QWidget> previous = currentNickelBookView();
@@ -483,12 +492,17 @@ static void observeBookDispatch() {
     klog(u8("nickel-book-view: attempt=%1 baseline=%2").arg(attempt).arg(previousClass));
     auto *timer = new QTimer(QCoreApplication::instance());
     g_bookViewProbe = timer;
+    g_bookSurfaceTrace = new BookSurfaceTrace(timer, [attempt](const QString &type, qint64 elapsed) {
+        if (g_usbClosingWindows.load() || usbPluggedInViewVisible()) return;
+        klog(u8("nickel-book-surface: attempt=%1 elapsed_ms=%2 show=%3").arg(attempt).arg(elapsed).arg(type));
+    });
+    QCoreApplication::instance()->installEventFilter(g_bookSurfaceTrace.data());
     timer->setSingleShot(true);
     QElapsedTimer started;
     started.start();
     QObject::connect(timer, &QTimer::timeout, timer, [=]() mutable {
         if (!isGeneralLoggingEnabled(false) || g_usbClosingWindows.load() || usbPluggedInViewVisible()) {
-            timer->deleteLater();
+            stopBookViewProbe();
             return;
         }
         QWidget *view = currentNickelBookView();
@@ -499,7 +513,7 @@ static void observeBookDispatch() {
             klog(u8("nickel-book-view: attempt=%1 elapsed_ms=%2 %3 view=%4")
                 .arg(attempt).arg(elapsed).arg(changed ? u8("transition") : u8("end")).arg(currentClass));
         }
-        if (elapsed >= 5000) { timer->deleteLater(); return; }
+        if (elapsed >= 5000) { stopBookViewProbe(); return; }
         previous = view;
         previousClass = currentClass;
         timer->start(100);
@@ -4239,6 +4253,7 @@ static UsbLifecycle *ensureUsbLifecycle() {
 }
 
 static void closeForLifecycle(bool usbSignal = false) {
+    stopBookViewProbe();
     ensureUsbLifecycle()->close(usbSignal);
 }
 
@@ -4558,6 +4573,7 @@ static void checkKobrowseTriggers() {
 
 // Disable all trigger sources together, including a diagnostic already queued.
 static void stopApplicationTriggers() {
+    stopBookViewProbe();
     if (g_poll) g_poll->stop();
     if (g_diagTimer) g_diagTimer->stop();
     if (g_watch) {
