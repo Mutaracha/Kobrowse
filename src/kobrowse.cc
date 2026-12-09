@@ -111,6 +111,7 @@
 #include "item_style.h"
 #include "file_kind.h"
 #include "settings_model.h"
+#include "settings_panel.h"
 #include "config_store.h"
 #include "footer_notice.h"
 #include "device_status.h"
@@ -555,27 +556,6 @@ private:
     bool plus;
 };
 
-// Рисованный переключатель: одинаково виден на Qt 5 и e-ink.
-class SettingSwitch : public QPushButton {
-public:
-    explicit SettingSwitch(QWidget *parent) : QPushButton(parent) { setCheckable(true); setFocusPolicy(Qt::NoFocus); }
-protected:
-    void paintEvent(QPaintEvent *) override {
-        QPainter p(this); p.setRenderHint(QPainter::Antialiasing, true);
-        const qreal h = qMax(12.0, qMin(height() - 12, width() - 12) * .85);
-        const QRectF box((width()-h)/2, (height()-h)/2, h, h);
-        const QColor ink = Qt::black;
-        p.setPen(QPen(ink, qMax(1.5, h / 20.0), Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-        p.setBrush(isChecked() ? Qt::black : Qt::white); p.drawRect(box);
-        if (isChecked()) {
-            p.setPen(QPen(Qt::white, qMax(1.5, h / 20.0), Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-            QPolygonF check; check << QPointF(box.left()+h*.18, box.top()+h*.52)
-                << QPointF(box.left()+h*.42, box.top()+h*.75) << QPointF(box.left()+h*.84, box.top()+h*.24);
-            p.drawPolyline(check);
-        }
-    }
-};
-
 // ---------- открытие книги и обновление библиотеки через Nickel ----------
 template <typename T> static T nsym(const char *n) { return reinterpret_cast<T>(dlsym(RTLD_DEFAULT, n)); }
 
@@ -835,77 +815,6 @@ class KobrowseWindow;
 static void kobrowse_open(const std::function<void(KobrowseWindow &)> &afterCreate = {});
 static constexpr int ConfirmLanguageRestart = 14;
 
-// Пункты экрана «Настройки»: ключ kobrowse.json, подпись, тип, шаг, пределы, знаков после запятой
-enum SetType { S_NUM, S_FONT, S_BOOL, S_LANGUAGE };
-struct SetItem { const char *key, *label; SetType type; double step, lo, hi; int dec; };
-static const SetItem SET_ITEMS[] = {
-    { "list_pt",       QT_TRANSLATE_NOOP("KobrowseSettings", "Размер шрифта списка"),    S_NUM,  0.5, 7,   14,   1 },
-    { "text_pt",       QT_TRANSLATE_NOOP("KobrowseSettings", "Размер шрифта текста"),    S_NUM,  0.5, 7,   18,   1 },
-    { "list_font",     QT_TRANSLATE_NOOP("KobrowseSettings", "Шрифт списка файлов"),    S_FONT, 0,   0,   0,    0 },
-    { "long_tap_ms",   QT_TRANSLATE_NOOP("KobrowseSettings", "Долгое нажатие"),         S_NUM,  50,  350, 700,  0 },
-    { "allow_adds_edit", QT_TRANSLATE_NOOP("KobrowseSettings", "Разрешить изменение .adds"), S_BOOL, 0, 0, 1, 0 },
-    { "allow_kobo_session", QT_TRANSLATE_NOOP("KobrowseSettings", "Разрешить изменение .kobo"), S_BOOL, 0, 0, 1, 0 },
-    { "trash_enabled", QT_TRANSLATE_NOOP("KobrowseSettings", "Перемещать удалённое в корзину"), S_BOOL, 0, 0, 1, 0 },
-    { "logging_enabled", QT_TRANSLATE_NOOP("KobrowseSettings", "Записывать журнал отладки"), S_BOOL, 0, 0, 1, 0 },
-    { "screen_logging_enabled", QT_TRANSLATE_NOOP("KobrowseSettings", "Записывать журнал экрана"), S_BOOL, 0, 0, 1, 0 },
-    { "sleep_logging_enabled", QT_TRANSLATE_NOOP("KobrowseSettings", "Записывать журнал сна"), S_BOOL, 0, 0, 1, 0 },
-    { "show_hidden",   QT_TRANSLATE_NOOP("KobrowseSettings", "Показывать скрытые файлы"), S_BOOL, 0, 0, 1, 0 },
-    { "open_books",    QT_TRANSLATE_NOOP("KobrowseSettings", "Открывать книги в читалке"), S_BOOL, 0, 0, 1, 0 },
-    { "hide_kobo_images",   QT_TRANSLATE_NOOP("KobrowseSettings", "Скрывать изображения"),              S_BOOL, 0, 0, 1, 0 },
-    { "hide_kobo_text",     QT_TRANSLATE_NOOP("KobrowseSettings", "Скрывать текстовые файлы редактора"), S_BOOL, 0, 0, 1, 0 },
-    { "archive_screenshots", QT_TRANSLATE_NOOP("KobrowseSettings", "Скриншоты кнопкой питания"), S_BOOL, 0, 0, 1, 0 },
-    { "use_native_keyboard", QT_TRANSLATE_NOOP("KobrowseSettings", "Системная клавиатура Kobo"),      S_BOOL, 0, 0, 1, 0 },
-    { "hide_kobo_dotfiles", QT_TRANSLATE_NOOP("KobrowseSettings", "Скрывать папки и файлы с точкой"),    S_BOOL, 0, 0, 1, 0 },
-    { "ui_language", QT_TRANSLATE_NOOP("KobrowseSettings", "Язык"), S_LANGUAGE, 0, 0, 0, 0 },
-};
-static const int SET_COUNT = int(sizeof(SET_ITEMS) / sizeof(SET_ITEMS[0]));
-static bool isFontSizeSetting(const QString &key) {
-    return key == u8("list_pt") || key == u8("text_pt") || key == u8("long_tap_ms");
-}
-// Inline choices share the same black/white selection feedback as Kobo controls.
-class SettingChoiceButton : public QPushButton {
-public:
-    SettingChoiceButton(const QString &label, const QFont &face, bool preview, QWidget *parent)
-        : QPushButton(label, parent), m_face(face), m_preview(preview) {
-        setFocusPolicy(Qt::NoFocus);
-        setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
-        const int lines = preview ? 2 : 1;
-        setMinimumHeight(qMax(48, QFontMetrics(face).lineSpacing() * lines + 20));
-        setAccessibleName(label);
-    }
-    void setSelected(bool selected) { m_selected = selected; update(); }
-    bool isSelected() const { return m_selected; }
-    QFont previewFont() const { return m_face; }
-    static QString sampleText() { return QCoreApplication::translate("Browser", "Съешь ещё этих мягких булок."); }
-protected:
-    void paintEvent(QPaintEvent *) override {
-        QPainter p(this);
-        const bool selected = m_selected || isDown();
-        p.fillRect(rect(), selected ? Qt::black : Qt::white);
-        p.setPen(selected ? Qt::white : Qt::black);
-        p.setFont(m_face);
-        const QFontMetrics fm(m_face);
-        if (m_preview) {
-            const int left = qMax(8, BTN_MARGIN);
-            const int available = qMax(1, width() - 2 * left);
-            const int lineHeight = fm.lineSpacing();
-            const int top = (height() - 2 * lineHeight) / 2;
-            p.drawText(QRect(left, top, available, lineHeight), Qt::AlignLeft | Qt::AlignVCenter,
-                       fm.elidedText(text(), Qt::ElideRight, available));
-            p.drawText(QRect(left, top + lineHeight, available, lineHeight), Qt::AlignLeft | Qt::AlignVCenter,
-                       fm.elidedText(sampleText(), Qt::ElideRight, available));
-        } else {
-            p.drawText(rect().adjusted(4, 0, -4, 0), Qt::AlignCenter,
-                       fm.elidedText(text(), Qt::ElideRight, qMax(1, width() - 8)));
-        }
-        p.setPen(QPen(Qt::black, qMax(1.0, BTN_PEN)));
-        p.drawRect(QRectF(rect()).adjusted(BTN_PEN/2, BTN_PEN/2, -BTN_PEN/2, -BTN_PEN/2));
-    }
-private:
-    QFont m_face;
-    bool m_preview, m_selected = false;
-};
-
 // ---------- окно менеджера ----------
 // Read-only native state; the pointer is replaceable in isolated Qt tests.
 static SleepViewState (*workLifecycleState)() = queryNativeSleepView;
@@ -1101,7 +1010,7 @@ public:
         settingsText.setPixelSize(FONT_MSG + ptToPx(2));
         QFont settingsButton = settingsText; settingsButton.setPixelSize(FONT_BTN + ptToPx(2));
         buildSettings(settingsText, settingsButton);
-        lay->addWidget(m_settings, 1);
+        lay->addWidget(m_panel.m_settings, 1);
 
 
         // Диагностика настроек: геометрия строк через 0,4 с после показа
@@ -1324,7 +1233,7 @@ public:
 
     void revealSearchResult(const QString &path) {
         if (path.isEmpty() || !safeLocalPath(m_root, path)) return;
-        if (m_settings && m_settings->isVisible()) showSettings(false);
+        if (m_panel.m_settings && m_panel.m_settings->isVisible()) showSettings(false);
         if (m_confirm && m_confirm->isVisible()) {
             m_confirm->hide();
             if (m_pickerShade) m_pickerShade->hide();
@@ -1412,13 +1321,13 @@ protected:
             && !g_search && !g_editor && !g_imageViewer) {
             traceSurfacePaint(obj, e, this, "browser");
             traceSurfacePaint(obj, e, m_list ? m_list->viewport() : nullptr, "browser-list");
-            traceSurfacePaint(obj, e, m_settingsScroll ? m_settingsScroll->viewport() : nullptr, "settings-viewport");
+            traceSurfacePaint(obj, e, m_panel.m_settingsScroll ? m_panel.m_settingsScroll->viewport() : nullptr, "settings-viewport");
             traceSurfacePaint(obj, e, m_confirm, "browser-confirmation");
             traceSurfacePaint(obj, e, m_workCard, "browser-progress");
             traceSurfacePaint(obj, e, m_operationInfo, "browser-operation-report");
         }
         if (m_list && obj == m_list->viewport() && t == QEvent::Resize) m_pageTimer.start(0);
-        if (m_settingsScroll && obj == m_settingsScroll->viewport() && t == QEvent::Resize) updateResetGeometry();
+        if (m_panel.m_settingsScroll && obj == m_panel.m_settingsScroll->viewport() && t == QEvent::Resize) updateResetGeometry();
         if (!(t == QEvent::TouchBegin || t == QEvent::TouchUpdate || t == QEvent::TouchEnd
               || t == QEvent::TouchCancel) || obj == this || !obj->isWidgetType())
             return false;
@@ -1485,7 +1394,7 @@ protected:
             {
                 const QRect listRect(m_list->viewport()->mapTo(this, QPoint(0, 0)), m_list->viewport()->size());
                 m_brightnessGesture.begin(p, size(), pts.size() == 1
-                    && (m_settings->isVisible() || (p.y() >= listRect.top() && p.y() <= listRect.bottom()))
+                    && (m_panel.m_settings->isVisible() || (p.y() >= listRect.top() && p.y() <= listRect.bottom()))
                     && !m_actions->isVisible()
                     && !m_confirm->isVisible());
             }
@@ -1501,21 +1410,21 @@ protected:
             m_menuTouch = m_actions->isVisible()
                 && m_actions->viewport()->rect().contains(m_actions->viewport()->mapFrom(this, p));
             m_menuScrollStart = m_actions->verticalScrollBar()->value();
-            m_settingsTouch = !m_confirm->isVisible() && m_settings->isVisible() && m_settingsScroll
-                && m_settingsScroll->viewport()->rect().contains(m_settingsScroll->viewport()->mapFrom(this, p));
+            m_settingsTouch = !m_confirm->isVisible() && m_panel.m_settings->isVisible() && m_panel.m_settingsScroll
+                && m_panel.m_settingsScroll->viewport()->rect().contains(m_panel.m_settingsScroll->viewport()->mapFrom(this, p));
             m_operationInfoTouch = !m_confirm->isVisible() && m_operationInfo->isVisible()
                 && m_operationInfo->rect().contains(m_operationInfo->mapFrom(this, p));
             if (m_operationInfoTouch) m_operationInfoScrollStart = m_operationInfo->verticalScrollBar()->value();
             m_activeSlider = nullptr;
             if (m_settingsTouch && !m_confirm->isVisible() && pts.size() == 1) {
                 QWidget *hit = childAt(p);
-                for (SettingSlider *slider : m_sliders) {
+                for (SettingSlider *slider : m_panel.m_sliders) {
                     if (slider && slider->isVisible() && (hit == slider || slider->isAncestorOf(hit))) {
                         m_activeSlider = slider; slider->begin(slider->mapFrom(this, p).x()); break;
                     }
                 }
             }
-            if (m_settingsTouch) m_settingsScrollStart = m_settingsScroll->verticalScrollBar()->value();
+            if (m_settingsTouch) m_settingsScrollStart = m_panel.m_settingsScroll->verticalScrollBar()->value();
             if (pts.size() == 1 && !m_activeSlider && !m_actions->isVisible()) {
                 for (QWidget *hit = childAt(p); hit && hit != this; hit = hit->parentWidget()) {
                     QPushButton *button = qobject_cast<QPushButton *>(hit);
@@ -1527,7 +1436,7 @@ protected:
                 }
             }
             if (pts.size() >= 2) {
-                m_swipeList = !m_menuTouch && !m_settings->isVisible() && !m_confirm->isVisible()
+                m_swipeList = !m_menuTouch && !m_panel.m_settings->isVisible() && !m_confirm->isVisible()
                     && (!m_actions->isVisible() || !m_selection.isEmpty()) && inList(p);
                 m_twoFinger = true;
                 m_twoStartY = (mapFromGlobal(pts.at(0).screenPos().toPoint()).y()
@@ -1584,7 +1493,7 @@ protected:
             if (m_settingsTouch && !pts.isEmpty()) {
                 if ((p - m_pressPos).manhattanLength() > SWIPE_PX) m_moved = true;
                 if (pts.size() >= 2) m_moved = true;
-                if (m_moved) m_settingsScroll->verticalScrollBar()->setValue(m_settingsScrollStart - (p.y() - m_pressPos.y()));
+                if (m_moved) m_panel.m_settingsScroll->verticalScrollBar()->setValue(m_settingsScrollStart - (p.y() - m_pressPos.y()));
                 break;
             }
             if (m_menuTouch && !pts.isEmpty()) {
@@ -1869,13 +1778,13 @@ private:
 
     void clearMessagesForTouch() {
         if (m_footerNotice && !m_footerNotice->text().isEmpty()) m_footerNotice->setMessage(QString());
-        if (m_settingsNotice && m_settingsNotice->isVisible()) {
-            m_settingsNotice->setMessage(QString()); m_settingsNotice->hide();
+        if (m_panel.m_settingsNotice && m_panel.m_settingsNotice->isVisible()) {
+            m_panel.m_settingsNotice->setMessage(QString()); m_panel.m_settingsNotice->hide();
         }
     }
     void showMessage(const QString &text) {
-        if (m_settings && m_settings->isVisible() && m_settingsNotice) {
-            m_settingsNotice->setMessage(text); m_settingsNotice->show();
+        if (m_panel.m_settings && m_panel.m_settings->isVisible() && m_panel.m_settingsNotice) {
+            m_panel.m_settingsNotice->setMessage(text); m_panel.m_settingsNotice->show();
         } else if (m_footerNotice) {
             m_footerNotice->setMessage(text);   // держится до следующего касания
         }
@@ -2000,7 +1909,7 @@ private:
     void updateActions() {
         m_deviceStatus->setSelectionCount(m_selection.size());
         m_info->hide(); m_operationInfo->hide();
-        const bool show = m_menuRequested && !m_settings->isVisible() && !m_confirm->isVisible();
+        const bool show = m_menuRequested && !m_panel.m_settings->isVisible() && !m_confirm->isVisible();
         if (!show) { if (m_actions->isVisible()) m_actions->hide(); return; }
         const int row = qMax(BTN_HEIGHT, QFontMetrics(m_actions->font()).height() + 24);
         const int separator = qMax(5, GAP / 2);
@@ -3184,285 +3093,97 @@ private:
     }
 
     void buildSettings(const QFont &fText, const QFont &fBtn) {
-        m_settings = new QWidget(this);
-        QVBoxLayout *v = new QVBoxLayout(m_settings);
-        v->setContentsMargins(0, 0, 0, 0); v->setSpacing(GAP);
-        QHBoxLayout *header = new QHBoxLayout();
-        QLabel *title = new QLabel(QCoreApplication::translate("KobrowseSettings", "Настройки"), m_settings);
-        QFont titleFont = KobrowseFonts::georgiaFont();
-        titleFont.setPixelSize(fText.pixelSize());
-        titleFont.setBold(true);
-        QFont settingsTitleFont = titleFont;
-        title->setObjectName(u8("settingsTitle")); title->setFont(settingsTitleFont);
-        header->addWidget(title); header->addStretch(1);
-        ChromeButton *closeSettings = new ChromeButton(I_CLOSE, QString(), m_settings);
-        closeSettings->setIconScale(1.5);
-        closeSettings->setObjectName(u8("closeSettings")); closeSettings->setAccessibleName(QCoreApplication::translate("KobrowseSettings", "Закрыть настройки"));
-        const int headSize = qMax(48, qRound(72 * SCREEN_DPI / 300.0));
-        closeSettings->setFixedSize(headSize, headSize); header->addWidget(closeSettings);
-        connect(closeSettings, &QPushButton::clicked, [this]() { showSettings(false); });
-        v->addLayout(header);
-        QHBoxLayout *tabs = new QHBoxLayout();
-        m_generalTab = makeButton(tabs, fBtn, QCoreApplication::translate("KobrowseSettings", "Общие"), qMax(40, BTN_HEIGHT / 2), 1);
-        m_fontTab = makeButton(tabs, fBtn, QCoreApplication::translate("KobrowseSettings", "Текст"), qMax(40, BTN_HEIGHT / 2), 1);
-        v->addLayout(tabs);
-        connect(m_generalTab, &QPushButton::clicked, [this]() { setSettingsTab(0); });
-        connect(m_fontTab, &QPushButton::clicked, [this]() { setSettingsTab(1); });
-
-        m_settingsScroll = new QScrollArea(m_settings);
-        m_settingsScroll->setWidgetResizable(true);
-        m_settingsScroll->setFrameShape(QFrame::NoFrame);
-        m_settingsScroll->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-        m_settingsScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-        QWidget *content = new QWidget(m_settingsScroll);
-        QVBoxLayout *rows = new QVBoxLayout(content);
-        const double sc = SCREEN_DPI / 300.0;
-        const int controlInset = qMax(8, qRound(16 * sc));
-        rows->setContentsMargins(controlInset, 0, controlInset, 0); rows->setSpacing(qMax(16, GAP * 2));
-        const int rowH = qMax(48, qRound(80 * sc));
-        m_fonts = KobrowseFonts::filterSelectableListFonts(QFontDatabase().families());
-        if (m_fonts.isEmpty()) m_fonts << QString();
-        for (int i = 0; i < SET_COUNT; ++i) {
-            m_setLabels << static_cast<QLabel *>(nullptr);
-            m_switches << static_cast<SettingSwitch *>(nullptr);
-            m_sliders << static_cast<SettingSlider *>(nullptr);
-            m_settingRows << static_cast<QWidget *>(nullptr);
-            m_settingLines << static_cast<QWidget *>(nullptr);
-            m_minusBtns << static_cast<QPushButton *>(nullptr);
-            m_plusBtns << static_cast<QPushButton *>(nullptr);
-        }
-        const QString headings[] = {
-            QCoreApplication::translate("KobrowseSettings", "Файлы"),
-            QCoreApplication::translate("KobrowseSettings", "Корзина"),
-            QCoreApplication::translate("KobrowseSettings", "Поведение"),
-            QCoreApplication::translate("KobrowseSettings", "Открытие книг"),
-            QCoreApplication::translate("KobrowseSettings", "Индексация Kobo"),
-            QCoreApplication::translate("KobrowseSettings", "Отладка"),
-            QCoreApplication::translate("KobrowseSettings", "Список и текст")
+        SettingsPanelActions actions;
+        actions.makeClose = [](QWidget *parent) { return new ChromeButton(I_CLOSE, QString(), parent); };
+        actions.makeButton = [this](QHBoxLayout *row, const QFont &f, const QString &text, int h, int stretch) {
+            return makeButton(row, f, text, h, stretch);
         };
-        for (int g = 0; g < GroupCount; ++g) {
-            const SettingGroup group = static_cast<SettingGroup>(g);
-            QWidget *block = new QWidget(content);
-            QVBoxLayout *groupLayout = new QVBoxLayout(block);
-            groupLayout->setContentsMargins(0, 0, 0, 0); groupLayout->setSpacing(qMax(2, GAP / 3));
-            QWidget *body = new QWidget(block);
-            QVBoxLayout *items = new QVBoxLayout(body);
-            items->setContentsMargins(0, 0, 0, 0); items->setSpacing(qMax(4, qRound(6 * sc)));
-            if (settingGroupAdvanced(group)) {
-                QHBoxLayout *headingRow = new QHBoxLayout();
-                QPushButton *expand = makeButton(headingRow, fBtn, headings[g], rowH, 1);
-                m_advancedButtons[g] = expand;
-                connect(expand, &QPushButton::clicked, [this, g]() {
-                    m_groupExpanded[g] = !m_groupExpanded[g];
-                    updateAdvancedGroup(static_cast<SettingGroup>(g));
-                });
-                groupLayout->addLayout(headingRow);
-            } else {
-                QLabel *heading = new QLabel(headings[g], block);
-                heading->setWordWrap(true); heading->setFont(titleFont);
-                heading->setMinimumHeight(rowH / 2);
-                groupLayout->addWidget(heading);
-            }
-            for (int n = 0; n < SET_COUNT; ++n) {
-                const int i = group == GroupListFont ? (n + SET_COUNT - 1) % SET_COUNT : n;
-                if (settingGroup(u8(SET_ITEMS[i].key)) != group) continue;
-                QWidget *line = new QWidget(body);
-                line->setMinimumHeight(rowH);
-                QHBoxLayout *r = new QHBoxLayout(line);
-                r->setContentsMargins(0, 0, 0, 0); r->setSpacing(qMax(4, qRound(10 * sc)));
-                const QString settingLabel = QCoreApplication::translate("KobrowseSettings", SET_ITEMS[i].label);
-                QLabel *name = new QLabel(settingLabel, line);
-                name->setFont(fText); name->setWordWrap(true); name->setMinimumWidth(0);
-                name->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-                if (isFontSizeSetting(u8(SET_ITEMS[i].key))) {
-                    name->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-                    r->addWidget(name, 1);
-                } else {
-                    QVBoxLayout *textColumn = new QVBoxLayout(); textColumn->setContentsMargins(0, 0, 0, 0); textColumn->setSpacing(2);
-                    textColumn->addWidget(name);
-                    const QString key = u8(SET_ITEMS[i].key);
-                    const QString hint = key == u8("ui_language") ? QCoreApplication::translate("KobrowseSettings", "Авто использует язык Kobo.")
-                        : key == u8("allow_kobo_session") ? QCoreApplication::translate("KobrowseSettings", "Доступ действует до выхода из Kobrowse. Изменения могут повредить систему и библиотеку.")
-                        : key == u8("allow_adds_edit") ? QCoreApplication::translate("KobrowseSettings", "Изменения могут нарушить работу установленных приложений.")
-                        : key == u8("show_hidden") ? QCoreApplication::translate("KobrowseSettings", "Включает файлы и папки с точкой в начале имени.")
-                        : key == u8("trash_enabled") ? QCoreApplication::translate("KobrowseSettings", "Без корзины удаление необратимо и требует подтверждения.")
-                        : key == u8("archive_screenshots") ? KobrowseUi::screenshotHint()
-                        : key == u8("use_native_keyboard") ? QCoreApplication::translate("KobrowseSettings", "При выключении используется встроенная клавиатура Kobrowse.")
-                        : key == u8("open_books") ? QCoreApplication::translate("KobrowseSettings", "Действует в списке файлов и в поиске.")
-                        : key == u8("hide_kobo_images") ? QCoreApplication::translate("KobrowseSettings", "Исключает изображения из библиотеки Kobo. В Kobrowse они остаются доступны.")
-                        : key == u8("hide_kobo_text") ? QCoreApplication::translate("KobrowseSettings", "Исключает .txt, .log, .md, .json, .ini и .conf из библиотеки Kobo. В Kobrowse они остаются доступны.")
-                        : key == u8("hide_kobo_dotfiles") ? QCoreApplication::translate("KobrowseSettings", "Сканер пропускает имена с точкой, кроме .kobo, .kobo-* и .adobe-digital-editions. Доступ по пути сохраняется.")
-                        : key == u8("logging_enabled") ? QCoreApplication::translate("KobrowseSettings", "В старых журналах могут быть имена файлов.")
-                        : key == u8("screen_logging_enabled") ? QCoreApplication::translate("KobrowseSettings", "В screen.log попадают полные перерисовки областей Kobrowse и недавние действия. Окна Nickel не учитываются.")
-                        : key == u8("sleep_logging_enabled") ? QCoreApplication::translate("KobrowseSettings", "В отдельном журнале отмечаются сон и пробуждение; возможны имена модулей.") : QString();
-                    if (!hint.isEmpty()) {
-                        QLabel *description = new QLabel(hint, line); description->setWordWrap(true);
-                        description->setMinimumWidth(0); description->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-                        QFont descriptionFont = fText; descriptionFont.setPixelSize(qMax(12, FONT_MSG * 3 / 4 + ptToPx(2)));
-                        description->setFont(descriptionFont); textColumn->addWidget(description);
-                    }
-                    r->addLayout(textColumn, 1);
-                }
-                QLabel *val = nullptr;
-                SettingSwitch *toggle = nullptr;
-                if (SET_ITEMS[i].type == S_BOOL) {
-                    toggle = new SettingSwitch(line);
-                    toggle->setFixedSize(qMax(55, qRound(120 * sc)), rowH);
-                    toggle->setAccessibleName(settingLabel);
-                    r->addWidget(toggle);
-                    connect(toggle, &QPushButton::clicked, this, [this, i]() { stepSetting(i, 1); });
-                } else if (SET_ITEMS[i].type == S_LANGUAGE) {
-                    const char *labels[] = {QT_TRANSLATE_NOOP("KobrowseSettings", "Авто"),
-                        QT_TRANSLATE_NOOP("KobrowseSettings", "Русский"), QT_TRANSLATE_NOOP("KobrowseSettings", "Английский")};
-                    const char *values[] = {"auto", "ru", "en"};
-                    for (int option = 0; option < 3; ++option) {
-                        auto *button = new SettingChoiceButton(QCoreApplication::translate("KobrowseSettings", labels[option]), fBtn, false, line);
-                        const QString mode = QString::fromLatin1(values[option]);
-                        button->setObjectName(u8("languageChoice_") + mode);
-                        m_languageChoices << button;
-                        r->addWidget(button, 1);
-                        connect(button, &QPushButton::clicked, this, [this, i, mode]() {
-                            if (m_setVals[i] == mode) return;
-                            m_setVals[i] = mode;
-                            saveSettings();
-                        });
-                    }
-                } else if (isFontSizeSetting(u8(SET_ITEMS[i].key))) {
-                    QHBoxLayout *controls = new QHBoxLayout();
-                    controls->setContentsMargins(0, 0, 0, 0); controls->setSpacing(qMax(4, qRound(10 * sc)));
-                    r->addLayout(controls, 2);
-                    const int bw = qMax(48, qRound(72 * sc));
-                    m_minusBtns[i] = makeStepButton(controls, fBtn, "−", rowH, bw, i, -1);
-                    SettingSlider *slider = new SettingSlider(SET_ITEMS[i].lo, SET_ITEMS[i].hi, SET_ITEMS[i].step, line, sc);
-                    slider->setAccessibleName(QCoreApplication::translate("KobrowseSettings", SET_ITEMS[i].label)); m_sliders[i] = slider;
-                    slider->changed = [this, i](double value) {
-                        m_setVals[i] = QString::number(value, 'f', SET_ITEMS[i].dec); refreshSettings();
-                    };
-                    slider->finished = [this]() { saveSettings(); };
-                    controls->addWidget(slider, 1);
-                    m_plusBtns[i] = makeStepButton(controls, fBtn, "+", rowH, bw, i, +1);
-                    val = name;
-                }
-                m_setLabels[i] = val; m_switches[i] = toggle;
-                items->addWidget(line);
-                if (SET_ITEMS[i].type == S_FONT) {
-                    for (int n = 0; n < m_fonts.size(); ++n) {
-                        const QString family = m_fonts[n];
-                        QFont preview = family.isEmpty() ? font() : QFont(family);
-                        preview.setPixelSize(fText.pixelSize());
-                        SettingChoiceButton *button = new SettingChoiceButton(
-                            family.isEmpty() ? u8("Kobo") : family, preview, true, body);
-                        button->setObjectName(u8("fontChoice_%1").arg(n));
-                        m_fontChoices << button;
-                        items->addWidget(button);
-                        connect(button, &QPushButton::clicked, [this, i, family]() {
-                            if (m_setVals[i].compare(family, Qt::CaseInsensitive) == 0) return;
-                            m_setVals[i] = family; refreshSettings(); saveSettings();
-                        });
-                    }
-                }
-                QFrame *separator = new QFrame(body); separator->setFrameShape(QFrame::HLine);
-                separator->setFrameShape(QFrame::NoFrame);
-                separator->setFixedHeight(qMax(1, qRound(1.5 * sc)));
-                separator->setStyleSheet(u8("background:black;")); items->addWidget(separator);
-                m_settingRows[i] = line; m_settingLines[i] = separator;
-            }
-            if (group == GroupFiles) {
-                m_homeStatus = new QLabel(body);
-                m_homeStatus->setFont(fText); m_homeStatus->setWordWrap(true);
-                m_homeStatus->setTextFormat(Qt::PlainText); m_homeStatus->setMinimumWidth(0);
-                m_homeStatus->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-                QHBoxLayout *actions = new QHBoxLayout(); actions->addWidget(m_homeStatus, 1);
-                m_resetHomeButton = makeButton(actions, fBtn, QCoreApplication::translate("KobrowseSettings", "Сбросить домашнюю папку"), rowH, 0);
-                m_resetHomeButton->setMinimumWidth(QFontMetrics(fBtn).width(QCoreApplication::translate("KobrowseSettings", "Сбросить домашнюю папку")) + 2 * BTN_MARGIN + 8);
-                connect(m_resetHomeButton, &QPushButton::clicked, [this]() {
-                    m_resetHomeDraft = true; saveSettings(); updateHomeDraft();
-                });
-                items->addLayout(actions);
-            } else if (group == GroupLogging) {
-                QHBoxLayout *actions = new QHBoxLayout();
-                QPushButton *clearLogs = makeButton(actions, fBtn, QCoreApplication::translate("KobrowseSettings", "Очистить журнал"), rowH, 0);
-                clearLogs->setObjectName(u8("settingsClearLog"));
-                clearLogs->setFixedWidth(QFontMetrics(fBtn).width(QCoreApplication::translate("KobrowseSettings", "Очистить журнал")) + 2 * BTN_MARGIN + 8); actions->addStretch(1);
-                connect(clearLogs, &QPushButton::clicked, [this]() {
-                    m_pendingDelete = 3;
-                    showConfirmation(QCoreApplication::translate("KobrowseSettings", "Очистить журналы Kobrowse? Это действие нельзя отменить."), QCoreApplication::translate("KobrowseSettings", "Очистить"));
-                });
-                items->addLayout(actions);
-            }
-            groupLayout->addWidget(body);
-            m_groupBlocks[g] = block; m_groupBodies[g] = body;
-            rows->addWidget(block);
-            if (settingGroupAdvanced(group)) updateAdvancedGroup(group);
-        }
-        rows->addStretch(1);
-        QHBoxLayout *resets = new QHBoxLayout();
-        resets->setContentsMargins(controlInset, 0, controlInset, 0);
-        m_resetTabButton = makeButton(resets, fBtn, QCoreApplication::translate("KobrowseSettings", "Сбросить общие настройки"), rowH, 0);
-        m_resetTabButton->setObjectName(u8("resetTab"));
-        m_resetTabButton->setProperty("baseRowHeight", rowH);
-        resets->addStretch(1);
-        connect(m_resetTabButton, &QPushButton::clicked, [this]() {
+        actions.makeStepButton = [this](QHBoxLayout *row, const QFont &f, const char *text, int h, int w, int idx, int dir) {
+            return makeStepButton(row, f, text, h, w, idx, dir);
+        };
+        actions.close = [this]() { showSettings(false); };
+        actions.selectTab = [this](int tab) { setSettingsTab(tab); };
+        actions.toggleGroup = [this](SettingGroup group) {
+            m_groupExpanded[int(group)] = !m_groupExpanded[int(group)];
+            updateAdvancedGroup(group);
+        };
+        actions.refreshGroup = [this](SettingGroup group) { updateAdvancedGroup(group); };
+        actions.step = [this](int i, int dir) { stepSetting(i, dir); };
+        actions.chooseLanguage = [this](int i, const QString &mode) {
+            if (m_setVals[i] == mode) return;
+            m_setVals[i] = mode;
+            saveSettings();
+        };
+        actions.previewNumber = [this](int i, double value) {
+            m_setVals[i] = QString::number(value, 'f', SET_ITEMS[i].dec); refreshSettings();
+        };
+        actions.finishNumber = [this]() { saveSettings(); };
+        actions.chooseFont = [this](int i, const QString &family) {
+            if (m_setVals[i].compare(family, Qt::CaseInsensitive) == 0) return;
+            m_setVals[i] = family; refreshSettings(); saveSettings();
+        };
+        actions.resetHome = [this]() {
+            m_resetHomeDraft = true; saveSettings(); updateHomeDraft();
+        };
+        actions.clearLogs = [this]() {
+            m_pendingDelete = 3;
+            showConfirmation(QCoreApplication::translate("KobrowseSettings", "Очистить журналы Kobrowse? Это действие нельзя отменить."), QCoreApplication::translate("KobrowseSettings", "Очистить"));
+        };
+        actions.resetTab = [this]() {
             m_pendingDelete = 7; m_resetTabPending = m_currentSettingsTab;
             showConfirmation(m_currentSettingsTab == 0
                 ? QCoreApplication::translate("KobrowseSettings", "Сбросить общие настройки? Редактирование .adds будет выключено.")
                 : QCoreApplication::translate("KobrowseSettings", "Сбросить настройки текста?"),
                 QCoreApplication::translate("KobrowseSettings", "Сбросить"));
-        });
-        m_settingsScroll->setWidget(content); v->addWidget(m_settingsScroll, 1);
-        m_settingsNotice = new FooterNotice(m_settings); m_settingsNotice->setFont(fText);
-        m_settingsNotice->setFixedHeight(QFontMetrics(fText).lineSpacing() * 2 + 4);
-        v->addWidget(m_settingsNotice); m_settingsNotice->hide();
-        v->addLayout(resets);
-        setSettingsTab(0);
-        m_settings->hide();
+        };
+        m_panel.build(this, fText, fBtn, {SCREEN_DPI, GAP, BTN_HEIGHT, BTN_MARGIN, FONT_MSG * 3 / 4 + ptToPx(2)}, actions);
     }
 
     void updateHomeDraft() {
-        setButtonFace(m_resetHomeButton, I_NONE,
+        setButtonFace(m_panel.m_resetHomeButton, I_NONE,
             m_resetHomeDraft ? QCoreApplication::translate("KobrowseSettings", "Сброс домашней: да") : QCoreApplication::translate("KobrowseSettings", "Сбросить домашнюю папку"));
-        if (m_homeStatus) {
+        if (m_panel.m_homeStatus) {
             const QString path = m_resetHomeDraft ? m_root : readHomeFolder(m_root, u8(KOBROWSE_HOME));
-            m_homeStatus->setText((m_resetHomeDraft ? QCoreApplication::translate("KobrowseSettings", "После сохранения: ") : QCoreApplication::translate("KobrowseSettings", "Домашняя: ")) + path);
+            m_panel.m_homeStatus->setText((m_resetHomeDraft ? QCoreApplication::translate("KobrowseSettings", "После сохранения: ") : QCoreApplication::translate("KobrowseSettings", "Домашняя: ")) + path);
         }
     }
 
     void updateAdvancedGroup(SettingGroup group) {
         const int g = int(group);
-        if (!settingGroupAdvanced(group) || !m_advancedButtons[g] || !m_groupBodies[g]) return;
-        m_groupBodies[g]->setVisible(m_groupExpanded[g]);
+        if (!settingGroupAdvanced(group) || !m_panel.m_advancedButtons[g] || !m_panel.m_groupBodies[g]) return;
+        m_panel.m_groupBodies[g]->setVisible(m_groupExpanded[g]);
         const QString title = QCoreApplication::translate("KobrowseSettings", "Дополнительно");
-        setButtonFace(m_advancedButtons[g], I_NONE, (m_groupExpanded[g] ? u8("− ") : u8("+ ")) + title);
+        setButtonFace(m_panel.m_advancedButtons[g], I_NONE, (m_groupExpanded[g] ? u8("− ") : u8("+ ")) + title);
     }
 
     void updateResetGeometry() {
-        if (!m_resetTabButton || !m_settingsScroll) return;
-        ButtonFace *face = m_resetTabButton->findChild<ButtonFace *>();
+        if (!m_panel.m_resetTabButton || !m_panel.m_settingsScroll) return;
+        ButtonFace *face = m_panel.m_resetTabButton->findChild<ButtonFace *>();
         if (!face) return;
         const QFontMetrics fm(face->font());
         const int desired = qMax(fm.width(QCoreApplication::translate("KobrowseSettings", "Сбросить общие настройки")),
                                  fm.width(QCoreApplication::translate("KobrowseSettings", "Сбросить настройки текста"))) + 2 * BTN_MARGIN + 8;
-        const QMargins margins = m_settingsScroll->widget() && m_settingsScroll->widget()->layout()
-            ? m_settingsScroll->widget()->layout()->contentsMargins() : QMargins();
-        const int available = qMax(1, m_settingsScroll->viewport()->width() - margins.left() - margins.right());
+        const QMargins margins = m_panel.m_settingsScroll->widget() && m_panel.m_settingsScroll->widget()->layout()
+            ? m_panel.m_settingsScroll->widget()->layout()->contentsMargins() : QMargins();
+        const int available = qMax(1, m_panel.m_settingsScroll->viewport()->width() - margins.left() - margins.right());
         const int buttonWidth = qMin(desired, available);
-        m_resetTabButton->setFixedWidth(buttonWidth);
+        m_panel.m_resetTabButton->setFixedWidth(buttonWidth);
         const int textHeight = fm.boundingRect(0, 0, qMax(1, buttonWidth - 2 * BTN_MARGIN), 10000,
                                                Qt::TextWordWrap | Qt::TextWrapAnywhere, face->text()).height();
-        m_resetTabButton->setMinimumHeight(qMax(m_resetTabButton->property("baseRowHeight").toInt(), textHeight + 8));
+        m_panel.m_resetTabButton->setMinimumHeight(qMax(m_panel.m_resetTabButton->property("baseRowHeight").toInt(), textHeight + 8));
     }
 
     void setSettingsTab(int tab) {
         m_currentSettingsTab = tab;
-        if (m_resetTabButton) setButtonFace(m_resetTabButton, I_NONE, tab == 0
+        if (m_panel.m_resetTabButton) setButtonFace(m_panel.m_resetTabButton, I_NONE, tab == 0
             ? QCoreApplication::translate("KobrowseSettings", "Сбросить общие настройки") : QCoreApplication::translate("KobrowseSettings", "Сбросить настройки текста"));
         updateResetGeometry();
         for (int g = 0; g < GroupCount; ++g)
-            m_groupBlocks[g]->setVisible(settingGroupTab(static_cast<SettingGroup>(g)) == tab);
-        m_generalTab->setProperty("selectedTab", tab == 0); m_fontTab->setProperty("selectedTab", tab == 1);
-        for (QWidget *face : m_generalTab->findChildren<QWidget *>()) face->update();
-        for (QWidget *face : m_fontTab->findChildren<QWidget *>()) face->update();
-        m_settingsScroll->verticalScrollBar()->setValue(0);
+            m_panel.m_groupBlocks[g]->setVisible(settingGroupTab(static_cast<SettingGroup>(g)) == tab);
+        m_panel.m_generalTab->setProperty("selectedTab", tab == 0); m_panel.m_fontTab->setProperty("selectedTab", tab == 1);
+        for (QWidget *face : m_panel.m_generalTab->findChildren<QWidget *>()) face->update();
+        for (QWidget *face : m_panel.m_fontTab->findChildren<QWidget *>()) face->update();
+        m_panel.m_settingsScroll->verticalScrollBar()->setValue(0);
     }
 
     void showSettings(bool on) {
@@ -3505,8 +3226,8 @@ private:
         m_footerLine->setVisible(!on);
         m_info->hide(); m_operationInfo->hide();
         if (m_footerNotice) m_footerNotice->setMessage(QString());
-        if (m_settingsNotice) { m_settingsNotice->setMessage(QString()); m_settingsNotice->hide(); }
-        m_settings->setVisible(on);
+        if (m_panel.m_settingsNotice) { m_panel.m_settingsNotice->setMessage(QString()); m_panel.m_settingsNotice->hide(); }
+        m_panel.m_settings->setVisible(on);
         if (on) {
             if (m_menuRequested) {
                 m_selection.clear();
@@ -3526,10 +3247,10 @@ private:
 
     // Диагностика: геометрия строк настроек после раскладки (пишется в kobrowse.log).
     void logSettingsGeometry() {
-        if (!m_settings || !m_settings->isVisible() || m_stepBtns.isEmpty()) return;
+        if (!m_panel.m_settings || !m_panel.m_settings->isVisible() || m_stepBtns.isEmpty()) return;
         klog(u8("settings geom: box %1x%2 at %3,%4, rows %5")
-                 .arg(m_settings->width()).arg(m_settings->height())
-                 .arg(m_settings->x()).arg(m_settings->y())
+                 .arg(m_panel.m_settings->width()).arg(m_panel.m_settings->height())
+                 .arg(m_panel.m_settings->x()).arg(m_panel.m_settings->y())
                  .arg(m_stepBtns.size() / 2));
         for (int i = 0; i + 1 < m_stepBtns.size(); i += 2) {
             const QRect a(m_stepBtns.at(i)->mapTo(this, QPoint(0, 0)), m_stepBtns.at(i)->size());
@@ -3572,16 +3293,16 @@ private:
                                              ptSetting ? QCoreApplication::translate("KobrowseSettings", " пт") : QString());
                 bool valid = false;
                 const double number = QString(v).replace(QLatin1Char(','), QLatin1Char('.')).toDouble(&valid);
-                if (m_sliders[i]) m_sliders[i]->setValue(valid ? number : SET_ITEMS[i].lo);
-                if (m_minusBtns[i]) m_minusBtns[i]->setEnabled(!valid || number > SET_ITEMS[i].lo);
-                if (m_plusBtns[i]) m_plusBtns[i]->setEnabled(!valid || number < SET_ITEMS[i].hi);
+                if (m_panel.m_sliders[i]) m_panel.m_sliders[i]->setValue(valid ? number : SET_ITEMS[i].lo);
+                if (m_panel.m_minusBtns[i]) m_panel.m_minusBtns[i]->setEnabled(!valid || number > SET_ITEMS[i].lo);
+                if (m_panel.m_plusBtns[i]) m_panel.m_plusBtns[i]->setEnabled(!valid || number < SET_ITEMS[i].hi);
             }
-            if (m_setLabels[i]) {
+            if (m_panel.m_setLabels[i]) {
                 if (SET_ITEMS[i].type == S_NUM) {
                     const QString key = QString::fromLatin1(SET_ITEMS[i].key);
                     const QString suffix = (key == u8("list_pt") || key == u8("text_pt")) ? QCoreApplication::translate("KobrowseSettings", " пт") : QCoreApplication::translate("KobrowseSettings", " мс");
-                    m_setLabels[i]->setText(QCoreApplication::translate("KobrowseSettings", SET_ITEMS[i].label) + u8(": ") + v + suffix);
-                } else m_setLabels[i]->setText(shown);
+                    m_panel.m_setLabels[i]->setText(QCoreApplication::translate("KobrowseSettings", SET_ITEMS[i].label) + u8(": ") + v + suffix);
+                } else m_panel.m_setLabels[i]->setText(shown);
 
             }
             if (SET_ITEMS[i].type == S_FONT) {
@@ -3594,27 +3315,27 @@ private:
                         effectiveFont = def;
                 }
                 bool anySelected = false;
-                for (int n = 0; n < m_fontChoices.size(); ++n) {
-                    const bool match = m_fonts[n].compare(effectiveFont, Qt::CaseInsensitive) == 0;
-                    m_fontChoices[n]->setSelected(match);
+                for (int n = 0; n < m_panel.m_fontChoices.size(); ++n) {
+                    const bool match = m_panel.m_fonts[n].compare(effectiveFont, Qt::CaseInsensitive) == 0;
+                    m_panel.m_fontChoices[n]->setSelected(match);
                     if (match) anySelected = true;
                 }
-                if (!anySelected && effectiveFont.isEmpty() && !m_fontChoices.isEmpty()) {
-                    for (int n = 0; n < m_fontChoices.size(); ++n)
-                        if (m_fonts[n].compare(font().family(), Qt::CaseInsensitive) == 0) {
-                            m_fontChoices[n]->setSelected(true);
+                if (!anySelected && effectiveFont.isEmpty() && !m_panel.m_fontChoices.isEmpty()) {
+                    for (int n = 0; n < m_panel.m_fontChoices.size(); ++n)
+                        if (m_panel.m_fonts[n].compare(font().family(), Qt::CaseInsensitive) == 0) {
+                            m_panel.m_fontChoices[n]->setSelected(true);
                             anySelected = true;
                             break;
                         }
-                    if (!anySelected) m_fontChoices[0]->setSelected(true);
+                    if (!anySelected) m_panel.m_fontChoices[0]->setSelected(true);
                 }
             }
             if (SET_ITEMS[i].type == S_LANGUAGE) {
                 const QStringList modes = QStringList() << "auto" << "ru" << "en";
-                for (int j = 0; j < m_languageChoices.size(); ++j)
-                    m_languageChoices[j]->setSelected(v == modes.at(j));
+                for (int j = 0; j < m_panel.m_languageChoices.size(); ++j)
+                    m_panel.m_languageChoices[j]->setSelected(v == modes.at(j));
             }
-            if (m_switches[i]) m_switches[i]->setChecked(v.toDouble() != 0);
+            if (m_panel.m_switches[i]) m_panel.m_switches[i]->setChecked(v.toDouble() != 0);
         }
     }
 
@@ -3778,14 +3499,12 @@ private:
     bool          m_operationInfoTouch = false;
     int           m_operationInfoScrollStart = 0;
     BrowserPathLabel *m_pathLabel = nullptr;
-    FooterNotice *m_footerNotice = nullptr, *m_settingsNotice = nullptr;
+    FooterNotice *m_footerNotice = nullptr;
+    SettingsPanel m_panel;
     DeviceStatusBar *m_deviceStatus = nullptr;
-    QWidget      *m_settings = nullptr, *m_nav = nullptr, *m_toolbar = nullptr; // экран настроек; ряд навигации
-    QList<QLabel *> m_setLabels;        // значения на экране настроек
+    QWidget      *m_nav = nullptr, *m_toolbar = nullptr; // экран настроек; ряд навигации
     QList<QPushButton *> m_stepBtns;    // кнопки «−»/«+» по строкам: 0,1 — строка 0; 2,3 — строка 1 …
     QStringList   m_setVals, m_initialSetVals; // черновик и значения при открытии
-    QStringList   m_fonts;              // гарнитуры для выбора
-    QVector<SettingChoiceButton *> m_fontChoices, m_languageChoices;
     QTreeWidget  *m_actions = nullptr;
     QWidget      *m_confirm = nullptr;
     ConfirmationText *m_confirmText = nullptr;
@@ -3800,20 +3519,10 @@ private:
     QString m_pageInput;
     FooterCountsButton *m_countLabel = nullptr;
     int m_fileCount = 0, m_dirCount = 0;
-    QScrollArea *m_settingsScroll = nullptr;
-    QWidget *m_groupBlocks[GroupCount] = {}, *m_groupBodies[GroupCount] = {};
-    QPushButton *m_advancedButtons[GroupCount] = {};
     bool m_groupExpanded[GroupCount] = {};
     int m_currentSettingsTab = 0, m_resetTabPending = 0;
-    QPushButton *m_generalTab = nullptr, *m_fontTab = nullptr;
     ChromeButton *m_trashButton = nullptr, *m_emptyTrashButton = nullptr;
-    QPushButton *m_resetHomeButton = nullptr, *m_resetTabButton = nullptr;
-    QLabel *m_homeStatus = nullptr;
     bool m_resetHomeDraft = false;
-    QVector<QWidget *> m_settingRows, m_settingLines;
-    QVector<QPushButton *> m_minusBtns, m_plusBtns;
-    QVector<SettingSwitch *> m_switches;
-    QVector<SettingSlider *> m_sliders;
     SettingSlider *m_activeSlider = nullptr;
     bool m_settingsTouch = false;
     int m_settingsScrollStart = 0;

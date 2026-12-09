@@ -3495,7 +3495,7 @@ public:
         require(saveConfig(QStringList() << "logging_enabled" << "sleep_logging_enabled",
                            QStringList() << "1" << "0"), "seed independent logging UI fixture");
         w.showSettings(true); QApplication::processEvents();
-        require(w.m_settingsScroll->horizontalScrollBar()->maximum() == 0, "settings fit screen");
+        require(w.m_panel.m_settingsScroll->horizontalScrollBar()->maximum() == 0, "settings fit screen");
         const int font = row("list_pt"), family = row("list_font"), hold = row("long_tap_ms");
         const int hidden = row("show_hidden"), adds = row("allow_adds_edit"), books = row("open_books");
         const int logging = row("logging_enabled"), sleepLogging = row("sleep_logging_enabled");
@@ -3509,7 +3509,7 @@ public:
                 && logging >= 0 && sleepLogging >= 0, "settings controls exist");
         require(QString::fromUtf8(SET_ITEMS[logging].label) == QString::fromUtf8("Записывать журнал отладки")
                 && QString::fromUtf8(SET_ITEMS[sleepLogging].label) == QString::fromUtf8("Записывать журнал сна")
-                && w.m_switches[logging]->isChecked() && !w.m_switches[sleepLogging]->isChecked()
+                && w.m_panel.m_switches[logging]->isChecked() && !w.m_panel.m_switches[sleepLogging]->isChecked()
                 && w.m_setVals[logging] == "1" && w.m_setVals[sleepLogging] == "0",
                 "independent log settings display their saved switch states");
         w.stepSetting(sleepLogging, 1);
@@ -3565,9 +3565,9 @@ public:
                 && cfgDefault("long_tap_ms") == "450", "hold limits and default");
         require(SET_ITEMS[font].lo == 7 && SET_ITEMS[font].hi == 14 && SET_ITEMS[font].step == .5
                 && cfgDefault("list_pt") == "8.5", "font limits and default");
-        require(!w.m_settingsNotice->isVisible(), "empty notice does not cover settings");
+        require(!w.m_panel.m_settingsNotice->isVisible(), "empty notice does not cover settings");
         require(!w.findChild<QPushButton *>("settingsEmptyTrash"), "no empty trash action in settings");
-        SettingSwitch *box = w.m_switches[hidden]; box->setChecked(true);
+        SettingSwitch *box = w.m_panel.m_switches[hidden]; box->setChecked(true);
         QImage checkImage(box->size(), QImage::Format_RGB32); checkImage.fill(Qt::white); box->render(&checkImage);
         const int boxSize = qRound(qMin(box->height() - 12, box->width() - 12) * .85);
         const int left = (box->width() - boxSize) / 2, top = (box->height() - boxSize) / 2;
@@ -3576,27 +3576,27 @@ public:
         box->setDown(true); QImage pressed(box->size(), QImage::Format_RGB32); pressed.fill(Qt::white); box->render(&pressed); box->setDown(false);
         require(qGray(pressed.pixel(0, 0)) > 200, "checkbox press does not blacken surrounding area");
         w.refreshSettings();
-        require(w.m_homeStatus->parentWidget() == w.m_resetHomeButton->parentWidget(), "home path and reset share a row");
-        require(w.m_resetHomeButton->width() >= QFontMetrics(w.m_resetHomeButton->findChild<ButtonFace *>()->font()).width(QString::fromUtf8("Сбросить домашнюю папку")),
+        require(w.m_panel.m_homeStatus->parentWidget() == w.m_panel.m_resetHomeButton->parentWidget(), "home path and reset share a row");
+        require(w.m_panel.m_resetHomeButton->width() >= QFontMetrics(w.m_panel.m_resetHomeButton->findChild<ButtonFace *>()->font()).width(QString::fromUtf8("Сбросить домашнюю папку")),
                 "home reset text is not clipped");
-        require(w.m_sliders[hold] && w.m_minusBtns[hold] && w.m_plusBtns[hold], "hold time uses slider and buttons");
-        require(w.m_sliders[font] && w.m_minusBtns[font] && w.m_plusBtns[font], "font slider has buttons");
+        require(w.m_panel.m_sliders[hold] && w.m_panel.m_minusBtns[hold] && w.m_panel.m_plusBtns[hold], "hold time uses slider and buttons");
+        require(w.m_panel.m_sliders[font] && w.m_panel.m_minusBtns[font] && w.m_panel.m_plusBtns[font], "font slider has buttons");
         for (int screenWidth : {600, 768, 1180}) {
             w.resize(screenWidth, 1024); QApplication::processEvents();
-            if (w.m_settingsScroll->horizontalScrollBar()->maximum() != 0) {
+            if (w.m_panel.m_settingsScroll->horizontalScrollBar()->maximum() != 0) {
                 QTextStream(stderr) << "FAIL: settings overflow screen=" << screenWidth << " viewport="
-                    << w.m_settingsScroll->viewport()->width() << " content=" << w.m_settingsScroll->widget()->width()
-                    << " minimum=" << w.m_settingsScroll->widget()->minimumSizeHint().width() << '\n';
+                    << w.m_panel.m_settingsScroll->viewport()->width() << " content=" << w.m_panel.m_settingsScroll->widget()->width()
+                    << " minimum=" << w.m_panel.m_settingsScroll->widget()->minimumSizeHint().width() << '\n';
                 for (int g = 0; g < GroupCount; ++g)
-                    if (w.m_groupBlocks[g]->isVisible()) QTextStream(stderr) << "FAIL: group=" << g << " minimum="
-                        << w.m_groupBlocks[g]->minimumSizeHint().width() << '\n';
+                    if (w.m_panel.m_groupBlocks[g]->isVisible()) QTextStream(stderr) << "FAIL: group=" << g << " minimum="
+                        << w.m_panel.m_groupBlocks[g]->minimumSizeHint().width() << '\n';
             }
-            require(w.m_settingsScroll->horizontalScrollBar()->maximum() == 0, "settings never overflow horizontally");
+            require(w.m_panel.m_settingsScroll->horizontalScrollBar()->maximum() == 0, "settings never overflow horizontally");
             require(!w.findChild<QLabel *>(QString("rangeLow_%1").arg(hold))
                     && !w.findChild<QLabel *>(QString("rangeHigh_%1").arg(hold)), "no endpoint labels");
-            require(w.m_setLabels[hold]->mapTo(&w, QPoint()).x() < w.m_sliders[hold]->mapTo(&w, QPoint()).x(),
+            require(w.m_panel.m_setLabels[hold]->mapTo(&w, QPoint()).x() < w.m_panel.m_sliders[hold]->mapTo(&w, QPoint()).x(),
                     "slider title is left of controls");
-            require(w.m_setLabels[hold]->text().contains(QString::number(LONG_TAP_MS) + QString::fromUtf8(" мс")), "slider value appears next to title");
+            require(w.m_panel.m_setLabels[hold]->text().contains(QString::number(LONG_TAP_MS) + QString::fromUtf8(" мс")), "slider value appears next to title");
             const ButtonFace *face = reset->findChild<ButtonFace *>();
             require(face && face->width() >= QFontMetrics(face->font()).width(face->text()) + 2 * BTN_MARGIN,
                     "reset button label fits without clipping");
@@ -3606,24 +3606,24 @@ public:
             for (int tab = 0; tab < 2; ++tab) {
                 w.setSettingsTab(tab); QApplication::processEvents();
                 const int i = tab == 0 ? hold : font;
-                QWidget *widgets[] = { w.m_setLabels[i], w.m_minusBtns[i], w.m_sliders[i], w.m_plusBtns[i] };
+                QWidget *widgets[] = { w.m_panel.m_setLabels[i], w.m_panel.m_minusBtns[i], w.m_panel.m_sliders[i], w.m_panel.m_plusBtns[i] };
                 for (int a = 0; a < 4; ++a) {
-                    require(widgets[a]->parentWidget() == w.m_settingRows[i], "slider controls share row parent");
+                    require(widgets[a]->parentWidget() == w.m_panel.m_settingRows[i], "slider controls share row parent");
                     const QRect first(widgets[a]->mapTo(&w, QPoint()), widgets[a]->size());
                     for (int b = a + 1; b < 4; ++b) {
                         const QRect second(widgets[b]->mapTo(&w, QPoint()), widgets[b]->size());
                         require(!first.intersects(second), "slider label and controls never overlap");
                     }
                 }
-                QLabel *label = w.m_setLabels[i];
+                QLabel *label = w.m_panel.m_setLabels[i];
                 require(label->heightForWidth(label->width()) <= label->height(), "slider caption is fully visible");
-                require(qAbs(label->width() * 3 - w.m_settingRows[i]->width()) < 30, "slider caption occupies a third of row");
+                require(qAbs(label->width() * 3 - w.m_panel.m_settingRows[i]->width()) < 30, "slider caption occupies a third of row");
                 require(label->text().contains(": ") && !label->text().contains(QString::fromUtf8("Сейчас")), "slider caption uses colon");
             }
         }
         w.setSettingsTab(0); w.resize(768, 1024); QApplication::processEvents();
-        const int oldHold = LONG_TAP_MS; w.m_plusBtns[hold]->click();
-        require(LONG_TAP_MS == oldHold + 50 && w.m_settings->isVisible(), "hold setting saved immediately");
+        const int oldHold = LONG_TAP_MS; w.m_panel.m_plusBtns[hold]->click();
+        require(LONG_TAP_MS == oldHold + 50 && w.m_panel.m_settings->isVisible(), "hold setting saved immediately");
         w.stepSetting(adds, 1); QApplication::processEvents();
         require(w.m_confirm->isVisible() && !ALLOW_ADDS, "adds asks confirmation");
         require(w.m_pickerShade->isVisible() && w.m_pickerShade->testAttribute(Qt::WA_NoSystemBackground)
@@ -3637,10 +3637,10 @@ public:
         no->click(); require(!ALLOW_ADDS, "declining leaves adds protected");
         w.stepSetting(adds, 1); yes->click(); require(ALLOW_ADDS, "confirmation persists adds");
         require(!w.findChild<QWidget *>("pickerDialog"), "settings have no choice popup");
-        require(w.m_switches[books] != nullptr && w.m_switches[books]->isChecked() && OPEN_BOOKS,
+        require(w.m_panel.m_switches[books] != nullptr && w.m_panel.m_switches[books]->isChecked() && OPEN_BOOKS,
                 "open_books switch enabled by default");
-        w.m_switches[books]->click();
-        require(!OPEN_BOOKS && !w.m_switches[books]->isChecked() && w.m_setVals[books] == "0",
+        w.m_panel.m_switches[books]->click();
+        require(!OPEN_BOOKS && !w.m_panel.m_switches[books]->isChecked() && w.m_setVals[books] == "0",
                 "open_books two-state switch applies immediately");
         require(!w.m_pickerShade->isVisible() && !w.m_confirm->isVisible(), "open_books switch opens no popup");
         {
@@ -3656,33 +3656,33 @@ public:
                     && cfgDefault("hide_kobo_dotfiles") == "1",
                     "three Kobo index filter toggles exist in GroupIndexing and default to enabled");
             bool foundIndexingHeading = false;
-            for (QLabel *lbl : w.m_groupBlocks[GroupIndexing]->findChildren<QLabel *>()) {
+            for (QLabel *lbl : w.m_panel.m_groupBlocks[GroupIndexing]->findChildren<QLabel *>()) {
                 if (lbl->text() == QString::fromUtf8("Индексация Kobo")) foundIndexingHeading = true;
             }
             require(foundIndexingHeading, "GroupIndexing heading rendered as Индексация Kobo");
-            require(w.m_switches[hideImages]->isChecked()
-                    && w.m_switches[hideText]->isChecked()
-                    && w.m_switches[hideDotfiles]->isChecked()
+            require(w.m_panel.m_switches[hideImages]->isChecked()
+                    && w.m_panel.m_switches[hideText]->isChecked()
+                    && w.m_panel.m_switches[hideDotfiles]->isChecked()
                     && HIDE_KOBO_IMAGES && HIDE_KOBO_TEXT && HIDE_KOBO_DOTFILES
                     && nickelIndexFilterState().hideImages.load()
                     && nickelIndexFilterState().hideText.load()
                     && nickelIndexFilterState().hideDotfiles.load(),
                     "all three Kobo index switches checked and active in memory by default");
-            w.m_switches[hideImages]->click();
+            w.m_panel.m_switches[hideImages]->click();
             require(!HIDE_KOBO_IMAGES && !nickelIndexFilterState().hideImages.load()
                     && HIDE_KOBO_TEXT && HIDE_KOBO_DOTFILES,
                     "toggling hide_kobo_images immediately updates atomic filter state");
-            w.m_switches[hideText]->click();
+            w.m_panel.m_switches[hideText]->click();
             require(!HIDE_KOBO_TEXT && !nickelIndexFilterState().hideText.load()
                     && HIDE_KOBO_DOTFILES,
                     "toggling hide_kobo_text immediately updates atomic filter state");
-            w.m_switches[hideDotfiles]->click();
+            w.m_panel.m_switches[hideDotfiles]->click();
             require(!HIDE_KOBO_DOTFILES && !nickelIndexFilterState().hideDotfiles.load(),
                     "toggling hide_kobo_dotfiles immediately updates atomic filter state");
             // Restore defaults so w's open-state matches current state:
-            w.m_switches[hideImages]->click();
-            w.m_switches[hideText]->click();
-            w.m_switches[hideDotfiles]->click();
+            w.m_panel.m_switches[hideImages]->click();
+            w.m_panel.m_switches[hideText]->click();
+            w.m_panel.m_switches[hideDotfiles]->click();
             require(HIDE_KOBO_IMAGES && HIDE_KOBO_TEXT && HIDE_KOBO_DOTFILES
                     && !w.indexFilterSettingsModified(),
                     "restoring initial index switches clears modified state");
@@ -3698,7 +3698,7 @@ public:
             KobrowseWindow *idxWin = new KobrowseWindow(&rescanHost);
             idxWin->resize(768, 1024); idxWin->show(); QApplication::processEvents();
             idxWin->showSettings(true); QApplication::processEvents();
-            idxWin->m_switches[hideText]->click(); QApplication::processEvents();
+            idxWin->m_panel.m_switches[hideText]->click(); QApplication::processEvents();
             idxWin->showSettings(false); QApplication::processEvents();
             idxWin->requestCloseBrowser();
             require(idxWin->m_confirm->isVisible()
@@ -3714,30 +3714,30 @@ public:
         }
         testBookOpening(w);
         w.setSettingsTab(1); QApplication::processEvents();
-        require(w.m_settingsScroll->horizontalScrollBar()->maximum() == 0, "font tab fits screen");
-        require(w.m_fontChoices.size() == w.m_fonts.size() && !w.m_fontChoices.isEmpty(), "inline font list contains filtered choices");
-        require(!w.m_fonts.contains(QString::fromUtf8("Kobo"))
-                && !w.m_fonts.contains(QString::fromUtf8("AR UDJingxihei"))
-                && !w.m_fonts.contains(QString::fromUtf8("KBJ-UDKakugo Pr6N M")),
+        require(w.m_panel.m_settingsScroll->horizontalScrollBar()->maximum() == 0, "font tab fits screen");
+        require(w.m_panel.m_fontChoices.size() == w.m_panel.m_fonts.size() && !w.m_panel.m_fontChoices.isEmpty(), "inline font list contains filtered choices");
+        require(!w.m_panel.m_fonts.contains(QString::fromUtf8("Kobo"))
+                && !w.m_panel.m_fonts.contains(QString::fromUtf8("AR UDJingxihei"))
+                && !w.m_panel.m_fonts.contains(QString::fromUtf8("KBJ-UDKakugo Pr6N M")),
                 "duplicate Kobo entry and CJK fallbacks are excluded from font choices");
-        require(w.m_fontChoices[0]->mapTo(&w, QPoint()).y() > w.m_settingRows[font]->mapTo(&w, QPoint()).y(),
+        require(w.m_panel.m_fontChoices[0]->mapTo(&w, QPoint()).y() > w.m_panel.m_settingRows[font]->mapTo(&w, QPoint()).y(),
                 "font choices follow size control");
         require(!SettingChoiceButton::sampleText().isEmpty()
                 && !SettingChoiceButton::sampleText().contains(QString::fromUtf8("Пример русского текста"))
                 && SettingChoiceButton::sampleText().contains(QString::fromUtf8("Съешь")),
                 "font choices preview Cyrillic without the unwanted caption");
-        for (int n = 0; n < w.m_fontChoices.size(); ++n)
-            if (!w.m_fonts[n].isEmpty())
-                require(w.m_fontChoices[n]->previewFont().family() == w.m_fonts[n], "each sample uses its own font");
+        for (int n = 0; n < w.m_panel.m_fontChoices.size(); ++n)
+            if (!w.m_panel.m_fonts[n].isEmpty())
+                require(w.m_panel.m_fontChoices[n]->previewFont().family() == w.m_panel.m_fonts[n], "each sample uses its own font");
         ButtonFace *fontResetFace = reset->findChild<ButtonFace *>();
         require(fontResetFace && fontResetFace->width() >= QFontMetrics(fontResetFace->font()).width(fontResetFace->text()) + 2 * BTN_MARGIN,
                 "font reset label fits");
         // A drag over an inline choice scrolls the settings, not a selection.
         w.resize(768, 600); QApplication::processEvents();
-        SettingChoiceButton *first = w.m_fontChoices[0];
-        w.m_settingsScroll->ensureWidgetVisible(first); QApplication::processEvents();
-        const int beforeScroll = w.m_settingsScroll->verticalScrollBar()->value();
-        const int maxScroll = w.m_settingsScroll->verticalScrollBar()->maximum();
+        SettingChoiceButton *first = w.m_panel.m_fontChoices[0];
+        w.m_panel.m_settingsScroll->ensureWidgetVisible(first); QApplication::processEvents();
+        const int beforeScroll = w.m_panel.m_settingsScroll->verticalScrollBar()->value();
+        const int maxScroll = w.m_panel.m_settingsScroll->verticalScrollBar()->maximum();
         const QPoint firstPoint = first->mapTo(&w, first->rect().center());
         const QPoint dragDelta = (beforeScroll < maxScroll || beforeScroll == 0)
             ? QPoint(0, -(SWIPE_PX + 20))
@@ -3747,16 +3747,16 @@ public:
         touch(w, QEvent::TouchUpdate, firstPoint + dragDelta);
         touch(w, QEvent::TouchEnd, firstPoint + dragDelta);
         require(w.m_setVals[family] == oldFamily
-                && (w.m_settingsScroll->verticalScrollBar()->maximum() == 0
-                    || w.m_settingsScroll->verticalScrollBar()->value() != beforeScroll),
+                && (w.m_panel.m_settingsScroll->verticalScrollBar()->maximum() == 0
+                    || w.m_panel.m_settingsScroll->verticalScrollBar()->value() != beforeScroll),
                 "drag scrolls font list without changing font");
         w.resize(768, 1024); QApplication::processEvents();
-        if (w.m_fonts.size() > 1) {
-            SettingChoiceButton *second = w.m_fontChoices[1];
-            w.m_settingsScroll->ensureWidgetVisible(second); QApplication::processEvents();
+        if (w.m_panel.m_fonts.size() > 1) {
+            SettingChoiceButton *second = w.m_panel.m_fontChoices[1];
+            w.m_panel.m_settingsScroll->ensureWidgetVisible(second); QApplication::processEvents();
             const QPoint point = second->mapTo(&w, second->rect().center());
             touch(w, QEvent::TouchBegin, point); touch(w, QEvent::TouchEnd, point);
-            require(w.m_setVals[family] == w.m_fonts[1] && second->isSelected(), "touch selects font immediately");
+            require(w.m_setVals[family] == w.m_panel.m_fonts[1] && second->isSelected(), "touch selects font immediately");
             require(w.m_actions->font().family() == w.m_list->font().family()
                     && w.m_actions->font().pixelSize() == ptToPx(12), "font family applies without changing menu size");
             require(!w.m_pickerShade->isVisible() && !w.m_confirm->isVisible(), "font choice opens no popup");
@@ -3765,34 +3765,34 @@ public:
         require(textFont >= 0 && settingGroup("text_pt") == GroupListFont
                 && SET_ITEMS[textFont].lo == 7 && SET_ITEMS[textFont].hi == 18 && SET_ITEMS[textFont].step == .5
                 && cfgDefault("text_pt") == "10.0"
-                && w.m_sliders[textFont] && w.m_minusBtns[textFont] && w.m_plusBtns[textFont]
-                && w.m_setLabels[textFont]->text().contains(QString::fromUtf8(" пт")),
+                && w.m_panel.m_sliders[textFont] && w.m_panel.m_minusBtns[textFont] && w.m_panel.m_plusBtns[textFont]
+                && w.m_panel.m_setLabels[textFont]->text().contains(QString::fromUtf8(" пт")),
                 "text_pt font size setting exists in fonts tab with points suffix");
         bool foundFontsHeading = false;
-        for (QLabel *lbl : w.m_groupBlocks[GroupListFont]->findChildren<QLabel *>()) {
+        for (QLabel *lbl : w.m_panel.m_groupBlocks[GroupListFont]->findChildren<QLabel *>()) {
             if (lbl->text() == QString::fromUtf8("Список и текст")) foundFontsHeading = true;
         }
         require(foundFontsHeading, "GroupListFont heading renamed to Список и текст");
         const int language = row("ui_language");
-        require(language >= 0 && w.m_languageChoices.size() == 3
-                && w.m_settingRows[language]->y() < w.m_settingRows[font]->y(), "language is first in the Text tab");
-        w.m_languageChoices[2]->click();
+        require(language >= 0 && w.m_panel.m_languageChoices.size() == 3
+                && w.m_panel.m_settingRows[language]->y() < w.m_panel.m_settingRows[font]->y(), "language is first in the Text tab");
+        w.m_panel.m_languageChoices[2]->click();
         QJsonObject savedLanguage;
         require(configRead(savedLanguage, false) && configValue(savedLanguage, "ui_language").toString() == "en"
-                && w.m_languageChoices[2]->isSelected(), "English selection saves to settings and highlights immediately");
+                && w.m_panel.m_languageChoices[2]->isSelected(), "English selection saves to settings and highlights immediately");
         require(w.m_confirm->isVisible() && w.m_pendingDelete == ConfirmLanguageRestart,
                 "saving a new language offers an application restart");
         w.m_confirmNo->click();
         require(w.isVisible() && !w.m_confirm->isVisible() && configRead(savedLanguage, false)
                 && configValue(savedLanguage, "ui_language").toString() == "en",
                 "Later keeps the current window open and the new language saved");
-        w.m_languageChoices[0]->click();
-        require(w.m_languageChoices[0]->isSelected(), "Auto can be restored without affecting font settings");
+        w.m_panel.m_languageChoices[0]->click();
+        require(w.m_panel.m_languageChoices[0]->isSelected(), "Auto can be restored without affecting font settings");
         w.m_confirmNo->click();
-        require(w.m_setLabels[font]->text().contains(QString::fromUtf8(" пт")), "font size includes points");
-        w.m_settingsScroll->ensureWidgetVisible(first); QApplication::processEvents();
-        first->click(); require(w.m_setVals[family] == w.m_fonts[0] && first->isSelected(), "first filtered font applies immediately");
-        const int beforeFont = LIST_PX; w.m_plusBtns[font]->click();
+        require(w.m_panel.m_setLabels[font]->text().contains(QString::fromUtf8(" пт")), "font size includes points");
+        w.m_panel.m_settingsScroll->ensureWidgetVisible(first); QApplication::processEvents();
+        first->click(); require(w.m_setVals[family] == w.m_panel.m_fonts[0] && first->isSelected(), "first filtered font applies immediately");
+        const int beforeFont = LIST_PX; w.m_panel.m_plusBtns[font]->click();
         require(LIST_PX > beforeFont && w.m_list->font().pixelSize() == LIST_PX, "font applies immediately");
         const int beforeTextFont = TEXT_PX;
         {
@@ -3802,7 +3802,7 @@ public:
                                                                 w.m_root + "/live.txt", liveDoc, false, false, false, textEditorHost());
             g_editor = liveEditor;
             const int oldDocPx = liveEditor->m_docPx;
-            w.m_plusBtns[textFont]->click();
+            w.m_panel.m_plusBtns[textFont]->click();
             require(TEXT_PX > beforeTextFont && liveEditor->m_docPx == TEXT_PX && liveEditor->m_docPx > oldDocPx,
                     "stepping text_pt updates TEXT_PX and live-refreshes open TextEditorWindow");
             liveEditor->close();
@@ -3819,12 +3819,12 @@ public:
         const QString path = w.m_root + "/.adds"; w.m_path = path;
         w.m_clipboard.replace(QStringList() << (w.m_root + "/.adds/archive-source"), w.m_clipboard.isCut());
         close->click(); QApplication::processEvents();
-        require(w.isVisible() && !w.m_settings->isVisible() && w.m_path == path && w.m_clipboard.paths().size() == 1, "close retains folder and clipboard");
+        require(w.isVisible() && !w.m_panel.m_settings->isVisible() && w.m_path == path && w.m_clipboard.paths().size() == 1, "close retains folder and clipboard");
         w.showSettings(true); require(w.m_setVals[adds] == "1" && w.m_setVals[hidden] == "0" && w.m_setVals[books] == "0"
-                && !w.m_switches[books]->isChecked(), "saved values and open_books switch state persist");
+                && !w.m_panel.m_switches[books]->isChecked(), "saved values and open_books switch state persist");
         const char *savedIni = KOBROWSE_JSON; const QByteArray badIni = (w.m_root + "/.adds/no-such/config").toUtf8();
         KOBROWSE_JSON = badIni.constData(); w.stepSetting(hidden, 1);
-        require(!SHOW_HIDDEN && w.m_setVals[hidden] == "0" && !w.m_settingsNotice->text().isEmpty(), "write error rolls back");
+        require(!SHOW_HIDDEN && w.m_setVals[hidden] == "0" && !w.m_panel.m_settingsNotice->text().isEmpty(), "write error rolls back");
         KOBROWSE_JSON = savedIni;
         w.m_pendingDelete = 7; w.m_resetTabPending = 0; w.confirmDeletion();
         require(!ALLOW_ADDS && SHOW_HIDDEN && OPEN_BOOKS && !QFileInfo(homeFile).exists(), "general reset applied");
