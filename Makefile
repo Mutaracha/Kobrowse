@@ -12,6 +12,7 @@ override CXXFLAGS += -Wall -Wextra -Wno-missing-field-initializers
 override CXXFLAGS += -DKOBROWSE_BUILD_NUMBER=\"$(KOBROWSE_BUILD_NUMBER)\" -DKOBROWSE_BUILD_COMMIT=\"$(KOBROWSE_BUILD_COMMIT)\"
 override SKIPCONFIGURE += package
 override KOBOROOT += res/nm_kobrowse:/mnt/onboard/.adds/nm/kobrowse
+override KOBOROOT += build/kobrowse_en.qm:/mnt/onboard/.adds/kobrowse/kobrowse_en.qm
 override KOBOROOT += res/uninstall_marker:/mnt/onboard/.adds/kobrowse/uninstall
 
 include NickelHook/NickelHook.mk

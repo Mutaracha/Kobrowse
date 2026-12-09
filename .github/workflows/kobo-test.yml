@@ -22,7 +22,9 @@ jobs:
         run: |
           apt_options=(-o Acquire::Retries=2 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20)
           sudo apt-get "${apt_options[@]}" -o APT::Update::Error-Mode=any update
-          sudo apt-get "${apt_options[@]}" install -y qtbase5-dev pkg-config zlib1g-dev dosfstools
+          sudo apt-get "${apt_options[@]}" install -y qtbase5-dev qttools5-dev-tools pkg-config zlib1g-dev dosfstools
+      - name: Test English catalogue and Russian fallback
+        run: bash tests/run-localization-tests.sh
       - name: Test filesystem policies
         run: |
           mkdir -p build

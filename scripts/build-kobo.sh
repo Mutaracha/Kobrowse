@@ -14,6 +14,8 @@ rm -f -- libkobrowse.so build/KoboRoot.tgz build/build-info.json
 work=$(mktemp -d "$root/build/kobuild-work.XXXXXX")
 trap 'rm -rf -- "$work"' EXIT
 cp -a Makefile src NickelHook res "$work/"
+mkdir -p "$work/build"
+"${LRELEASE:-lrelease}" -nounfinished translations/kobrowse_en.ts -qm "$work/build/kobrowse_en.qm"
 revision=$(git rev-parse --short=12 HEAD)
 if [[ -n $(git status --porcelain=v1 --untracked-files=normal) ]] || [[ -n $(git -C NickelHook status --porcelain=v1 --untracked-files=normal) ]]; then revision+=-dirty; fi
 number=${GITHUB_RUN_NUMBER:-local}

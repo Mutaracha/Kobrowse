@@ -859,7 +859,7 @@ private:
         }
         if (m_hintBox && !m_rename) m_hintBox->setVisible(m_paths.isEmpty());
         if (m_paths.isEmpty()) showMsg(QCoreApplication::translate("SearchWindow", "Ничего не найдено"));
-        else showMsg(QCoreApplication::translate("SearchWindow", "Найдено: %1").arg(m_paths.size()));
+        else showMsg(QCoreApplication::translate("SearchWindow", "Найдено: %n", nullptr, m_paths.size()));
         dismissSearchKeyboard();
         m_host.log(QString::fromUtf8("ksearch results: %1").arg(m_paths.size()));
     }

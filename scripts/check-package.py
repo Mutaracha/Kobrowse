@@ -7,6 +7,7 @@ EXPECTED = {
     'usr/local/Kobo/imageformats/libkobrowse.so',
     'mnt/onboard/.adds/nm/kobrowse',
     'mnt/onboard/.adds/kobrowse/uninstall',
+    'mnt/onboard/.adds/kobrowse/kobrowse_en.qm',
 }
 
 
@@ -33,6 +34,9 @@ def check(path, plugin_path=None):
             elif name.endswith('/nm/kobrowse'):
                 if b'touch /tmp/kobrowse.open' not in data:
                     raise ValueError('missing NickelMenu entry')
+            elif name.endswith('/kobrowse_en.qm'):
+                if len(data) <= 16 or not data.startswith(bytes.fromhex('3cb86418caef9c95cd211cbf60a1bddd')):
+                    raise ValueError('invalid Qt translation catalogue')
             elif not data:
                 raise ValueError('empty uninstall marker')
 

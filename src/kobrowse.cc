@@ -92,6 +92,7 @@
 #include "file_policy.h"
 #include "screenshot_path.h"
 #include "native_screenshot_settings.h"
+#include "i18n/language.h"
 #include "i18n/ui_text.h"
 #include "file_dates.h"
 #include "file_mutations.h"
@@ -4561,6 +4562,8 @@ static int kobrowse_init() {
         nh_log("uninstall requested; waiting for library failsafe");
         return 0;
     }
+    if (!usbPluggedInViewVisible())
+        KobrowseUi::installEnglish(u8(KOBROWSE_ROOT), *QCoreApplication::instance());
     ensureStandbyHook();
     ensureNickelIndexFilterHooks();
     initSleepLifecycle();

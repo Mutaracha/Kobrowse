@@ -30,7 +30,7 @@ class BuildTest(unittest.TestCase):
         hook = self.root / 'NickelHook'
         hook.mkdir()
         (hook / 'NickelHook.mk').write_text('# test fixture\n')
-        for directory in ('src', 'res'):
+        for directory in ('src', 'res', 'translations'):
             (self.root / directory).mkdir()
             (self.root / directory / 'fixture').write_text('fixture')
         (self.root / 'Makefile').write_text('# fixture\n')
@@ -45,10 +45,14 @@ class BuildTest(unittest.TestCase):
         self.plugin = temp / 'plugin'
         self.plugin.write_bytes(ARM_SO)
         self.package = temp / 'package.tgz'
+        lrelease = temp / 'lrelease'
+        lrelease.write_text('#!/bin/sh\n: > "$4"\n')
+        lrelease.chmod(0o755)
         files = {
             'usr/local/Kobo/imageformats/libkobrowse.so': ARM_SO,
             'mnt/onboard/.adds/nm/kobrowse': b'touch /tmp/kobrowse.open',
             'mnt/onboard/.adds/kobrowse/uninstall': b'marker',
+            'mnt/onboard/.adds/kobrowse/kobrowse_en.qm': bytes.fromhex('3cb86418caef9c95cd211cbf60a1bddd') + b'fixture',
         }
         with tarfile.open(self.package, 'w:gz') as tar:
             for name, contents in files.items():
@@ -71,7 +75,7 @@ else:
     sys.exit(2)
 ''')
         self.engine.chmod(0o755)
-        self.env = dict(os.environ, CONTAINER_ENGINE=str(self.engine), KOBROWSE_SDK_IMAGE=IMAGE,
+        self.env = dict(os.environ, CONTAINER_ENGINE=str(self.engine), LRELEASE=str(lrelease), KOBROWSE_SDK_IMAGE=IMAGE,
                         FAKE_PLUGIN=str(self.plugin), FAKE_PACKAGE=str(self.package),
                         FAKE_IMAGE_ID=IMAGE_ID, FAKE_IMAGE=IMAGE, KOBROWSE_REQUIRE_CLEAN='1',
                         GITHUB_SHA=self.revision, GITHUB_RUN_NUMBER='123')
