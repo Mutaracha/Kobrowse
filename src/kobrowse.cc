@@ -273,7 +273,7 @@ static void detectDpi() {
 static bool bookOpenEnabledFor(const QVariant &value) {
     if (value.type() == QVariant::Bool) return value.toBool();
     const QString mode = value.toString().trimmed().toLower();
-    if (mode == u8("1") || mode == u8("true") || mode == u8("auto")) return true;
+    if (mode == u8("1") || mode == u8("true")) return true;
     if (mode == u8("0") || mode == u8("false")) return false;
     return false;
 }
@@ -370,7 +370,7 @@ static void loadConfig() {
     LIST_DETAIL_PX = ptToPx(listPt * 0.75 - 0.5);
     const double textPt = qBound(7.0, num("text_pt", 10.0, 4, 30), 18.0);
     TEXT_PX = ptToPx(textPt);
-    // Fixed Kobo-proportional chrome; legacy appearance keys are preserved but ignored.
+    // Fixed Kobo-proportional chrome; obsolete appearance keys are removed from JSON.
     const double uiScale = SCREEN_DPI / 300.0;
     FONT_BTN = qRound(32 * uiScale); FONT_MSG = qRound(30 * uiScale); GAP = qRound(16 * uiScale);
     BTN_MARGIN = qRound(12 * uiScale); BTN_HEIGHT = qRound(72 * uiScale); ICON_PX = qRound(32 * uiScale);

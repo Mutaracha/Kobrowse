@@ -67,56 +67,37 @@ inline bool validKobrowseConfigObject(const QJsonObject &root) {
     return true;
 }
 
-// Organize known keys into logical group sub-objects, drop obsolete appearance keys,
-// and preserve unknown keys.
-inline bool normalizeGroupedKobrowseSettings(QJsonObject &kb, QString (*listFont)()) {
-    bool changed = false;
+// Keep the current grouped schema. Old flat fields are discarded, not migrated.
+inline bool cleanGroupedSettings(QJsonObject &kb, QString (*listFont)()) {
+    const QJsonObject original = kb;
     static const char *const obsoleteKeys[] = {
         "scale_pct", "icon_pt", "btn_radius_pt", "btn_font", "btn_pt", "msg_pt",
         "gap_pt", "btn_margin_pt", "btn_height_pt", "btn_pen_pt",
-        "key_font_pt", "func_pt", "key_pt", "search_list_pt", "search_list_font"
+        "key_font_pt", "func_pt", "key_pt", "search_list_pt", "search_list_font",
+        "allow_kobo_session"
     };
-    for (const char *obsolete : obsoleteKeys) {
-        const QString key = QString::fromLatin1(obsolete);
-        if (kb.contains(key)) {
-            kb.remove(key);
-            changed = true;
-        }
-    }
+    const auto dropObsolete = [](QJsonObject &obj) {
+        for (const char *key : obsoleteKeys) obj.remove(QString::fromLatin1(key));
+    };
+    dropObsolete(kb);
     int count = 0;
     const KeyDefault *keys = knownKeys(count);
-    for (int i = 0; i < count; ++i) {
-        const QString k = QString::fromLatin1(keys[i].key);
-        const char *gName = settingGroupJsonName(settingGroup(k));
-        if (!gName) continue;
-        const QString gKey = QString::fromLatin1(gName);
-        QJsonObject gObj = kb.value(gKey).toObject();
-        if (!gObj.contains(k)) {
-            if (kb.contains(k) && !kb.value(k).isObject()) {
-                QJsonValue migratedVal = kb.value(k);
-                if (k == QString::fromLatin1("open_books") && migratedVal.isString()
-                    && migratedVal.toString().trimmed().toLower() == QString::fromLatin1("auto"))
-                    migratedVal = QString::fromLatin1("1");
-                gObj.insert(k, migratedVal);
-            } else {
-                gObj.insert(k, defaultValue(k, k == QLatin1String("list_font") ? listFont() : QString()));
-            }
-            changed = true;
-        } else if (k == QString::fromLatin1("open_books") && gObj.value(k).isString()
-                   && gObj.value(k).toString().trimmed().toLower() == QString::fromLatin1("auto")) {
-            gObj.insert(k, QString::fromLatin1("1"));
-            changed = true;
+    for (int g = 0; g < GroupCount; ++g) {
+        const auto group = static_cast<SettingGroup>(g);
+        const QString name = QString::fromLatin1(settingGroupJsonName(group));
+        QJsonObject values = kb.value(name).toObject();
+        dropObsolete(values);
+        for (int i = 0; i < count; ++i) {
+            const QString key = QString::fromLatin1(keys[i].key);
+            if (settingGroup(key) != group) continue;
+            kb.remove(key);
+            if (!values.contains(key) || (key == QLatin1String("open_books")
+                    && values.value(key).toString().trimmed().compare(QLatin1String("auto"), Qt::CaseInsensitive) == 0))
+                values.insert(key, defaultValue(key, key == QLatin1String("list_font") ? listFont() : QString()));
         }
-        if (kb.contains(k) && !kb.value(k).isObject()) {
-            kb.remove(k);
-            changed = true;
-        }
-        if (kb.value(gKey).toObject() != gObj) {
-            kb.insert(gKey, gObj);
-            changed = true;
-        }
+        kb.insert(name, values);
     }
-    return changed;
+    return kb != original;
 }
 
 inline bool writeConfigDocument(const QString &jsonPath, const QJsonObject &config) {
@@ -130,7 +111,7 @@ inline QVariant configValue(const QJsonObject &config, const QString &key, const
     const QJsonObject kb = config.value(QString::fromLatin1("kobrowse")).toObject();
     if (const char *gName = settingGroupJsonName(settingGroup(key))) {
         const QJsonObject gObj = kb.value(QString::fromLatin1(gName)).toObject();
-        if (gObj.contains(key)) return gObj.value(key).toVariant();
+        return gObj.contains(key) ? gObj.value(key).toVariant() : fallback;
     }
     return (kb.contains(key) && !kb.value(key).isObject()) ? kb.value(key).toVariant() : fallback;
 }
@@ -157,7 +138,7 @@ inline bool Store::read(QJsonObject &out, bool initialize) const {
     if (!readDocument(out, initialize)) return false;
     if (!initialize) return true;
     QJsonObject kb = out.value(QString::fromLatin1("kobrowse")).toObject();
-    if (!normalizeGroupedKobrowseSettings(kb, listFont)) return true;
+    if (!cleanGroupedSettings(kb, listFont)) return true;
     out.insert(QString::fromLatin1("kobrowse"), kb);
     return writeConfigDocument(json, out);
 }
@@ -168,7 +149,7 @@ inline bool Store::save(const QStringList &keys, const QStringList &vals, QJsonO
     if (!readDocument(config, true)) return false;
     const QJsonObject original = config;
     QJsonObject kb = config.value(QString::fromLatin1("kobrowse")).toObject();
-    normalizeGroupedKobrowseSettings(kb, listFont);
+    cleanGroupedSettings(kb, listFont);
     for (int i = 0; i < keys.size(); ++i) {
         const QString &key = keys.at(i);
         if (const char *gName = settingGroupJsonName(settingGroup(key))) {

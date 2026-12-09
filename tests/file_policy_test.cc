@@ -365,18 +365,25 @@ int main(int argc, char **argv) {
             require(file.open(QIODevice::ReadOnly), "settings fixture is readable");
             return file.readAll();
         };
-        const QByteArray raw("{\"otherPlugin\":true,\"kobrowse\":{\"show_hidden\":true,\"files\":{\"show_hidden\":false},\"open_books\":\"auto\",\"text_pt\":\"10,5\",\"scale_pct\":77,\"unknown\":42}}");
+        const QByteArray raw("{\"otherPlugin\":true,\"kobrowse\":{\"show_hidden\":true,\"files\":{\"show_hidden\":false,\"allow_kobo_session\":true},\"books\":{\"open_books\":\"auto\"},\"fonts\":{\"text_pt\":\"10,5\",\"icon_pt\":23,\"extension\":true},\"scale_pct\":77,\"list_pt\":19,\"unknown\":42}}");
         writeFile(configPath, raw);
         require(store.read(config, false) && bytesOnDisk() == raw
                 && !KobrowseConfig::configOptionEnabled(config, "show_hidden"),
-                "read-only settings lookup prefers grouped values without migrating on disk");
+                "read-only settings lookup prefers grouped values without writing to disk");
         require(store.read(config, true) && KobrowseConfig::configValue(config, "open_books").toString() == "1"
                 && KobrowseConfig::boundedNumber(config, "text_pt", 10, 4, 30) == 10.5
                 && KobrowseConfig::configValue(config, "list_font").toString() == "Fixture Font"
                 && !config.value("kobrowse").toObject().contains("scale_pct"),
-                "settings migrate legacy keys, comma decimals and supplied font default");
-        const QByteArray migrated = bytesOnDisk();
-        require(store.read(config, true) && bytesOnDisk() == migrated, "settings migration is idempotent");
+                "settings keep active values and default obsolete book mode");
+        const QJsonObject clean = config.value("kobrowse").toObject();
+        require(!clean.contains("show_hidden") && !clean.contains("list_pt")
+                && !clean.value("files").toObject().contains("allow_kobo_session")
+                && !clean.value("fonts").toObject().contains("icon_pt")
+                && clean.value("fonts").toObject().value("extension").toBool()
+                && KobrowseConfig::configValue(config, "list_pt").toString() == "8.5",
+                "cleanup drops unused keys, ignores flat overrides and preserves unknown grouped values");
+        const QByteArray cleaned = bytesOnDisk();
+        require(store.read(config, true) && bytesOnDisk() == cleaned, "settings cleanup is idempotent");
         require(store.save(QStringList() << "show_hidden", QStringList() << "1", config)
                 && KobrowseConfig::configOptionEnabled(config, "show_hidden")
                 && KobrowseConfig::configValue(config, "unknown").toInt() == 42 && config.value("otherPlugin").toBool(),
@@ -389,7 +396,7 @@ int main(int argc, char **argv) {
         require(store.save(QStringList() << "list_pt", QStringList() << "9", config)
                 && KobrowseConfig::configValue(config, "list_pt").toString() == "9"
                 && KobrowseConfig::configValue(config, "unknown").toInt() == 42
-                && KobrowseConfig::configValue(config, "open_books").toString() == "1", "direct save combines migration and edit");
+                && KobrowseConfig::configValue(config, "open_books").toString() == "1", "direct save combines cleanup and edit");
         const QByteArray invalid("{\"kobrowse\":{\"files\":false}}");
         writeFile(configPath, invalid);
         require(!store.read(config, true) && !store.save(QStringList() << "show_hidden", QStringList() << "0", config)

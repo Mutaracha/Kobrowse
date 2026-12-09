@@ -462,8 +462,8 @@ class SettingsUiTest {
                 && bookOpenEnabledFor(QString::fromLatin1("1"))
                 && bookOpenEnabledFor(QString::fromLatin1("true"))
                 && bookOpenEnabledFor(QVariant(true))
-                && bookOpenEnabledFor(QString::fromLatin1("auto")),
-                "two-state open_books policy parses booleans, legacy auto and invalid values safely");
+                && !bookOpenEnabledFor(QString::fromLatin1("auto")),
+                "two-state open_books policy parses booleans and rejects unsupported values");
         const QString filePath = w.m_root + "/book-policy-fixture.epub";
         QFile file(filePath); require(file.open(QIODevice::WriteOnly), "book policy fixture"); file.close();
         int calls = 0;
@@ -3847,7 +3847,7 @@ int main(int argc, char **argv) {
     QFile homeFile(QString::fromUtf8(home)); require(homeFile.open(QIODevice::WriteOnly), "create home");
     homeFile.write(root); homeFile.close();
     loadConfig();
-    QJsonObject migrated; require(configRead(migrated, false), "flat JSON migrated to grouped JSON");
+    QJsonObject migrated; require(configRead(migrated, false), "JSON cleaned and initialized");
     const QJsonObject groupedKobrowse = migrated.value("kobrowse").toObject();
     require(groupedKobrowse.value("files").isObject()
             && groupedKobrowse.value("trash").isObject()
@@ -3865,16 +3865,16 @@ int main(int argc, char **argv) {
             && groupedKobrowse.value("books").toObject().value("open_books").toString() == "1"
             && !groupedKobrowse.contains("scale_pct")
             && groupedKobrowse.value("unknown").toString() == "keep",
-            "flat JSON values migrated into groups, auto open_books converted to 1, obsolete keys dropped and unknown preserved");
+            "defaults inserted, obsolete keys dropped and unknown preserved");
     require(configValue(migrated, "logging_enabled").toString() == "0"
             && configValue(migrated, "sleep_logging_enabled").toString() == "0",
             "general and sleep logging default off");
     require(settingGroup(QString::fromLatin1("logging_enabled")) == GroupLogging
             && settingGroup(QString::fromLatin1("sleep_logging_enabled")) == GroupLogging,
             "both logging controls belong to the logging settings group");
-    require(configValue(migrated, "long_tap_ms").toString() == "450" && configValue(migrated, "unknown").toString() == "keep", "migrated values readable via configValue");
+    require(configValue(migrated, "long_tap_ms").toString() == "450" && configValue(migrated, "unknown").toString() == "keep", "current values readable via configValue");
     require(migrated.value("other").toObject().value("scale_pct").toString() == "777", "other top-level JSON objects preserved");
-    require(jsonFile.open(QIODevice::ReadOnly), "read migrated JSON");
+    require(jsonFile.open(QIODevice::ReadOnly), "read cleaned JSON");
     const QByteArray encoded = jsonFile.readAll(); jsonFile.close();
     const QJsonObject persistedKobrowse = QJsonDocument::fromJson(encoded).object().value("kobrowse").toObject();
     require(persistedKobrowse.value("behavior").toObject().value("long_tap_ms").toString() == "450"
