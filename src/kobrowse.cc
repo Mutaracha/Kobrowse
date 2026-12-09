@@ -3136,7 +3136,7 @@ private:
                 : QCoreApplication::translate("KobrowseSettings", "Сбросить настройки текста?"),
                 QCoreApplication::translate("KobrowseSettings", "Сбросить"));
         };
-        m_panel.build(this, fText, fBtn, {SCREEN_DPI, GAP, BTN_HEIGHT, BTN_MARGIN, FONT_MSG * 3 / 4 + ptToPx(2)}, actions);
+        m_panel.build(this, fText, fBtn, {SCREEN_DPI, GAP, BTN_HEIGHT, BTN_MARGIN, BTN_PEN, FONT_MSG * 3 / 4 + ptToPx(2)}, actions);
     }
 
     void updateHomeDraft() {

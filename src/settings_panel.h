@@ -68,8 +68,8 @@ inline bool isFontSizeSetting(const QString &key) {
 // Inline choices share the same black/white selection feedback as Kobo controls.
 class SettingChoiceButton : public QPushButton {
 public:
-    SettingChoiceButton(const QString &label, const QFont &face, bool preview, QWidget *parent)
-        : QPushButton(label, parent), m_face(face), m_preview(preview) {
+    SettingChoiceButton(const QString &label, const QFont &face, bool preview, QWidget *parent, const int &margin, const qreal &pen)
+        : QPushButton(label, parent), m_face(face), m_preview(preview), m_margin(margin), m_pen(pen) {
         setFocusPolicy(Qt::NoFocus);
         setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
         const int lines = preview ? 2 : 1;
@@ -89,7 +89,7 @@ protected:
         p.setFont(m_face);
         const QFontMetrics fm(m_face);
         if (m_preview) {
-            const int left = qMax(8, BTN_MARGIN);
+            const int left = qMax(8, m_margin);
             const int available = qMax(1, width() - 2 * left);
             const int lineHeight = fm.lineSpacing();
             const int top = (height() - 2 * lineHeight) / 2;
@@ -101,17 +101,22 @@ protected:
             p.drawText(rect().adjusted(4, 0, -4, 0), Qt::AlignCenter,
                        fm.elidedText(text(), Qt::ElideRight, qMax(1, width() - 8)));
         }
-        p.setPen(QPen(Qt::black, qMax(1.0, BTN_PEN)));
-        p.drawRect(QRectF(rect()).adjusted(BTN_PEN/2, BTN_PEN/2, -BTN_PEN/2, -BTN_PEN/2));
+        p.setPen(QPen(Qt::black, qMax(1.0, m_pen)));
+        p.drawRect(QRectF(rect()).adjusted(m_pen/2, m_pen/2, -m_pen/2, -m_pen/2));
     }
 private:
     QFont m_face;
     bool m_preview, m_selected = false;
+    const int &m_margin;
+    const qreal &m_pen;
 };
 
 struct SettingsPanelMetrics {
     double dpi;
-    int gap, buttonHeight, buttonMargin, descriptionPx;
+    int gap, buttonHeight;
+    const int &buttonMargin;
+    const qreal &buttonPen;
+    int descriptionPx;
 };
 
 struct SettingsPanelActions {
@@ -281,7 +286,7 @@ struct SettingsPanel {
                         QT_TRANSLATE_NOOP("KobrowseSettings", "Русский"), QT_TRANSLATE_NOOP("KobrowseSettings", "Английский")};
                     const char *values[] = {"auto", "ru", "en"};
                     for (int option = 0; option < 3; ++option) {
-                        auto *button = new SettingChoiceButton(QCoreApplication::translate("KobrowseSettings", labels[option]), fBtn, false, line);
+                        auto *button = new SettingChoiceButton(QCoreApplication::translate("KobrowseSettings", labels[option]), fBtn, false, line, metrics.buttonMargin, metrics.buttonPen);
                         const QString mode = QString::fromLatin1(values[option]);
                         button->setObjectName(QString::fromUtf8("languageChoice_") + mode);
                         m_languageChoices << button;
@@ -310,7 +315,7 @@ struct SettingsPanel {
                         QFont preview = family.isEmpty() ? owner->font() : QFont(family);
                         preview.setPixelSize(fText.pixelSize());
                         SettingChoiceButton *button = new SettingChoiceButton(
-                            family.isEmpty() ? QString::fromUtf8("Kobo") : family, preview, true, body);
+                            family.isEmpty() ? QString::fromUtf8("Kobo") : family, preview, true, body, metrics.buttonMargin, metrics.buttonPen);
                         button->setObjectName(QString::fromUtf8("fontChoice_%1").arg(n));
                         m_fontChoices << button;
                         items->addWidget(button);
