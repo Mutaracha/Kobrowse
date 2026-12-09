@@ -20,9 +20,9 @@
 #define KOBROWSE_BUILD_COMMIT "unknown"
 #endif
 
-struct BatteryStatus { int percent; bool charging; };
+struct BatteryStatus { int percent; bool charging, chargingKnown; };
 inline BatteryStatus readBatteryStatus(const QString &directory) {
-    BatteryStatus result = { -1, false };
+    BatteryStatus result = { -1, false, false };
     const QDir supplies(directory);
     const QStringList entries = supplies.entryList(QDir::Dirs | QDir::System | QDir::NoDotAndDotDot, QDir::Name);
     for (const QString &name : entries) {
@@ -38,6 +38,7 @@ inline BatteryStatus readBatteryStatus(const QString &directory) {
         QFile status(path + QLatin1String("/status"));
         if (status.open(QIODevice::ReadOnly)) {
             const QString state = QString::fromLatin1(status.readAll()).trimmed();
+            result.chargingKnown = !state.isEmpty() && state.compare(QLatin1String("Unknown"), Qt::CaseInsensitive) != 0;
             result.charging = state.compare(QLatin1String("Charging"), Qt::CaseInsensitive) == 0
                            || state.compare(QLatin1String("Full"), Qt::CaseInsensitive) == 0;
         }
@@ -61,7 +62,7 @@ protected:
         if (status.percent >= 0) p.fillRect(QRectF(3, 5, 22.0 * status.percent / 100, 10), Qt::black);
     }
 private:
-    BatteryStatus status = { -1, false };
+    BatteryStatus status = { -1, false, false };
 };
 class ScreenshotStatusIcon : public QWidget {
 public:

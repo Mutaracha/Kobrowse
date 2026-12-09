@@ -383,6 +383,12 @@ static void klog(const QString &msg) {
     if (!isGeneralLoggingEnabled()) return;
     appendLogLineToPath(u8(KOBROWSE_LOG), msg);
 }
+static QString batterySessionFields(const BatteryStatus &battery) {
+    return u8("battery_pct=%1 charging_or_full=%2")
+        .arg(battery.percent < 0 ? u8("unknown") : QString::number(battery.percent),
+             !battery.chargingKnown ? u8("unknown") : (battery.charging ? u8("yes") : u8("no")));
+}
+
 // Observe Nickel's actual view, not the return value of the void dispatch.
 // Class names are diagnostic evidence of UI transitions, not of chapter load.
 static QPointer<QTimer> g_bookViewProbe;
@@ -833,6 +839,15 @@ class KobrowseWindow : public QWidget {
     friend class SettingsUiTest;
 #endif
 public:
+    void startBatterySession() {
+        if (m_batterySession || !canLogBatterySession()) return;
+        static unsigned next = 0;
+        m_batterySession = ++next;
+        m_batterySessionTime.start();
+        klog(u8("battery-session: id=%1 phase=open %2").arg(m_batterySession)
+            .arg(batterySessionFields(readBatteryStatus(u8("/sys/class/power_supply")))));
+    }
+
     // parent — главное окно Nickel: менеджер лежит поверх его содержимого, а системные
     // диалоги Nickel (USB, питание) — отдельные окна и остаются сверху
     explicit KobrowseWindow(QWidget *parent)
@@ -1289,7 +1304,22 @@ protected:
         else connect(m_zipExtract, &QThread::finished, m_zipExtract, &QObject::deleteLater, Qt::QueuedConnection);
         m_zipExtract = nullptr;
     }
+    static bool canLogBatterySession() {
+        return isGeneralLoggingEnabled(false) && !g_usbClosingWindows.load() && !usbPluggedInViewVisible();
+    }
+
+    void finishBatterySession() {
+        const unsigned id = m_batterySession;
+        m_batterySession = 0;
+        if (!id || !canLogBatterySession()) return;
+        klog(u8("battery-session: id=%1 phase=close elapsed_ms=%2 reason=%3 %4")
+            .arg(id).arg(m_batterySessionTime.elapsed())
+            .arg(m_batteryLanguageRestart ? u8("language-restart") : u8("close"),
+                 batterySessionFields(readBatteryStatus(u8("/sys/class/power_supply")))));
+    }
+
     void closeEvent(QCloseEvent *event) override {
+        finishBatterySession();
         m_allowKobo = false;
         m_ensure.stop(); m_setGeom.stop(); m_holdTimer.stop(); m_pageTimer.stop(); m_workTimer.stop();
         m_work = std::function<void()>(); m_busy = false;
@@ -2464,7 +2494,8 @@ private:
             // Preserve work that would normally cause a library-update prompt on close.
             const bool booksModified = m_booksModified;
             const bool hideImages = m_openHideImages, hideText = m_openHideText, hideDotfiles = m_openHideDotfiles;
-            if (!close()) return;
+            m_batteryLanguageRestart = true;
+            if (!close()) { m_batteryLanguageRestart = false; return; }
             QTimer::singleShot(0, QCoreApplication::instance(), [=]() {
                 if (g_usbClosingWindows.load() || usbPluggedInViewVisible()) return;
                 kobrowse_open([=](KobrowseWindow &window) {
@@ -3449,6 +3480,9 @@ private:
     BrightnessGesture m_brightnessGesture;
     bool m_brightnessTracking = false, m_brightnessConsumed = false;
     int m_lastBrightness = -1;
+    unsigned m_batterySession = 0;
+    QElapsedTimer m_batterySessionTime;
+    bool m_batteryLanguageRestart = false;
     bool          m_rootDiagLogged = false;
     int           m_logLeft = LOG_EVENTS;
     QTimer        m_ensure, m_setGeom, m_holdTimer, m_pageTimer, m_workTimer;
@@ -3713,6 +3747,7 @@ static void kobrowse_open(const std::function<void(KobrowseWindow &)> &afterCrea
     g_win->setGeometry(host->rect()); // всё главное окно
     g_win->show();
     g_win->raise();
+    g_win->startBatterySession();
     klog(u8("window shown, host %1x%2, dpi %3").arg(host->width()).arg(host->height()).arg(SCREEN_DPI));
 }
 

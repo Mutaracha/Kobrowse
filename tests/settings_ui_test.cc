@@ -3874,6 +3874,9 @@ int main(int argc, char **argv) {
     BatteryStatus battery = readBatteryStatus(power);
     require(battery.percent == 72 && battery.charging, "battery fixture read");
     require(readBatteryStatus(power + "/missing").percent == -1, "missing battery is unknown");
+    require(batterySessionFields(battery).contains("charging_or_full=yes")
+            && batterySessionFields(readBatteryStatus(power + "/missing")) == "battery_pct=unknown charging_or_full=unknown",
+            "battery session distinguishes missing readings from discharging");
     const QByteArray root = (tmp.path() + "/onboard").toUtf8();
     const QByteArray json = root + "/.adds/kobrowse/kobrowse.json";
     const QByteArray home = root + "/.adds/kobrowse/home_path";
