@@ -37,6 +37,10 @@ public:
 
     void bind(QObject *plug, QObject *workflow) {
         if (plug && plug != m_manager) {
+            if (m_manager) {
+                disconnect(m_manager.data(), SIGNAL(plugged()), &m_plug, SLOT(trigger()));
+                disconnect(m_manager.data(), SIGNAL(unplugged()), &m_unplug, SLOT(trigger()));
+            }
             m_manager = plug;
             // AutoConnection delivers synchronously on the GUI thread.
             connect(plug, SIGNAL(plugged()), &m_plug, SLOT(trigger()), Qt::AutoConnection);
@@ -44,6 +48,7 @@ public:
                 connect(plug, SIGNAL(unplugged()), &m_unplug, SLOT(trigger()), Qt::AutoConnection);
         }
         if (workflow && workflow != m_workflow) {
+            if (m_workflow) disconnect(m_workflow.data(), SIGNAL(aboutToConnect()), &m_plug, SLOT(trigger()));
             m_workflow = workflow;
             connect(workflow, SIGNAL(aboutToConnect()), &m_plug, SLOT(trigger()), Qt::AutoConnection);
         }

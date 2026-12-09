@@ -70,6 +70,12 @@ static void testUsbLifecycle() {
     jobs.zip = false;
     lifecycle.close(false);
     require(logs == 2 && closes == 4 && !silenced, "non-USB close retains normal logging");
+    FakeUsbManager replacementPlug, replacementWorkflow;
+    lifecycle.bind(&replacementPlug, &replacementWorkflow);
+    plug.plug(); plug.unplug(); workflow.connectStorage();
+    require(closes == 4 && restores == 3, "replaced USB sources are disconnected");
+    replacementPlug.plug(); replacementWorkflow.connectStorage();
+    require(closes == 6 && restores == 5 && silenced, "replacement sources remain bound once");
 }
 
 class FakeLibraryWorkflow : public QObject {
