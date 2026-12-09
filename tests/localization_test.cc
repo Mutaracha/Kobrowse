@@ -11,6 +11,7 @@ static void require(bool ok, const char *message) {
 
 int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
+    KobrowseUi::LanguageSession language;
     require(argc == 2, "catalogue path supplied");
     QTemporaryDir work;
     require(work.isValid(), "scratch root");
@@ -32,16 +33,16 @@ int main(int argc, char **argv) {
         writeLocale(value);
         require(KobrowseUi::wantsEnglish(work.path(), "auto"), "other locales select English");
     }
-    require(!KobrowseUi::installEnglish(work.path(), "auto", app) && KobrowseUi::pageGo() == QString::fromUtf8("Перейти"),
+    require(!language.refresh(work.path(), "auto", app) && KobrowseUi::pageGo() == QString::fromUtf8("Перейти"),
             "missing catalogue falls back to Russian");
     require(QFile::copy(QString::fromLocal8Bit(argv[1]), qm), "stage compiled catalogue");
-    require(!KobrowseUi::installEnglish(work.path(), "ru", app), "Russian overrides Kobo locale");
+    require(!language.refresh(work.path(), "ru", app), "Russian overrides Kobo locale");
     writeLocale("ru-RU");
-    require(!KobrowseUi::installEnglish(work.path(), "auto", app), "auto uses Nickel config, not another group");
+    require(!language.refresh(work.path(), "auto", app), "auto uses Nickel config, not another group");
     const KobrowseConfig::Store store{work.path(), dir + "/settings.json", []() { return QString(); }};
     QJsonObject settings;
     require(store.save(QStringList() << "show_hidden", QStringList() << "0", settings), "save in Russian");
-    require(KobrowseUi::installEnglish(work.path(), "en", app), "English catalogue loads");
+    require(language.refresh(work.path(), "en", app), "English catalogue loads");
     require(KobrowseUi::pagePrompt().arg(12) == QStringLiteral("Page (1–12):")
             && KobrowseUi::screenshotHint().contains(QStringLiteral(".kobrowse_scr")), "placeholder and path survive translation");
     for (int n : {0, 1, 2}) {
@@ -51,8 +52,13 @@ int main(int argc, char **argv) {
     require(store.read(settings, false) && !KobrowseConfig::configOptionEnabled(settings, "show_hidden"), "Russian setting loads in English");
     require(store.save(QStringList() << "show_hidden" << "ui_language", QStringList() << "1" << "en", settings), "save in English");
     require(store.read(settings, false) && KobrowseConfig::configValue(settings, "ui_language").toString() == "en", "language mode persists in JSON");
-    const auto translators = app.findChildren<QTranslator *>();
-    require(translators.size() == 1 && app.removeTranslator(translators.first()), "remove English catalogue");
+    require(language.refresh(work.path(), "en", app) && app.findChildren<QTranslator *>().size() == 1,
+            "reopening English does not duplicate translators");
+    require(!language.refresh(work.path(), "ru", app) && app.findChildren<QTranslator *>().isEmpty(),
+            "reopening in Russian removes only the Kobrowse translator");
     require(KobrowseUi::pageGo() == QString::fromUtf8("Перейти") && store.read(settings, false)
             && KobrowseConfig::configOptionEnabled(settings, "show_hidden"), "Russian fallback reads English-saved settings");
+    writeLocale("en-US");
+    require(language.refresh(work.path(), "auto", app) && KobrowseUi::pageGo() == QStringLiteral("Go"),
+            "the next window can re-enable English without restarting the application");
 }

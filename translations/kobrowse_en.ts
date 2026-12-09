@@ -552,8 +552,8 @@
             <translation>Hide dotfiles and folders</translation>
         </message>
         <message>
-            <source>Перезапустите Kobo для смены языка</source>
-            <translation>Restart Kobo to change language</translation>
+            <source>Закройте и снова откройте Kobrowse</source>
+            <translation>Close and reopen Kobrowse</translation>
         </message>
         <message>
             <source>Авто использует язык Kobo.</source>

@@ -1072,9 +1072,12 @@ static SearchHost searchHost() {
     };
 }
 
+static void refreshLanguageBetweenWindows();
+
 static void ksearch_open() {
     if (!enforceMinimumFirmware() || uninstallRequested(u8(KOBROWSE_ROOT))) return;
     if (g_search) { g_search->raise(); return; }
+    refreshLanguageBetweenWindows();
     loadConfig();
     setupLifecycleSignals();
     QWidget *host = koboHostWindow();
@@ -2245,7 +2248,7 @@ private:
     }
 
     // Сведения об одном отмеченном файле/папке
-    void showInfo() {
+    void showInfo(bool clearMarks = false) {
         if (m_operationInfo->isVisible()) { m_operationInfo->hide(); m_pageTimer.start(0); return; }
         if (m_info->isVisible()) { m_info->hide(); return; }
         if (m_selection.size() > 1) {
@@ -2280,9 +2283,10 @@ private:
             t += origin.isEmpty() ? QCoreApplication::translate("Browser", "\nПапка восстановления будет выбрана при восстановлении")
                                   : QCoreApplication::translate("Browser", "\nИсходная папка: ") + QFileInfo(origin).absolutePath();
         }
+        if (clearMarks) clearSelection();
         m_info->setText(t);
         m_info->show();
-        ensureMarkedVisible();
+        if (!clearMarks) ensureMarkedVisible();
     }
 
     bool canOpenPathAsText(const QString &path) const {
@@ -2413,7 +2417,7 @@ private:
             if (!command.path.isEmpty()) openTextFile(command.path, false);
             break;
         case Kind::Paste: paste(); break;
-        case Kind::TrashInfo: showInfo(); break;
+        case Kind::TrashInfo: showInfo(true); break;
         case Kind::Restore: restoreSelectedFromTrash(); break;
         case Kind::RestoreHere: restorePendingToCurrentFolder(); break;
         case Kind::CancelRestore: cancelRestoreFolderSelection(); break;
@@ -4030,7 +4034,7 @@ private:
         klog(u8("settings applied"));
         if (languageChanged) {
             refreshSettings();
-            showMessage(QCoreApplication::translate("KobrowseSettings", "Перезапустите Kobo для смены языка"));
+            showMessage(QCoreApplication::translate("KobrowseSettings", "Закройте и снова откройте Kobrowse"));
         }
         if (screenshotChange >= 0 && g_screenshotRestore.pending())
             showMessage(KobrowseUi::screenshotUnavailable());
@@ -4155,6 +4159,14 @@ private:
 
 // ---------- запуск окна ----------
 static QPointer<KobrowseWindow> g_win;          // одно окно на всё время работы
+static void refreshLanguageBetweenWindows() {
+    auto *app = QCoreApplication::instance();
+    if (!app || g_win || g_search || g_editor || g_imageViewer || usbPluggedInViewVisible()) return;
+    static KobrowseUi::LanguageSession language;
+    QJsonObject config;
+    configRead(config, false);
+    language.refresh(u8(KOBROWSE_ROOT), configValue(config, u8("ui_language")).toString(), *app);
+}
 static void browserClosed(QWidget *window) {
     if (g_win.data() != window) return;
     g_win.clear();
@@ -4316,6 +4328,7 @@ static void kobrowse_open() {
     QWidget *host = koboHostWindow();
     if (!host) { klog(u8("no host window")); return; }
 
+    refreshLanguageBetweenWindows();
     loadConfig();                     // kobrowse.json читается при каждом открытии
     setupLifecycleSignals();
     screenTrace("action", "browser", "open");
@@ -4598,12 +4611,6 @@ static int kobrowse_init() {
         ensureUninstallTimerStarted(15000);
         nh_log("uninstall requested; waiting for library failsafe");
         return 0;
-    }
-    if (!usbPluggedInViewVisible()) {
-        QJsonObject config;
-        configRead(config, false);
-        KobrowseUi::installEnglish(u8(KOBROWSE_ROOT), configValue(config, u8("ui_language")).toString(),
-                                   *QCoreApplication::instance());
     }
     ensureStandbyHook();
     ensureNickelIndexFilterHooks();

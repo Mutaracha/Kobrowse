@@ -1889,6 +1889,8 @@ class SettingsUiTest {
         w.runMenuAction(BrowserMenu::ActTrashInfo);
         require(w.m_info->isVisible() && w.m_info->text().contains(sourceDir) && !w.m_info->text().contains(source),
                 "trash info shows original directory without original entry name");
+        require(w.m_selection.isEmpty() && !w.m_actions->isVisible(), "trash information clears marks and closes menu");
+        w.m_selection.add(trashed);
         w.m_menuRequested = true; w.updateActions();
         bool restoreAction = false;
         for (int i = 0; i < w.m_actions->topLevelItemCount(); ++i)

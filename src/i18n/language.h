@@ -4,6 +4,7 @@
 #include "../file_policy.h"
 #include <QCoreApplication>
 #include <QSettings>
+#include <QPointer>
 #include <QTranslator>
 
 namespace KobrowseUi {
@@ -23,14 +24,31 @@ inline bool wantsEnglish(const QString &root, const QString &value) {
     return locale != QLatin1String("ru") && locale != QLatin1String("ru_ru") && locale != QLatin1String("ru-ru");
 }
 
-inline bool installEnglish(const QString &root, const QString &mode, QCoreApplication &app) {
-    if (!wantsEnglish(root, mode)) return false;
-    const QString catalogue = root + QStringLiteral("/.adds/kobrowse/kobrowse_en.qm");
-    if (!safeLocalPath(root, catalogue) || !QFileInfo(catalogue).isFile()) return false;
-    auto *translator = new QTranslator(&app);
-    if (translator->load(catalogue) && app.installTranslator(translator)) return true;
-    delete translator;
-    return false;
-}
+class LanguageSession {
+public:
+    // Called between windows, never while a Kobrowse UI is still visible.
+    bool refresh(const QString &root, const QString &mode, QCoreApplication &app) {
+        if (!wantsEnglish(root, mode)) {
+            if (m_english) {
+                app.removeTranslator(m_english.data());
+                delete m_english.data();
+            }
+            return false;
+        }
+        if (m_english) return true;
+        const QString catalogue = root + QStringLiteral("/.adds/kobrowse/kobrowse_en.qm");
+        if (!safeLocalPath(root, catalogue) || !QFileInfo(catalogue).isFile()) return false;
+        auto *translator = new QTranslator(&app);
+        if (translator->load(catalogue) && app.installTranslator(translator)) {
+            m_english = translator;
+            return true;
+        }
+        delete translator;
+        return false;
+    }
+
+private:
+    QPointer<QTranslator> m_english;
+};
 } // namespace KobrowseUi
 #endif
