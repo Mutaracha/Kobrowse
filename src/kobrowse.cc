@@ -2381,50 +2381,44 @@ private:
         if (!m_actions->isVisible()) { m_actions->show(); m_actions->raise(); }
     }
     void runMenuAction(int action) {
-        const QString pendingBook = m_pendingRescanBook;
-        const QString pendingText = m_pendingOpenAsText;
+        const auto command = BrowserCommands::resolve(action, {m_pendingRescanBook, m_pendingOpenAsText,
+            m_selection.singlePath(), TRASH_ENABLED, pathWithin(m_path, m_trash), m_restoreFolderPicker});
         m_pendingRescanBook.clear();
         m_pendingOpenAsText.clear();
         m_menuRequested = false;
         m_actions->hide();
-        switch (action) {
-        case ActCopy: toClipboard(false); break;
-        case ActCut: toClipboard(true); break;
-        case ActDelete:
-            if (TRASH_ENABLED && !pathWithin(m_path, m_trash)) moveToTrash();
-            else requestDeletion(1);
-            break;
-        case ActZip: zipSelected(); break;
-        case ActHome:
-            if (m_selection.size() == 1 && writeHomeFolder(m_root, u8(KOBROWSE_HOME), m_selection.singlePath())) {
+        using Kind = BrowserCommands::Kind;
+        switch (command.kind) {
+        case Kind::Copy: toClipboard(false); break;
+        case Kind::Cut: toClipboard(true); break;
+        case Kind::Trash: moveToTrash(); break;
+        case Kind::Delete: requestDeletion(1); break;
+        case Kind::Zip: zipSelected(); break;
+        case Kind::SetHome:
+            if (!command.path.isEmpty() && writeHomeFolder(m_root, u8(KOBROWSE_HOME), command.path)) {
                 m_selection.clear(); load();
-                showMessage(u8("Домашняя папка сохранена"));
-            } else { clearSelection(); showMessage(u8("Не удалось сохранить домашнюю папку")); }
+                showMessage(QCoreApplication::translate("BrowserCommands", "Домашняя папка сохранена"));
+            } else {
+                clearSelection();
+                showMessage(QCoreApplication::translate("BrowserCommands", "Не удалось сохранить домашнюю папку"));
+            }
             break;
-        case ActRename: startRename(); break;
-        case ActMkdir: startCreateFolder(); break;
-        case ActCreateText: startCreateTextFile(); break;
-        case ActOpenAsText: {
-            const QString target = !pendingText.isEmpty()
-                ? pendingText
-                : (m_selection.size() == 1 ? m_selection.singlePath() : QString());
+        case Kind::Rename: startRename(); break;
+        case Kind::Mkdir: startCreateFolder(); break;
+        case Kind::CreateText: startCreateTextFile(); break;
+        case Kind::OpenText:
             clearSelection();
-            if (!target.isEmpty()) openTextFile(target, false);
+            if (!command.path.isEmpty()) openTextFile(command.path, false);
             break;
-        }
-        case ActPaste: paste(); break;
-        case ActTrashInfo: showInfo(); break;
-        case ActRestore: restoreSelectedFromTrash(); break;
-        case ActRestoreHere: restorePendingToCurrentFolder(); break;
-        case ActCancelRestore: cancelRestoreFolderSelection(); break;
-        case ActRescanOpen:
-            if (!pendingBook.isEmpty()) rescanAndOpenBook(pendingBook);
-            break;
-        case ActClose:
-            if (m_restoreFolderPicker) { m_menuRequested = true; updateActions(); }
-            else if (pendingBook.isEmpty() && pendingText.isEmpty()) clearSelection();
-            break;
-        default: break;
+        case Kind::Paste: paste(); break;
+        case Kind::TrashInfo: showInfo(); break;
+        case Kind::Restore: restoreSelectedFromTrash(); break;
+        case Kind::RestoreHere: restorePendingToCurrentFolder(); break;
+        case Kind::CancelRestore: cancelRestoreFolderSelection(); break;
+        case Kind::RescanOpen: rescanAndOpenBook(command.path); break;
+        case Kind::ReopenPickerMenu: m_menuRequested = true; updateActions(); break;
+        case Kind::ClearSelection: clearSelection(); break;
+        case Kind::None: break;
         }
     }
     void startRename() {

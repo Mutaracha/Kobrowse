@@ -1,3 +1,4 @@
+#include "../src/browser_commands.h"
 #include "../src/browser_clipboard.h"
 #include "../src/browser_pages.h"
 #include "../src/browser_selection.h"
@@ -87,6 +88,31 @@ static void writeFile(const QString &path, const QByteArray &data) {
     require(f.open(QIODevice::WriteOnly), "create fixture");
     require(f.write(data) == data.size(), "write fixture");
 }
+static void testBrowserCommands() {
+    using namespace BrowserMenu;
+    using namespace BrowserCommands;
+    Context context{{}, {}, "/selected", true, false, false};
+    require(resolve(ActDelete, context).kind == Kind::Trash, "enabled trash routes ordinary deletion to trash");
+    context.insideTrashPath = true;
+    require(resolve(ActDelete, context).kind == Kind::Delete, "deletion inside trash requests permanent confirmation");
+    context.insideTrashPath = false;
+    context.trashEnabled = false;
+    require(resolve(ActDelete, context).kind == Kind::Delete, "disabled trash requests permanent confirmation");
+    require(resolve(ActOpenAsText, context).path == "/selected", "text command uses single selection as fallback");
+    context.pendingText = "/pending";
+    require(resolve(ActOpenAsText, context).path == "/pending" && resolve(ActClose, context).kind == Kind::None,
+            "pending text takes priority and closing its menu preserves selection");
+    context.pendingText.clear();
+    require(resolve(ActRescanOpen, context).kind == Kind::None && resolve(ActClose, context).kind == Kind::ClearSelection,
+            "missing book cannot rescan and ordinary menu close clears marks");
+    context.pendingBook = "/book.epub";
+    require(resolve(ActRescanOpen, context).kind == Kind::RescanOpen && resolve(ActRescanOpen, context).path == context.pendingBook,
+            "rescan retains the book path from the action snapshot");
+    context.restorePicker = true;
+    require(resolve(ActClose, context).kind == Kind::ReopenPickerMenu && resolve(-1, context).kind == Kind::None,
+            "picker close reopens the menu and unknown actions are ignored");
+}
+
 static void testBrowserClipboard() {
     const QStringList source = QStringList() << "/root/old" << "/root/old/child" << "/root/older";
     BrowserClipboard clipboard;
@@ -226,6 +252,7 @@ int main(int argc, char **argv) {
     testBrowserListing();
     testBrowserNavigationState();
     testBrowserClipboard();
+    testBrowserCommands();
     QCoreApplication app(argc, argv);
     testTrashViewState();
     birthFixtureMode = 0;

@@ -2,12 +2,10 @@
 #define KOBROWSE_BROWSER_MENU_H
 
 #include "action_menu.h"
+#include "browser_commands.h"
 #include <QCoreApplication>
 
 namespace BrowserMenu {
-enum MenuAction { ActCopy, ActCut, ActDelete, ActZip, ActHome, ActRename, ActPaste, ActClose,
-                      ActMkdir, ActCreateText, ActOpenAsText, ActRestore, ActRestoreHere, ActCancelRestore, ActRescanOpen, ActTrashInfo };
-
 struct Context {
     int selectionSize = 0;
     bool trash = false, trashRoot = false, restorePicker = false;
