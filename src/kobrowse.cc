@@ -86,6 +86,7 @@
 #include "browser_listing.h"
 #include "browser_pages.h"
 #include "browser_selection.h"
+#include "browser_menu.h"
 #include "firmware_version.h"
 #include "file_policy.h"
 #include "screenshot_path.h"
@@ -1266,6 +1267,8 @@ static QString standbyState();
 // Определена ниже: карта GOT-слотов canSuspend в загруженных модулях.
 static QString describeCanSuspendSlots();
 // Без Q_OBJECT: только сигналы Qt + лямбды, moc не нужен
+using namespace BrowserMenu;
+
 class KobrowseWindow : public QWidget {
 #ifdef KOBROWSE_SETTINGS_TEST
     friend class SettingsUiTest;
@@ -1876,7 +1879,7 @@ protected:
             }
             if (pts.size() >= 2) {
                 m_swipeList = !m_menuTouch && !m_settings->isVisible() && !m_confirm->isVisible()
-                    && !m_actions->isVisible() && inList(p);
+                    && (!m_actions->isVisible() || !m_selection.isEmpty()) && inList(p);
                 m_twoFinger = true;
                 m_twoStartY = (mapFromGlobal(pts.at(0).screenPos().toPoint()).y()
                                + mapFromGlobal(pts.at(1).screenPos().toPoint()).y()) / 2.0;
@@ -1885,7 +1888,7 @@ protected:
             }
             if (pts.size() == 1 && !m_menuTouch && !m_confirm->isVisible()
                 && m_pendingRescanBook.isEmpty() && inList(p)) {
-                m_swipeList = !m_actions->isVisible();
+                m_swipeList = !m_actions->isVisible() || !m_selection.isEmpty();
                 QTreeWidgetItem *item = m_list->itemAt(m_list->viewport()->mapFrom(this, p));
                 if (item && !item->data(0, ROLE_PARENT).toBool()) {
                     m_holdPath = item->data(0, ROLE_PATH).toString();
@@ -2322,9 +2325,6 @@ private:
         for (int i = 0; i < m_list->topLevelItemCount(); ++i) setMarkedLook(m_list->topLevelItem(i), false);
     }
 
-    enum MenuAction { ActCopy, ActCut, ActDelete, ActZip, ActHome, ActRename, ActPaste, ActClose,
-                      ActMkdir, ActCreateText, ActOpenAsText, ActRestore, ActRestoreHere, ActCancelRestore, ActRescanOpen, ActTrashInfo };
-
     void placeActionMenu() {
         if (!m_actions) return;
         const QFontMetrics fm(m_actions->font());
@@ -2354,65 +2354,27 @@ private:
         if (!show) { if (m_actions->isVisible()) m_actions->hide(); return; }
         const int row = qMax(BTN_HEIGHT, QFontMetrics(m_actions->font()).height() + 24);
         const int separator = qMax(5, GAP / 2);
-        QList<ActionMenuEntry> entries;
-        const bool selected = !m_selection.isEmpty();
-        const bool inTrash = inTrashView();
-        if (m_restoreFolderPicker) {
-            const bool canRestoreHere = safeLocalPath(m_root, m_path)
-                && writableLocalDirectory(m_root, m_path, ALLOW_ADDS, m_allowKobo)
-                && !inTrash;
-            entries << ActionMenuEntry(u8("Восстановить сюда"), ActRestoreHere, row, canRestoreHere)
-                    << ActionMenuEntry(QString(), 0, separator, false)
-                    << ActionMenuEntry(u8("Отменить восстановление"), ActCancelRestore, row);
-        } else if (!m_pendingRescanBook.isEmpty()) {
-            entries << ActionMenuEntry(u8("Обновить библиотеку и открыть"), ActRescanOpen, row)
-                    << ActionMenuEntry(QString(), 0, separator, false)
-                    << ActionMenuEntry(u8("Закрыть меню"), ActClose, row);
-        } else if (!m_pendingOpenAsText.isEmpty()) {
-            entries << ActionMenuEntry(u8("Открыть как текст"), ActOpenAsText, row)
-                    << ActionMenuEntry(QString(), 0, separator, false)
-                    << ActionMenuEntry(u8("Закрыть меню"), ActClose, row);
-        } else if (inTrash) {
-            if (selected) {
-                if (m_selection.size() == 1) entries << ActionMenuEntry(u8("Информация"), ActTrashInfo, row);
-                if (m_path == m_trash)
-                    entries << ActionMenuEntry(u8("Восстановить"), ActRestore, row)
-                            << ActionMenuEntry(QString(), 0, separator, false);
-                entries << ActionMenuEntry(u8("Удалить"), ActDelete, row)
-                        << ActionMenuEntry(QString(), 0, separator, false);
+        const bool trash = inTrashView();
+        BrowserMenu::Context context;
+        context.selectionSize = m_selection.size();
+        context.trash = trash;
+        context.trashRoot = m_path == m_trash;
+        context.restorePicker = m_restoreFolderPicker;
+        context.pendingRescan = !m_pendingRescanBook.isEmpty();
+        context.pendingText = !m_pendingOpenAsText.isEmpty();
+        context.clipboard = !m_clip.isEmpty();
+        if (context.restorePicker) {
+            context.writable = safeLocalPath(m_root, m_path)
+                && writableLocalDirectory(m_root, m_path, ALLOW_ADDS, m_allowKobo) && !trash;
+        } else if (!context.pendingRescan && !context.pendingText && !trash) {
+            if (context.selectionSize == 1) {
+                const auto path = m_selection.singlePath();
+                context.homeCandidate = validHomeFolder(m_root, path);
+                if (!context.homeCandidate) context.textCandidate = canOpenPathAsText(path);
             }
-            entries << ActionMenuEntry(u8("Закрыть меню"), ActClose, row);
-        } else {
-            if (selected && m_selection.size() == 1) {
-                const QString singleSel = m_selection.singlePath();
-                if (validHomeFolder(m_root, singleSel)) {
-                    entries << ActionMenuEntry(u8("Сделать домашней"), ActHome, row)
-                            << ActionMenuEntry(QString(), 0, separator, false);
-                } else if (canOpenPathAsText(singleSel)) {
-                    entries << ActionMenuEntry(u8("Открыть как текст"), ActOpenAsText, row)
-                            << ActionMenuEntry(QString(), 0, separator, false);
-                }
-            }
-            if (safeLocalPath(m_root, m_path) && writableLocalDirectory(m_root, m_path, ALLOW_ADDS, m_allowKobo))
-                entries << ActionMenuEntry(u8("Создать папку"), ActMkdir, row)
-                        << ActionMenuEntry(u8("Создать файл"), ActCreateText, row)
-                        << ActionMenuEntry(QString(), 0, separator, false);
-            if (selected) {
-                entries << ActionMenuEntry(u8("Вырезать"), ActCut, row)
-                        << ActionMenuEntry(u8("Копировать"), ActCopy, row);
-            }
-            if (!m_clip.isEmpty()) entries << ActionMenuEntry(u8("Вставить"), ActPaste, row);
-            if (selected) {
-                entries << ActionMenuEntry(QString(), 0, separator, false)
-                        << ActionMenuEntry(u8("Архивировать"), ActZip, row)
-                        << ActionMenuEntry(u8("Удалить"), ActDelete, row);
-                if (m_selection.size() == 1)
-                    entries << ActionMenuEntry(u8("Переименовать"), ActRename, row);
-            }
-            if (!entries.isEmpty() && entries.last().enabled)
-                entries << ActionMenuEntry(QString(), 0, separator, false);
-            entries << ActionMenuEntry(u8("Закрыть меню"), ActClose, row);
+            context.writable = safeLocalPath(m_root, m_path) && writableLocalDirectory(m_root, m_path, ALLOW_ADDS, m_allowKobo);
         }
+        const auto entries = BrowserMenu::entries(context, row, separator);
         syncActionMenu(m_actions, entries);
         placeActionMenu();
         if (!m_actions->isVisible()) { m_actions->show(); m_actions->raise(); }

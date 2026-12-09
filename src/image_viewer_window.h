@@ -428,7 +428,7 @@ private:
                 break;
             }
             if (m_swipeUp) { close(); break; }
-            if (!m_moved && !pts.isEmpty() && delta.manhattanLength() <= m_appearance.swipePx && p.y() < height() / 4) {
+            if (!m_moved && !pts.isEmpty() && delta.manhattanLength() <= m_appearance.swipePx) {
                 if (!isTopBarVisible() || !m_topBar->geometry().contains(p)) setTopBarVisible(!isTopBarVisible());
             }
             break;

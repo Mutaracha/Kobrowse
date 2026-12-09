@@ -297,7 +297,34 @@ class SettingsUiTest {
         QTouchEvent event(type, &device, Qt::NoModifier, state, QList<QTouchEvent::TouchPoint>() << pt);
         QApplication::sendEvent(target, &event);
     }
+    static void testBrowserMenuModel() {
+        BrowserMenu::Context context;
+        context.selectionSize = 2;
+        context.writable = true;
+        context.clipboard = true;
+        const auto commands = [](const QList<ActionMenuEntry> &rows) {
+            QList<int> result;
+            for (const auto &item : rows) if (item.enabled) result << item.action;
+            return result;
+        };
+        require(commands(BrowserMenu::entries(context, 40, 5)) == (QList<int>() << BrowserMenu::ActMkdir
+            << BrowserMenu::ActCreateText << BrowserMenu::ActCut << BrowserMenu::ActCopy << BrowserMenu::ActPaste
+            << BrowserMenu::ActZip << BrowserMenu::ActDelete << BrowserMenu::ActClose),
+            "multi-selection menu preserves enabled command order");
+        context.trash = context.trashRoot = true;
+        context.selectionSize = 1;
+        require(commands(BrowserMenu::entries(context, 40, 5)) == (QList<int>() << BrowserMenu::ActTrashInfo
+            << BrowserMenu::ActRestore << BrowserMenu::ActDelete << BrowserMenu::ActClose),
+            "trash menu does not inherit ordinary filesystem commands");
+        context.restorePicker = context.pendingRescan = true;
+        context.writable = false;
+        auto picker = BrowserMenu::entries(context, 40, 5);
+        require(picker.first().action == BrowserMenu::ActRestoreHere && !picker.first().enabled
+            && commands(picker) == (QList<int>() << BrowserMenu::ActCancelRestore),
+            "restore picker takes priority and keeps unavailable target disabled");
+    }
     static void testSwipeWrap(KobrowseWindow &w) {
+        testBrowserMenuModel();
         const QString folder = w.m_root + "/pages-fixture";
         require(QDir().mkpath(folder), "page fixture folder");
         for (int i = 0; i < 50; ++i) {
@@ -323,6 +350,17 @@ class SettingsUiTest {
         touch(w, QEvent::TouchUpdate, start + QPoint(0, 100), 2);
         touch(w, QEvent::TouchEnd, start + QPoint(0, 100), 2);
         require(w.m_pages.index() == last, "two-finger swipe wraps");
+        w.m_selection.add(folder + "/file-0");
+        w.m_menuRequested = true;
+        w.updateActions();
+        require(w.m_actions->isVisible(), "selected entries open the action menu");
+        const QPoint exposedList = w.m_list->viewport()->mapTo(&w, QPoint(20, w.m_list->viewport()->height() / 2));
+        touch(w, QEvent::TouchBegin, exposedList);
+        touch(w, QEvent::TouchUpdate, exposedList - QPoint(0, 100));
+        touch(w, QEvent::TouchEnd, exposedList - QPoint(0, 100));
+        require(w.m_pages.index() == 0 && w.m_selection.contains(folder + "/file-0") && w.m_actions->isVisible(),
+                "swipe over the list wraps while keeping marks and menu");
+        w.clearSelection();
         w.m_path = originalPath; w.load(); QApplication::processEvents();
         require(removeTreeNoFollow(w.m_root, folder), "remove isolated page fixtures");
     }
@@ -674,7 +712,7 @@ class SettingsUiTest {
         require(foundCreateFolder && foundCreateText && !foundLegacyCreateText,
                 "writable folder context menu includes Создать файл alongside Создать папку");
 
-        browser->runMenuAction(KobrowseWindow::ActCreateText);
+        browser->runMenuAction(BrowserMenu::ActCreateText);
         require(g_search != nullptr && g_search->m_title->text() == QString::fromUtf8("Создать файл"),
                 "ActCreateText opens NameInputWindow with Создать файл title");
         g_search->m_field->setText(QString::fromUtf8("заметка.txt"));
@@ -1073,11 +1111,11 @@ class SettingsUiTest {
         browser->m_menuRequested = true;
         browser->updateActions();
         require(browser->m_actions->isVisible()
-                && browser->m_actions->topLevelItem(0)->data(0, Qt::UserRole).toInt() == KobrowseWindow::ActOpenAsText
+                && browser->m_actions->topLevelItem(0)->data(0, Qt::UserRole).toInt() == BrowserMenu::ActOpenAsText
                 && browser->m_actions->topLevelItem(0)->text(0) == QString::fromUtf8("Открыть как текст")
                 && !(browser->m_actions->topLevelItem(1)->flags() & Qt::ItemIsEnabled),
                 "extensionless file offers Открыть как текст at the top of context menu with separator");
-        browser->runMenuAction(KobrowseWindow::ActOpenAsText);
+        browser->runMenuAction(BrowserMenu::ActOpenAsText);
         QApplication::processEvents();
         require(!g_editor.isNull() && g_editor->isVisible() && !g_editor->m_readOnly
                 && g_editor->m_editor->toPlainText().contains("MIT License"),
@@ -1107,9 +1145,9 @@ class SettingsUiTest {
         browser->toggleMark(nmItem);
         require(browser->m_actions->isVisible()
                 && browser->m_actions->topLevelItemCount() == 3
-                && browser->m_actions->topLevelItem(0)->data(0, Qt::UserRole).toInt() == KobrowseWindow::ActOpenAsText,
+                && browser->m_actions->topLevelItem(0)->data(0, Qt::UserRole).toInt() == BrowserMenu::ActOpenAsText,
                 "long-press on protected .adds extensionless file offers read-only Открыть как текст");
-        browser->runMenuAction(KobrowseWindow::ActOpenAsText);
+        browser->runMenuAction(BrowserMenu::ActOpenAsText);
         QApplication::processEvents();
         require(!g_editor.isNull() && g_editor->isVisible() && g_editor->m_readOnly,
                 "protected .adds extensionless file opens strictly read-only in TextEditorWindow");
@@ -1168,9 +1206,9 @@ class SettingsUiTest {
                 QApplication::processEvents();
             };
             tapViewer(centerGlobal);
-            require(!g_imageViewer->isTopBarVisible(), "center tap does not reveal menu");
+            require(g_imageViewer->isTopBarVisible(), "center tap reveals menu");
             tapViewer(centerGlobal);
-            require(qFuzzyCompare(g_imageViewer->m_zoom, 1.0), "center double tap does not zoom");
+            require(!g_imageViewer->isTopBarVisible() && qFuzzyCompare(g_imageViewer->m_zoom, 1.0), "second center tap hides menu without zooming");
             tapViewer(chromeGlobal);
             require(g_imageViewer->isTopBarVisible() && g_imageViewer->m_topBar->geometry().top() == 0,
                     "upper-quarter tap reveals menu");
@@ -1297,7 +1335,7 @@ class SettingsUiTest {
         browser->m_selection.add(epubInDir);
         browser->m_menuRequested = true;
         browser->updateActions();
-        require(browser->m_actions->topLevelItem(0)->data(0, Qt::UserRole).toInt() != KobrowseWindow::ActOpenAsText,
+        require(browser->m_actions->topLevelItem(0)->data(0, Qt::UserRole).toInt() != BrowserMenu::ActOpenAsText,
                 "files with extensions do not offer Открыть как текст");
         browser->clearSelection();
 
@@ -1843,15 +1881,15 @@ class SettingsUiTest {
         require(trashRow->data(0, ROLE_RESTORE_PATH).toString() == w.formatRestoreRelativePath(sourceDir, true),
                 "trash row displays original path from metadata");
         w.m_selection.add(trashed);  w.m_menuRequested = true; w.updateActions();
-        w.runMenuAction(KobrowseWindow::ActTrashInfo);
+        w.runMenuAction(BrowserMenu::ActTrashInfo);
         require(w.m_info->isVisible() && w.m_info->text().contains(sourceDir) && !w.m_info->text().contains(source),
                 "trash info shows original directory without original entry name");
         w.m_menuRequested = true; w.updateActions();
         bool restoreAction = false;
         for (int i = 0; i < w.m_actions->topLevelItemCount(); ++i)
-            if (w.m_actions->topLevelItem(i)->data(0, Qt::UserRole).toInt() == KobrowseWindow::ActRestore) restoreAction = true;
+            if (w.m_actions->topLevelItem(i)->data(0, Qt::UserRole).toInt() == BrowserMenu::ActRestore) restoreAction = true;
         require(restoreAction, "trash selection offers a restore action");
-        w.runMenuAction(KobrowseWindow::ActRestore);
+        w.runMenuAction(BrowserMenu::ActRestore);
         const QString restoredPath = sourceDir + "/restore_1.txt";
         QFile restored(restoredPath); QFile kept(source);
         require(restored.open(QIODevice::ReadOnly) && restored.readAll() == "restore me"
@@ -1927,19 +1965,19 @@ class SettingsUiTest {
         require(moveLocalEntry(w.m_root, source, trashed, error, true), "legacy entry without metadata fixture");
         w.m_path = w.m_trash; w.m_trashReturn.clear(); w.clearSelection(); w.load();
         w.m_selection.add(trashed);  w.m_menuRequested = true; w.updateActions();
-        w.runMenuAction(KobrowseWindow::ActRestore);
+        w.runMenuAction(BrowserMenu::ActRestore);
         require(w.m_restoreFolderPicker && w.m_path == w.m_root
                 && w.m_restorePendingPaths == (QStringList() << trashed),
                 "missing legacy restore location enters folder selection");
         bool chooseHere = false, cancel = false;
         for (int i = 0; i < w.m_actions->topLevelItemCount(); ++i) {
             const int action = w.m_actions->topLevelItem(i)->data(0, Qt::UserRole).toInt();
-            if (action == KobrowseWindow::ActRestoreHere) chooseHere = true;
-            if (action == KobrowseWindow::ActCancelRestore) cancel = true;
+            if (action == BrowserMenu::ActRestoreHere) chooseHere = true;
+            if (action == BrowserMenu::ActCancelRestore) cancel = true;
         }
         require(chooseHere && cancel, "folder selection offers destination and cancel actions");
         w.m_path = destination; w.load();
-        w.runMenuAction(KobrowseWindow::ActRestoreHere);
+        w.runMenuAction(BrowserMenu::ActRestoreHere);
         const QString restoredPath = destination + "/picker-item.txt";
         QFile restored(restoredPath);
         require(!w.m_restoreFolderPicker && QFileInfo(restoredPath).exists()
@@ -1959,13 +1997,13 @@ class SettingsUiTest {
         require(w.m_trashReturn == destination, "opening trash remembers the return folder");
         w.m_selection.add(fallbackEntry);
         w.m_menuRequested = true; w.updateActions();
-        w.runMenuAction(KobrowseWindow::ActRestore);
+        w.runMenuAction(BrowserMenu::ActRestore);
         require(w.m_restoreFolderPicker && w.m_path == w.m_root
                 && !QFileInfo(destination + "/fallback-item.txt").exists()
                 && QFileInfo(fallbackEntry).exists(),
                 "legacy entry with unknown origin enters folder selection instead of using m_trashReturn");
         w.m_path = destination; w.load();
-        w.runMenuAction(KobrowseWindow::ActRestoreHere);
+        w.runMenuAction(BrowserMenu::ActRestoreHere);
         QFile restoredFallback(destination + "/fallback-item.txt");
         require(!w.m_restoreFolderPicker && restoredFallback.open(QIODevice::ReadOnly)
                 && restoredFallback.readAll() == "fallback data" && !QFileInfo(fallbackEntry).exists()
@@ -1981,7 +2019,7 @@ class SettingsUiTest {
         require(moveLocalEntry(w.m_root, cancelSource, cancelEntry, error, true), "legacy cancel entry fixture");
         w.m_path = w.m_trash; w.m_trashReturn.clear(); w.clearSelection(); w.load();
         w.m_selection.add(cancelEntry);  w.m_menuRequested = true; w.updateActions();
-        w.runMenuAction(KobrowseWindow::ActRestore);
+        w.runMenuAction(BrowserMenu::ActRestore);
         require(w.m_restoreFolderPicker, "cancel case requests a restore folder");
         w.cancelRestoreFolderSelection();
         require(!w.m_restoreFolderPicker && w.m_path == w.m_trash && QFileInfo(cancelEntry).exists()
@@ -2014,13 +2052,13 @@ class SettingsUiTest {
         require(w.m_trashReturn == w.m_root, "opening trash from parent sets m_trashReturn");
         w.m_selection.add(unavailableSourceEntry);
         w.m_menuRequested = true; w.updateActions();
-        w.runMenuAction(KobrowseWindow::ActRestore);
+        w.runMenuAction(BrowserMenu::ActRestore);
         require(w.m_restoreFolderPicker && w.m_path == w.m_root
                 && !QFileInfo(w.m_root + "/new-record.txt").exists()
                 && w.m_restorePendingPaths == (QStringList() << unavailableSourceEntry),
                 "unavailable saved source enters folder picker even when m_trashReturn is non-empty");
         w.m_path = destination; w.load();
-        w.runMenuAction(KobrowseWindow::ActRestoreHere);
+        w.runMenuAction(BrowserMenu::ActRestoreHere);
         QFile restoredNewRecord(destination + "/new-record.txt");
         require(!w.m_restoreFolderPicker && restoredNewRecord.open(QIODevice::ReadOnly)
                 && restoredNewRecord.readAll() == "new record" && !QFileInfo(unavailableSourceEntry).exists()
@@ -2272,7 +2310,7 @@ class SettingsUiTest {
         w.show(); QApplication::processEvents();
         w.m_selection.add(source);
         w.m_zipHook = slowChunkHook;
-        w.runMenuAction(KobrowseWindow::ActZip);
+        w.runMenuAction(BrowserMenu::ActZip);
         require(w.m_busy && w.m_zip && !w.m_workTimer.isActive(),
                 "zip creation runs in background thread without main-thread timer stall");
         for (int i = 0; i < 500 && StandbyGuard::holders() == 0; ++i) QThread::msleep(1);
@@ -2304,7 +2342,7 @@ class SettingsUiTest {
         // Завершающее касание удерживаемого пальца не должно попадать в список.
         w.m_selection.add(source);
         w.m_zipHook = slowChunkHook;
-        w.runMenuAction(KobrowseWindow::ActZip);
+        w.runMenuAction(BrowserMenu::ActZip);
         QApplication::processEvents();
         touch(w, QEvent::TouchBegin, cancelPoint);
         require(w.m_busyTouches == 1, "finger tracked during zip creation");
@@ -2361,7 +2399,7 @@ class SettingsUiTest {
         QSemaphore entered, release;
         chunkEnteredSlot() = &entered; chunkReleaseSlot() = &release;
         browser->m_zipHook = gatedChunkHook;
-        browser->runMenuAction(KobrowseWindow::ActZip);
+        browser->runMenuAction(BrowserMenu::ActZip);
         require(entered.tryAcquire(1, 10000), "zip reaches first chunk before USB");
         require(browser->m_zip && !browser->m_zip->cancel()->requested(), "zip runs before USB");
         closeForLifecycle();
@@ -2397,7 +2435,7 @@ class SettingsUiTest {
         QSemaphore entered, release;
         chunkEnteredSlot() = &entered; chunkReleaseSlot() = &release;
         browser->m_zipHook = gatedChunkHook;
-        browser->runMenuAction(KobrowseWindow::ActZip);
+        browser->runMenuAction(BrowserMenu::ActZip);
         require(entered.tryAcquire(1, 10000), "zip reaches first chunk before sleep");
         initSleepLifecycle();
         require(QMetaObject::invokeMethod(g_sleepLifecycle, "aboutToSleep", Qt::DirectConnection),
@@ -2529,7 +2567,7 @@ class SettingsUiTest {
         w.m_path = w.m_root; w.load();
         w.m_clip = QStringList() << source; w.m_clipCut = false;
         w.m_selection.add(selected);
-        w.runMenuAction(KobrowseWindow::ActPaste);
+        w.runMenuAction(BrowserMenu::ActPaste);
         require(w.m_workText->text().contains(QString::fromUtf8("Копирование")), "copy progress distinguished");
         finishWork(w);
         require(w.m_selection.isEmpty() && w.m_selection.ordered().isEmpty(), "paste from selected item clears selection");
@@ -2538,7 +2576,7 @@ class SettingsUiTest {
         require(w.m_footerNotice->text().contains(QString::fromUtf8("Скопировано")), "copy success reported");
         w.m_clip = QStringList() << (w.m_root + "/missing-source") << source;
         w.m_selection.add(selected);
-        w.runMenuAction(KobrowseWindow::ActPaste); finishWork(w);
+        w.runMenuAction(BrowserMenu::ActPaste); finishWork(w);
         require(w.m_selection.isEmpty() && QFileInfo(w.m_root + "/operation-source (2).txt").isFile()
                 && w.m_footerNotice->text().contains(QString::fromUtf8("Не выполнено: 1 из 2")),
                 "partial copy failure survives later success and clears selection");
@@ -2550,7 +2588,7 @@ class SettingsUiTest {
         const int runnersBeforeMove = PasteRunner::activeJobs();
         w.m_clip = QStringList() << source; w.m_clipCut = true;
         w.m_selection.add(selected);
-        w.runMenuAction(KobrowseWindow::ActPaste);
+        w.runMenuAction(BrowserMenu::ActPaste);
         // Перемещение — это переименование: экрана работы, отмены и потока нет.
         QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
         require(!w.m_busy && !w.m_workOverlay->isVisible() && w.m_paste.isNull()
@@ -2561,7 +2599,7 @@ class SettingsUiTest {
         const QString missing = w.m_root + "/unavailable-cut";
         w.m_clip = QStringList() << missing; w.m_clipCut = true;
         w.m_selection.add(selected);
-        w.runMenuAction(KobrowseWindow::ActPaste);
+        w.runMenuAction(BrowserMenu::ActPaste);
         require(!w.m_busy && w.m_paste.isNull() && PasteRunner::activeJobs() == runnersBeforeMove,
                 "failed move also stays synchronous");
         require(w.m_selection.isEmpty() && w.m_clip == (QStringList() << missing)
@@ -2571,7 +2609,7 @@ class SettingsUiTest {
         require(!QFileInfo(w.m_trash).exists(), "trash initially absent in fixture");
         w.m_clip = QStringList() << selected;
         w.m_selection.add(selected);
-        w.runMenuAction(KobrowseWindow::ActDelete);
+        w.runMenuAction(BrowserMenu::ActDelete);
         require(w.m_workText->text().contains(QString::fromUtf8("Удаление в корзину")), "trash deletion progress distinguished");
         finishWork(w);
         const QStringList contents = QDir(w.m_trash).entryList(QDir::Files | QDir::NoDotAndDotDot);
@@ -2586,7 +2624,7 @@ class SettingsUiTest {
         const QString longName = QString(250, QLatin1Char('z')) + ".txt";
         const QString longPath = w.m_root + "/" + longName;
         QFile longFile(longPath); require(longFile.open(QIODevice::WriteOnly) && longFile.write("long") == 4, "UI long name fixture"); longFile.close();
-        w.m_selection.add(longPath);  w.runMenuAction(KobrowseWindow::ActDelete); finishWork(w);
+        w.m_selection.add(longPath);  w.runMenuAction(BrowserMenu::ActDelete); finishWork(w);
         QFileInfoList wrappers = QDir(w.m_trash).entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot);
         for (int i = wrappers.size() - 1; i >= 0; --i)
             if (isTrashMetadataPath(w.m_trash, wrappers.at(i).absoluteFilePath())) wrappers.removeAt(i);
@@ -2601,7 +2639,7 @@ class SettingsUiTest {
         QFile blockedTrash(w.m_trash); require(blockedTrash.open(QIODevice::WriteOnly), "trash blocker fixture"); blockedTrash.write("preserve"); blockedTrash.close();
         QFile recreate(selected); require(recreate.open(QIODevice::WriteOnly), "blocked trash source"); recreate.write("keep"); recreate.close();
         w.m_selection.add(selected);
-        w.runMenuAction(KobrowseWindow::ActDelete); finishWork(w);
+        w.runMenuAction(BrowserMenu::ActDelete); finishWork(w);
         require(QFileInfo(selected).exists() && w.m_selection.isEmpty()
                 && w.m_footerNotice->text().contains(QString::fromUtf8("Корзина недоступна")), "blocked trash leaves source intact and reports error");
         require(blockedTrash.open(QIODevice::ReadOnly) && blockedTrash.readAll() == "preserve", "trash blocker not overwritten"); blockedTrash.close();
@@ -2612,17 +2650,17 @@ class SettingsUiTest {
         QFile child(dir + "/child"); require(child.open(QIODevice::WriteOnly), "delete child fixture"); child.close();
         w.m_clip = QStringList() << (dir + "/child"); w.m_clipCut = false;
         TRASH_ENABLED = false; w.m_selection.add(dir);
-        w.runMenuAction(KobrowseWindow::ActDelete); require(w.m_confirm->isVisible(), "permanent delete asks confirmation");
+        w.runMenuAction(BrowserMenu::ActDelete); require(w.m_confirm->isVisible(), "permanent delete asks confirmation");
         w.findChild<QPushButton *>("confirmNo")->click();
         require(QFileInfo(dir).isDir() && w.m_selection.isEmpty(), "cancelled deletion keeps data and deselects");
-        w.m_selection.add(dir);  w.runMenuAction(KobrowseWindow::ActDelete);
+        w.m_selection.add(dir);  w.runMenuAction(BrowserMenu::ActDelete);
         w.findChild<QPushButton *>("confirmYes")->click();
         require(w.m_workText->text().contains(QString::fromUtf8("Удаление файлов")), "permanent deletion progress distinguished");
         finishWork(w);
         require(!QFileInfo(dir).exists() && w.m_clip.isEmpty() && w.m_selection.isEmpty(), "delete removes stale clipboard descendants");
 
         w.m_selection.add(source);
-        w.runMenuAction(KobrowseWindow::ActZip);
+        w.runMenuAction(BrowserMenu::ActZip);
         require(w.m_workText->text().contains(QString::fromUtf8("Создание архива")), "zip progress distinguished");
         finishWork(w);
         require(w.m_selection.isEmpty() && QFileInfo(source + ".zip").isFile() && QFileInfo(source).exists()
@@ -3164,7 +3202,7 @@ public:
         }
         bool mkdirShown = false;
         for (int n = 0; n < w.m_actions->topLevelItemCount(); ++n)
-            if (w.m_actions->topLevelItem(n)->data(0, Qt::UserRole).toInt() == KobrowseWindow::ActMkdir
+            if (w.m_actions->topLevelItem(n)->data(0, Qt::UserRole).toInt() == BrowserMenu::ActMkdir
                 && (w.m_actions->topLevelItem(n)->flags() & Qt::ItemIsEnabled)) mkdirShown = true;
         require(mkdirShown, "empty selection menu offers create folder"); w.clearSelection();
         const QPoint blank = w.m_list->viewport()->mapTo(&w, QPoint(w.m_list->viewport()->width() - 8, w.m_list->viewport()->height() - 8));
@@ -3179,33 +3217,33 @@ public:
         const QString folder = w.m_root + "/.adds";
         w.m_selection.add(folder); w.m_menuRequested = true; w.updateActions();
         require(w.m_actions->topLevelItemCount() >= 10, "folder actions shown");
-        require(w.m_actions->topLevelItem(0)->data(0, Qt::UserRole).toInt() == KobrowseWindow::ActHome
+        require(w.m_actions->topLevelItem(0)->data(0, Qt::UserRole).toInt() == BrowserMenu::ActHome
             && w.m_actions->topLevelItem(0)->text(0) == QString::fromUtf8("Сделать домашней")
             && !(w.m_actions->topLevelItem(1)->flags() & Qt::ItemIsEnabled)
-            && w.m_actions->topLevelItem(2)->data(0, Qt::UserRole).toInt() == KobrowseWindow::ActMkdir
-            && w.m_actions->topLevelItem(3)->data(0, Qt::UserRole).toInt() == KobrowseWindow::ActCreateText
+            && w.m_actions->topLevelItem(2)->data(0, Qt::UserRole).toInt() == BrowserMenu::ActMkdir
+            && w.m_actions->topLevelItem(3)->data(0, Qt::UserRole).toInt() == BrowserMenu::ActCreateText
             && w.m_actions->topLevelItem(3)->text(0) == QString::fromUtf8("Создать файл")
             && !(w.m_actions->topLevelItem(4)->flags() & Qt::ItemIsEnabled)
-            && w.m_actions->topLevelItem(5)->data(0, Qt::UserRole).toInt() == KobrowseWindow::ActCut
-            && w.m_actions->topLevelItem(6)->data(0, Qt::UserRole).toInt() == KobrowseWindow::ActCopy
+            && w.m_actions->topLevelItem(5)->data(0, Qt::UserRole).toInt() == BrowserMenu::ActCut
+            && w.m_actions->topLevelItem(6)->data(0, Qt::UserRole).toInt() == BrowserMenu::ActCopy
             && !(w.m_actions->topLevelItem(7)->flags() & Qt::ItemIsEnabled)
-            && w.m_actions->topLevelItem(8)->data(0, Qt::UserRole).toInt() == KobrowseWindow::ActZip,
+            && w.m_actions->topLevelItem(8)->data(0, Qt::UserRole).toInt() == BrowserMenu::ActZip,
             "Сделать домашней sits at very top with separator, followed by create folder/file and selected actions");
         w.m_clip = QStringList() << (w.m_root + "/.adds/archive-source"); w.updateActions();
-        require(w.m_actions->topLevelItem(0)->data(0, Qt::UserRole).toInt() == KobrowseWindow::ActHome
+        require(w.m_actions->topLevelItem(0)->data(0, Qt::UserRole).toInt() == BrowserMenu::ActHome
             && !(w.m_actions->topLevelItem(1)->flags() & Qt::ItemIsEnabled)
-            && w.m_actions->topLevelItem(2)->data(0, Qt::UserRole).toInt() == KobrowseWindow::ActMkdir
-            && w.m_actions->topLevelItem(3)->data(0, Qt::UserRole).toInt() == KobrowseWindow::ActCreateText
-            && w.m_actions->topLevelItem(7)->data(0, Qt::UserRole).toInt() == KobrowseWindow::ActPaste
+            && w.m_actions->topLevelItem(2)->data(0, Qt::UserRole).toInt() == BrowserMenu::ActMkdir
+            && w.m_actions->topLevelItem(3)->data(0, Qt::UserRole).toInt() == BrowserMenu::ActCreateText
+            && w.m_actions->topLevelItem(7)->data(0, Qt::UserRole).toInt() == BrowserMenu::ActPaste
             && !(w.m_actions->topLevelItem(8)->flags() & Qt::ItemIsEnabled),
             "Сделать домашней remains at very top with clipboard");
         w.m_selection.add(w.m_root + "/.adds/archive-source"); w.updateActions();
-        require(w.m_actions->topLevelItem(0)->data(0, Qt::UserRole).toInt() == KobrowseWindow::ActMkdir
-            && w.m_actions->topLevelItem(1)->data(0, Qt::UserRole).toInt() == KobrowseWindow::ActCreateText
-            && w.m_actions->topLevelItem(3)->data(0, Qt::UserRole).toInt() == KobrowseWindow::ActCut,
+        require(w.m_actions->topLevelItem(0)->data(0, Qt::UserRole).toInt() == BrowserMenu::ActMkdir
+            && w.m_actions->topLevelItem(1)->data(0, Qt::UserRole).toInt() == BrowserMenu::ActCreateText
+            && w.m_actions->topLevelItem(3)->data(0, Qt::UserRole).toInt() == BrowserMenu::ActCut,
             "create folder and create file are first for multiple selections");
         w.m_path = w.m_root + "/.adds"; w.updateActions();
-        require(w.m_actions->topLevelItem(0)->data(0, Qt::UserRole).toInt() == KobrowseWindow::ActCut,
+        require(w.m_actions->topLevelItem(0)->data(0, Qt::UserRole).toInt() == BrowserMenu::ActCut,
             "protected current directory does not offer create folder or create text file");
         w.m_path = w.m_root;
         w.m_clip.clear(); w.clearSelection();
@@ -3272,10 +3310,10 @@ public:
         for (int i = 0; i < w.m_actions->topLevelItemCount(); ++i) {
             const int act = w.m_actions->topLevelItem(i)->data(0, Qt::UserRole).toInt();
             if (!(w.m_actions->topLevelItem(i)->flags() & Qt::ItemIsEnabled)) continue;
-            if (act == KobrowseWindow::ActRestore) hasRestore = true;
-            else if (act == KobrowseWindow::ActDelete) hasDelete = true;
-            else if (act == KobrowseWindow::ActTrashInfo) hasInfo = true;
-            else if (act != KobrowseWindow::ActClose) hasForbiddenInTrash = true;
+            if (act == BrowserMenu::ActRestore) hasRestore = true;
+            else if (act == BrowserMenu::ActDelete) hasDelete = true;
+            else if (act == BrowserMenu::ActTrashInfo) hasInfo = true;
+            else if (act != BrowserMenu::ActClose) hasForbiddenInTrash = true;
         }
         require(hasRestore && hasDelete && hasInfo && !hasForbiddenInTrash,
                 "trash context menu hides cut, copy, paste, zip, rename, mkdir, and home");
