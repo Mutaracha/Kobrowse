@@ -1191,7 +1191,7 @@ class SettingsUiTest {
                     && g_imageViewer->m_titleLabel != nullptr
                     && g_imageViewer->m_titleLabel->font().family() == QString::fromUtf8("Georgia")
                     && g_imageViewer->m_counterLabel->text().startsWith(QString::fromUtf8("1 / 3"))
-                    && g_imageViewer->m_counterLabel->font().family() == avenirFont().family()
+                    && g_imageViewer->m_counterLabel->font().family() == KobrowseFonts::avenirFont().family()
                     && g_imageViewer->m_counterLabel->font().pixelSize() == g_imageViewer->m_titleLabel->font().pixelSize() - ptToPx(1)
                     && g_imageViewer->m_fileName == QString::fromUtf8("searchable-cover.png")
                     && g_imageViewer->m_closeBtn != nullptr
@@ -3008,7 +3008,7 @@ public:
         QPushButton *exitButton = w.findChild<QPushButton *>("exitKobrowse");
         require(settingsTitle && settingsTitle->font().family() == "Georgia", "settings title requests Georgia");
         require(exitButton && exitButton->font().family() == "Georgia", "exit button requests Georgia");
-        require(w.m_emptyTrashButton && w.m_emptyTrashButton->font().family() == avenirFont().family()
+        require(w.m_emptyTrashButton && w.m_emptyTrashButton->font().family() == KobrowseFonts::avenirFont().family()
                 && w.m_emptyTrashButton->font().family() == clock->font().family(),
                 "empty trash button uses Avenir UI font instead of CJK fallback");
         {
@@ -3028,7 +3028,11 @@ public:
                 << QString::fromUtf8("Amasis")
                 << QString::fromUtf8("Gothic MB101")
                 << QString::fromUtf8("Ryumin");
-            const QStringList filtered = filterSelectableListFonts(
+            require(KobrowseFonts::preferredAvenirFamily(QStringList() << "Avenir" << "avenir next") == "avenir next"
+                    && KobrowseFonts::preferredAvenirFamily(QStringList() << "Avenir") == "Avenir"
+                    && KobrowseFonts::preferredAvenirFamily(QStringList() << "Georgia").isEmpty(),
+                    "font preference is independent of enumeration order and falls back to the UI font");
+            const QStringList filtered = KobrowseFonts::filterSelectableListFonts(
                 koboFamilies, [](const QString &) { return false; });
             const QStringList expected = QStringList()
                 << QString::fromUtf8("Avenir Next")

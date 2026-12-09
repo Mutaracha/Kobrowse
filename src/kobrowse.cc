@@ -66,6 +66,7 @@
 #include <atomic>   // счётчики защиты от standby читаются из хука
 #include <dlfcn.h>  // dlsym — функции Nickel
 #include <cstring>
+#include "ui_fonts.h"
 #include "book_surface_trace.h"
 #include "screen_trace.h"
 #include "confirmation_card.h"
@@ -169,81 +170,9 @@ static bool    HIDE_KOBO_IMAGES = true, HIDE_KOBO_TEXT = true, HIDE_KOBO_DOTFILE
 
 // Ключи настроек kobrowse.json: имя, значение по умолчанию, пояснение
 static QString defaultListFont() {
-    const QStringList available = QFontDatabase().families();
-    const char *preferred[] = { "Avenir Next", "Avenir" };
-    for (const char *name : preferred)
-        for (const QString &family : available)
-            if (family.compare(u8(name), Qt::CaseInsensitive) == 0) return family;
-    return QString(); // Kobo's current UI font if neither family is installed.
+    return KobrowseFonts::preferredAvenirFamily(QFontDatabase().families());
 }
 
-// Скрывает в настройках дубликаты (в т.ч. системный алиас «Kobo», дублирующий
-// Georgia), системные латинские гарнитуры Kobo без кириллицы и CJK-шрифты с
-// полноширинными заменителями кириллицы. Оставляет Avenir / Avenir Next,
-// Georgia, IBM Plex и пользовательские кириллические шрифты без повторов.
-static bool isExcludedKoboFontFamily(const QString &raw) {
-    const QString base = raw.section(QLatin1Char('['), 0, 0).trimmed();
-    if (base.isEmpty()) return true;
-    const char *exact[] = {
-        "Kobo", "Kobo Nickel", "KoboNickel",
-        "AR UDJingxihei",
-        "KBJ-UDKakugo Pr6N M", "KBJ-UDKakugoPr6N-M",
-        "KBJ-TsukuMin Pr6N RB", "KBJ-TsukuMinPr6N-RB",
-        "Kobo UD Kakugo", "UD Kakugo",
-        "Rakuten Sans", "Rakuten Sans UI App", "RakutenSansUIApp",
-        "Rakuten Serif", "Rakuten Serif App", "RakutenSerifApp",
-        "Amasis", "OpenDyslexic", "Malabar",
-        "Gothic MB101", "Ryumin",
-        "Caecilia", "PMN Caecilia", "Gill Sans", "GilSans"
-    };
-    for (const char *item : exact)
-        if (base.compare(u8(item), Qt::CaseInsensitive) == 0) return true;
-    if (base.startsWith(u8("KBJ-"), Qt::CaseInsensitive)
-        || base.startsWith(u8("Rakuten"), Qt::CaseInsensitive))
-        return true;
-    return false;
-}
-
-static bool isCoreCyrillicFontFamily(const QString &raw) {
-    const QString base = raw.section(QLatin1Char('['), 0, 0).trimmed();
-    if (base.compare(u8("Avenir Next"), Qt::CaseInsensitive) == 0
-        || base.compare(u8("Avenir"), Qt::CaseInsensitive) == 0
-        || base.compare(u8("Georgia"), Qt::CaseInsensitive) == 0
-        || base.startsWith(u8("IBM Plex"), Qt::CaseInsensitive))
-        return true;
-    return false;
-}
-
-static QStringList filterSelectableListFonts(
-    const QStringList &rawFamilies,
-    const std::function<bool(const QString &)> &supportsCyrillic = std::function<bool(const QString &)>()) {
-    bool hasAvenirNext = false;
-    for (const QString &family : rawFamilies) {
-        const QString base = family.section(QLatin1Char('['), 0, 0).trimmed();
-        if (base.compare(u8("Avenir Next"), Qt::CaseInsensitive) == 0) {
-            hasAvenirNext = true;
-            break;
-        }
-    }
-    QFontDatabase db;
-    QSet<QString> seen;
-    QStringList result;
-    for (const QString &family : rawFamilies) {
-        const QString trimmed = family.trimmed();
-        const QString base = trimmed.section(QLatin1Char('['), 0, 0).trimmed();
-        if (base.isEmpty() || isExcludedKoboFontFamily(base)) continue;
-        if (hasAvenirNext && base.compare(u8("Avenir"), Qt::CaseInsensitive) == 0) continue;
-        const bool cyrillic = isCoreCyrillicFontFamily(base)
-            || (supportsCyrillic ? supportsCyrillic(trimmed)
-                                 : db.writingSystems(trimmed).contains(QFontDatabase::Cyrillic));
-        if (!cyrillic) continue;
-        const QString key = base.toLower();
-        if (seen.contains(key)) continue;
-        seen.insert(key);
-        result << trimmed;
-    }
-    return result;
-}
 static QString cfgDefault(const QString &key) {
     return key == u8("list_font") ? defaultListFont() : KobrowseConfig::defaultValue(key, QString());
 }
@@ -574,44 +503,12 @@ static BrowserColumns browserColumns(int width, const QFont &listFont) {
     return result;
 }
 
-// Единый шрифт интерфейса и меню: Avenir Next / Avenir (с поддержкой кириллицы
-// на Kobo), а не латинские Kobo Nickel / Rakuten Sans UI App, которые приводят
-// к посимвольному откату кириллицы в полноширинные CJK-шрифты.
-static QFont avenirFont() {
-    const QStringList families = QFontDatabase().families();
-    const char *preferred[] = { "Avenir Next", "Avenir" };
-    for (const char *name : preferred)
-        for (const QString &family : families)
-            if (family.compare(u8(name), Qt::CaseInsensitive) == 0) {
-                QFont f(family);
-                f.setStyleHint(QFont::SansSerif);
-                return f;
-            }
-    QFont fallback;
-    fallback.setStyleHint(QFont::SansSerif);
-    return fallback;
-}
-
-// Единый шрифт заголовков окон и разделов: Georgia.
-static QFont georgiaFont() {
-    const QStringList families = QFontDatabase().families();
-    for (const QString &family : families)
-        if (family.compare(u8("Georgia"), Qt::CaseInsensitive) == 0) {
-            QFont f(family);
-            f.setStyleHint(QFont::Serif);
-            return f;
-        }
-    QFont fallback(u8("Georgia"));
-    fallback.setStyleHint(QFont::Serif);
-    return fallback;
-}
-
 static QFont sansFont() {
     const QStringList fam = QFontDatabase().families();
     if (!BTN_FONT.isEmpty())
         for (const QString &f : fam)
             if (f.compare(BTN_FONT, Qt::CaseInsensitive) == 0) return QFont(f);
-    return avenirFont();
+    return KobrowseFonts::avenirFont();
 }
 
 // Контрастные пиктограммы и двухстрочные сведения удобны на e-ink.
@@ -702,7 +599,7 @@ public:
                 p->drawPath(book);
                 QString ext = QFileInfo(idx.data().toString()).suffix().toUpper();
                 if (ext.isEmpty()) ext = u8("TXT");
-                QFont badge = avenirFont(); badge.setWeight(QFont::Bold);
+                QFont badge = KobrowseFonts::avenirFont(); badge.setWeight(QFont::Bold);
                 int badgeSize = qMax(8, qRound(sz * .30)); badge.setPixelSize(badgeSize);
                 while (badgeSize > 8 && QFontMetrics(badge).width(ext) > box.width() * .82) badge.setPixelSize(--badgeSize);
                 p->setFont(badge);
@@ -1067,7 +964,7 @@ static SearchHost searchHost() {
                     USE_NATIVE_KEYBOARD, KEY_FONT_SET, FUNC_FONT_SET, SHOW_HIDDEN,
                     u8(KOBROWSE_ROOT), LIST_FONT, SEARCH_LIST_FONT, confirmationMetrics()};
         },
-        avenirFont, chromeStyle, g_keyboardSession,
+        KobrowseFonts::avenirFont, chromeStyle, g_keyboardSession,
         []() { return g_screenshotRestore.redirecting(); },
         []() { return g_usbClosingWindows.load(); },
         []() { return g_screenLoggingEnabled.load(); },
@@ -1124,7 +1021,7 @@ static TextEditorHost textEditorHost() {
             return {SCREEN_DPI, FONT_BTN, FONT_MSG, TEXT_PX, GAP, BTN_HEIGHT, LONG_TAP_MS, SWIPE_PX,
                     KEY_FONT_PX, FUNC_PX, USE_NATIVE_KEYBOARD, KEY_FONT_SET, FUNC_FONT_SET, LIST_FONT, confirmationMetrics()};
         },
-        avenirFont, sansFont, georgiaFont, chromeStyle, g_keyboardSession,
+        KobrowseFonts::avenirFont, sansFont, KobrowseFonts::georgiaFont, chromeStyle, g_keyboardSession,
         []() { return g_screenshotRestore.redirecting(); },
         []() { return g_usbClosingWindows.load(); },
         []() { return g_screenLoggingEnabled.load(); },
@@ -1177,7 +1074,7 @@ static bool kimage_open(QWidget *fallbackHost, const QString &root, const QStrin
     setupLifecycleSignals();
     screenTrace("action", "image-viewer", "open");
     const ImageViewerAppearance appearance = {
-        SCREEN_DPI, GAP, LIST_PX, LIST_DETAIL_PX, SWIPE_PX, SHOW_HIDDEN, LIST_FONT, georgiaFont(), avenirFont(), chromeStyle
+        SCREEN_DPI, GAP, LIST_PX, LIST_DETAIL_PX, SWIPE_PX, SHOW_HIDDEN, LIST_FONT, KobrowseFonts::georgiaFont(), KobrowseFonts::avenirFont(), chromeStyle
     };
     const ImageViewerHost services = {
         [](QWidget *viewer) { if (g_imageViewer.data() == viewer) g_imageViewer.clear(); },
@@ -1320,7 +1217,7 @@ public:
         QFont fBtn = sansFont(); fBtn.setPixelSize(FONT_BTN); // подписи кнопок — рубленым
         QFont fList = LIST_FONT.isEmpty() ? font() : QFont(LIST_FONT); // гарнитура и кегль из kobrowse.json
         fList.setPixelSize(LIST_PX);
-        QFont fMsg = avenirFont();  fMsg.setPixelSize(FONT_MSG);
+        QFont fMsg = KobrowseFonts::avenirFont();  fMsg.setPixelSize(FONT_MSG);
         m_bold = fList;       m_bold.setBold(true);
 
         auto *lay = new QVBoxLayout(this);
@@ -1329,7 +1226,7 @@ public:
 
         m_deviceStatus = new DeviceStatusBar(this, u8("/sys/class/power_supply"), m_root);
         m_deviceStatus->setScreenshotProvider([]() { return g_screenshotRestore.redirecting(); });
-        QFont statusFont = avenirFont();
+        QFont statusFont = KobrowseFonts::avenirFont();
         statusFont.setPixelSize(qMax(12, qRound(26 * SCREEN_DPI / 300.0)));
         m_deviceStatus->setStatusFont(statusFont);
         m_deviceStatus->setScale(SCREEN_DPI / 300.0);
@@ -1339,9 +1236,9 @@ public:
         QHBoxLayout *toolbar = new QHBoxLayout(m_toolbar);
         toolbar->setContentsMargins(0, 0, GAP, 0); toolbar->setSpacing(qMax(6, qRound(GAP * 2.25)));
         ChromeButton *back = new ChromeButton(I_BACK, QCoreApplication::translate("Browser", "Закрыть Kobrowse"), m_toolbar);
-        QFont toolbarFont = avenirFont();
+        QFont toolbarFont = KobrowseFonts::avenirFont();
         toolbarFont.setPixelSize(qMax(18, qRound(8 * SCREEN_DPI / 72.0)));
-        QFont exitFont = georgiaFont();
+        QFont exitFont = KobrowseFonts::georgiaFont();
         exitFont.setPixelSize(toolbarFont.pixelSize());
         back->setObjectName(u8("exitKobrowse")); back->setFont(exitFont); back->setIconScale(1.5);
         back->setMinimumHeight(qMax(48, qRound(72 * SCREEN_DPI / 300.0)));
@@ -1469,7 +1366,7 @@ public:
         m_operationInfo->hide(); lay->addWidget(m_operationInfo);
 
         // Экран «Настройки» (kobrowse.json): скрыт по умолчанию; на время показа прячутся список и панели.
-        QFont settingsText = avenirFont();
+        QFont settingsText = KobrowseFonts::avenirFont();
         settingsText.setStyleHint(QFont::SansSerif);
         settingsText.setPixelSize(FONT_MSG + ptToPx(2));
         QFont settingsButton = settingsText; settingsButton.setPixelSize(FONT_BTN + ptToPx(2));
@@ -3562,7 +3459,7 @@ private:
         v->setContentsMargins(0, 0, 0, 0); v->setSpacing(GAP);
         QHBoxLayout *header = new QHBoxLayout();
         QLabel *title = new QLabel(QCoreApplication::translate("KobrowseSettings", "Настройки"), m_settings);
-        QFont titleFont = georgiaFont();
+        QFont titleFont = KobrowseFonts::georgiaFont();
         titleFont.setPixelSize(fText.pixelSize());
         titleFont.setBold(true);
         QFont settingsTitleFont = titleFont;
@@ -3593,7 +3490,7 @@ private:
         const int controlInset = qMax(8, qRound(16 * sc));
         rows->setContentsMargins(controlInset, 0, controlInset, 0); rows->setSpacing(qMax(16, GAP * 2));
         const int rowH = qMax(48, qRound(80 * sc));
-        m_fonts = filterSelectableListFonts(QFontDatabase().families());
+        m_fonts = KobrowseFonts::filterSelectableListFonts(QFontDatabase().families());
         if (m_fonts.isEmpty()) m_fonts << QString();
         for (int i = 0; i < SET_COUNT; ++i) {
             m_setLabels << static_cast<QLabel *>(nullptr);
