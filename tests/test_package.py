@@ -16,6 +16,9 @@ spec.loader.exec_module(checker)
 ARM_SO = b'\x7fELF\x01\x01' + bytes(10) + b'\x03\x00\x28\x00'
 
 
+QM = bytes.fromhex('3cb86418caef9c95cd211cbf60a1bddd') + b'fixture'
+
+
 class PackageTest(unittest.TestCase):
     def test_make_package_and_checker(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -23,6 +26,8 @@ class PackageTest(unittest.TestCase):
             shutil.copy(ROOT / 'Makefile', root)
             shutil.copytree(ROOT / 'NickelHook', root / 'NickelHook')
             shutil.copytree(ROOT / 'res', root / 'res')
+            (root / 'build').mkdir()
+            (root / 'build/kobrowse_en.qm').write_bytes(QM)
             (root / 'libkobrowse.so').write_bytes(ARM_SO)
             (root / 'libkobrowse.so').chmod(0o755)
             (root / 'KoboRoot.tgz').write_bytes(b'existing update')
@@ -49,14 +54,15 @@ class PackageTest(unittest.TestCase):
         plugin = './usr/local/Kobo/imageformats/libkobrowse.so'
         menu = './mnt/onboard/.adds/nm/kobrowse'
         marker = './mnt/onboard/.adds/kobrowse/uninstall'
+        catalogue = './mnt/onboard/.adds/kobrowse/kobrowse_en.qm'
         old_license = './mnt/onboard/.adds/kobrowse/KOBALT-LICENSE.txt'
         cases = ('extra', 'fat_fixture', 'missing', 'missing_marker', 'empty_marker', 'legacy_license',
-                 'duplicate', 'symlink', 'mode', 'owner', 'wrong_binary', 'wrong_arch', 'wrong_menu')
+                 'duplicate', 'symlink', 'mode', 'owner', 'wrong_binary', 'wrong_arch', 'wrong_menu', 'missing_catalogue', 'invalid_catalogue')
         for case in cases:
             with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp:
                 path = pathlib.Path(tmp) / 'bad.tgz'
                 with tarfile.open(path, 'w:gz') as archive:
-                    files = [(plugin, ARM_SO), (menu, b'touch /tmp/kobrowse.open'), (marker, b'remove to uninstall')]
+                    files = [(plugin, ARM_SO), (menu, b'touch /tmp/kobrowse.open'), (marker, b'remove to uninstall'), (catalogue, QM)]
                     if case == 'extra':
                         files.append(('./unexpected', b'x'))
                     elif case == 'fat_fixture':
@@ -77,6 +83,10 @@ class PackageTest(unittest.TestCase):
                         files[0] = (plugin, ARM_SO[:18] + b'\x3e\x00')
                     elif case == 'wrong_menu':
                         files[1] = (menu, b'other menu')
+                    elif case == 'missing_catalogue':
+                        files.pop()
+                    elif case == 'invalid_catalogue':
+                        files[-1] = (catalogue, b'not a translation')
                     for name, data in files:
                         info = tarfile.TarInfo(name)
                         info.mode = 0o600 if case == 'mode' and name == plugin else 0o644
