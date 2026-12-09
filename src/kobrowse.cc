@@ -359,6 +359,7 @@ static void appendLogLineToPath(const QString &path, const QString &msg) {
     const QString dir = QFileInfo(path).absolutePath();
     if (!safeLocalPath(root, dir, true) || !QDir().mkpath(dir)
         || !safeLocalPath(root, dir) || !safeLocalPath(root, path, true)) return;
+    KOBROWSE_COUNT_IO(logAppends);
     QFile f(path);
     if (f.open(QIODevice::Append | QIODevice::Text)) {
         f.write((QDateTime::currentDateTime().toString(u8("yyyy-MM-dd hh:mm:ss.zzz ")) + msg + u8("\n")).toUtf8());
@@ -2720,7 +2721,7 @@ private:
         }
 
         updateSortHeader();
-        if (m_path == m_root && !m_rootDiagLogged) {
+        if (m_path == m_root && !m_rootDiagLogged && isGeneralLoggingEnabled(false)) {
             m_rootDiagLogged = true;
             bool qtAdds = false, qtDisabled = false, shownAdds = false, shownDisabled = false;
             bool fsAdds = false, fsDisabled = false;
@@ -2733,6 +2734,7 @@ private:
                 if (fi.fileName() == u8(".disabled")) shownDisabled = true;
             }
             int dirError = 0;
+            KOBROWSE_COUNT_IO(rootDiagnostics);
             DIR *raw = ::opendir(QFile::encodeName(m_root).constData());
             if (raw) {
                 errno = 0;

@@ -336,6 +336,41 @@ class SettingsUiTest {
             && commands(picker) == (QList<int>() << BrowserMenu::ActCancelRestore),
             "restore picker takes priority and keeps unavailable target disabled");
     }
+    static void testBrowserIoBudget(KobrowseWindow &w) {
+        const QString path = w.m_path;
+        const bool hidden = w.m_showHidden, diagnosed = w.m_rootDiagLogged;
+        const bool general = g_loggingEnabled.exchange(false);
+        const bool screen = g_screenLoggingEnabled.exchange(false);
+        auto &io = KobrowseIoTest::counts();
+        w.m_path = w.m_root;
+        w.m_rootDiagLogged = false;
+        for (const bool showHidden : {false, true}) {
+            w.m_showHidden = showHidden;
+            io = KobrowseIoTest::Counts();
+            w.load();
+            require(io.qtListings == 1 && io.rawFallbacks == unsigned(showHidden),
+                    "directory load uses one Qt read and only the required hidden fallback");
+            require(io.rootDiagnostics == 0 && io.configReads == 0 && io.configWrites == 0 && io.logAppends == 0,
+                    "directory load with logging disabled skips diagnostic scan and writes");
+        }
+        const BrowserSort sort = w.m_sort;
+        const bool ascending = w.m_sortAscending;
+        io = KobrowseIoTest::Counts();
+        w.setSort(SortSize);
+        require(io.qtListings == 1 && io.rawFallbacks == 1 && io.configWrites == 0,
+                "sorting currently refreshes the directory once, without writing settings");
+        w.m_sort = sort; w.m_sortAscending = ascending;
+        w.showSettings(true);
+        io = KobrowseIoTest::Counts();
+        w.saveSettings();
+        require(io.configReads == 0 && io.configWrites == 0 && io.qtListings == 0 && io.logAppends == 0,
+                "unchanged draft does not save, reload the directory or append a log");
+        w.showSettings(false);
+        w.m_path = path; w.m_showHidden = hidden; w.m_rootDiagLogged = diagnosed;
+        g_loggingEnabled.store(general); g_screenLoggingEnabled.store(screen);
+        w.load();
+    }
+
     static void testSwipeWrap(KobrowseWindow &w) {
         testBrowserMenuModel();
         const QString folder = w.m_root + "/pages-fixture";
@@ -346,6 +381,7 @@ class SettingsUiTest {
         }
         const QString originalPath = w.m_path;
         w.m_path = folder; w.load(); QApplication::processEvents();
+        const auto beforePage = KobrowseIoTest::counts();
         const int last = w.m_pages.count() - 1;
         require(last > 0 && w.m_pages.index() == 0 && !w.m_prev->isEnabled(), "fixture has multiple pages");
         w.turnPage(-1); require(w.m_pages.index() == 0, "previous button does not wrap");
@@ -373,6 +409,10 @@ class SettingsUiTest {
         touch(w, QEvent::TouchEnd, exposedList - QPoint(0, 100));
         require(w.m_pages.index() == 0 && w.m_selection.contains(folder + "/file-0") && w.m_actions->isVisible(),
                 "swipe over the list wraps while keeping marks and menu");
+        const auto afterPage = KobrowseIoTest::counts();
+        require(afterPage.qtListings == beforePage.qtListings && afterPage.rawFallbacks == beforePage.rawFallbacks
+                && afterPage.configWrites == beforePage.configWrites,
+                "page turns with or without marks do not rescan or write settings");
         w.clearSelection();
         w.m_path = originalPath; w.load(); QApplication::processEvents();
         require(removeTreeNoFollow(w.m_root, folder), "remove isolated page fixtures");
@@ -3343,7 +3383,7 @@ public:
         w.m_clipboard.replace({}, w.m_clipboard.isCut()); w.clearSelection();
         testSelection(w);
         testFileDates(w);
-        testSwipeWrap(w);
+        testBrowserIoBudget(w); testSwipeWrap(w);
         testBrightness(w);
         testExtractAndLogging(w);
         testHiddenSystemDirectories(w);

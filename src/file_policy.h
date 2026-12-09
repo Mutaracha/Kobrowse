@@ -13,6 +13,7 @@
 #include <sys/stat.h>
 #include <cerrno>
 #include "file_kind.h"
+#include "io_test_counters.h"
 #include "index_filter.h"
 #include "operation_cancel.h"
 
@@ -23,6 +24,7 @@ inline QFileInfoList browserQtEntries(const QDir &dir, bool showHidden) {
     KobrowseDirBypassScope bypass;
     QDir::Filters filters = QDir::AllEntries | QDir::NoDotAndDotDot | QDir::System;
     if (showHidden) filters |= QDir::Hidden;
+    KOBROWSE_COUNT_IO(qtListings);
     return dir.entryInfoList(filters, QDir::DirsFirst | QDir::Name | QDir::IgnoreCase);
 }
 
@@ -36,6 +38,7 @@ inline bool browserEntryLess(const QFileInfo &a, const QFileInfo &b) {
 inline QFileInfoList completeBrowserEntries(const QDir &dir, const QFileInfoList &qtEntries,
                                            bool showHidden) {
     if (!showHidden) return qtEntries;
+    KOBROWSE_COUNT_IO(rawFallbacks);
     DIR *raw = ::opendir(QFile::encodeName(dir.absolutePath()).constData());
     if (!raw) return qtEntries;
     QFileInfoList entries = qtEntries;

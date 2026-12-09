@@ -101,6 +101,7 @@ inline bool cleanGroupedSettings(QJsonObject &kb, QString (*listFont)()) {
 }
 
 inline bool writeConfigDocument(const QString &jsonPath, const QJsonObject &config) {
+    KOBROWSE_COUNT_IO(configWrites);
     QSaveFile output(jsonPath);
     if (!output.open(QIODevice::WriteOnly)) return false;
     const QByteArray bytes = QJsonDocument(config).toJson(QJsonDocument::Indented);
@@ -119,6 +120,7 @@ inline QVariant configValue(const QJsonObject &config, const QString &key, const
 // Only a genuinely absent file may be initialized; invalid JSON stays intact.
 inline bool Store::readDocument(QJsonObject &out, bool allowMissing) const {
     if (!safeLocalPath(root, json, true)) return false;
+    KOBROWSE_COUNT_IO(configReads);
     QFile f(json);
     if (!f.open(QIODevice::ReadOnly)) {
         if (!allowMissing || QFileInfo(json).exists() || QFileInfo(json).isSymLink()) return false;
