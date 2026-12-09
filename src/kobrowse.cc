@@ -1190,7 +1190,9 @@ static bool kimage_open(QWidget *fallbackHost, const QString &root, const QStrin
 }
 
 
-static void kobrowse_open();
+class KobrowseWindow;
+static void kobrowse_open(const std::function<void(KobrowseWindow &)> &afterCreate = {});
+static constexpr int ConfirmLanguageRestart = 14;
 
 // Пункты экрана «Настройки»: ключ kobrowse.json, подпись, тип, шаг, пределы, знаков после запятой
 enum SetType { S_NUM, S_FONT, S_BOOL, S_LANGUAGE };
@@ -2907,6 +2909,22 @@ private:
         if (action == 12 && (page < 1 || page > m_pages.count())) return;
         m_pendingDelete = 0;
         m_confirm->hide(); m_pickerShade->hide();
+        if (action == ConfirmLanguageRestart) {
+            // Preserve work that would normally cause a library-update prompt on close.
+            const bool booksModified = m_booksModified;
+            const bool hideImages = m_openHideImages, hideText = m_openHideText, hideDotfiles = m_openHideDotfiles;
+            if (!close()) return;
+            QTimer::singleShot(0, QCoreApplication::instance(), [=]() {
+                if (g_usbClosingWindows.load() || usbPluggedInViewVisible()) return;
+                kobrowse_open([=](KobrowseWindow &window) {
+                    window.m_booksModified = booksModified;
+                    window.m_openHideImages = hideImages;
+                    window.m_openHideText = hideText;
+                    window.m_openHideDotfiles = hideDotfiles;
+                });
+            });
+            return;
+        }
         if (action == 13) {
             const QString path = m_pendingBookConfirmation;
             m_pendingBookConfirmation.clear();
@@ -4034,7 +4052,10 @@ private:
         klog(u8("settings applied"));
         if (languageChanged) {
             refreshSettings();
-            showMessage(QCoreApplication::translate("KobrowseSettings", "Закройте и снова откройте Kobrowse"));
+            m_pendingDelete = ConfirmLanguageRestart;
+            showConfirmation(QCoreApplication::translate("KobrowseSettings", "Перезапустить Kobrowse для смены языка?"),
+                             QCoreApplication::translate("KobrowseSettings", "Перезапустить"),
+                             QCoreApplication::translate("KobrowseSettings", "Позже"));
         }
         if (screenshotChange >= 0 && g_screenshotRestore.pending())
             showMessage(KobrowseUi::screenshotUnavailable());
@@ -4314,7 +4335,7 @@ static QWidget *koboHostWindow() {
     return host;
 }
 
-static void kobrowse_open() {
+static void kobrowse_open(const std::function<void(KobrowseWindow &)> &afterCreate) {
     if (!enforceMinimumFirmware() || uninstallRequested(u8(KOBROWSE_ROOT))) return;
     if (g_win) {
         g_win->raise();
@@ -4333,6 +4354,7 @@ static void kobrowse_open() {
     setupLifecycleSignals();
     screenTrace("action", "browser", "open");
     g_win = new KobrowseWindow(host);
+    if (afterCreate) afterCreate(*g_win);
     // Hide without destroying the window; restore only after Nickel's sleep,
     // PIN and USB views are gone. Never replace Kobalt's lifecycle hooks.
     attachSleepWindow(g_win.data());

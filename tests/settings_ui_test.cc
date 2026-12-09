@@ -3710,8 +3710,15 @@ public:
         QJsonObject savedLanguage;
         require(configRead(savedLanguage, false) && configValue(savedLanguage, "ui_language").toString() == "en"
                 && w.m_languageChoices[2]->isSelected(), "English selection saves to settings and highlights immediately");
+        require(w.m_confirm->isVisible() && w.m_pendingDelete == ConfirmLanguageRestart,
+                "saving a new language offers an application restart");
+        w.m_confirmNo->click();
+        require(w.isVisible() && !w.m_confirm->isVisible() && configRead(savedLanguage, false)
+                && configValue(savedLanguage, "ui_language").toString() == "en",
+                "Later keeps the current window open and the new language saved");
         w.m_languageChoices[0]->click();
         require(w.m_languageChoices[0]->isSelected(), "Auto can be restored without affecting font settings");
+        w.m_confirmNo->click();
         require(w.m_setLabels[font]->text().contains(QString::fromUtf8(" пт")), "font size includes points");
         w.m_settingsScroll->ensureWidgetVisible(first); QApplication::processEvents();
         first->click(); require(w.m_setVals[family] == w.m_fonts[0] && first->isSelected(), "first filtered font applies immediately");
