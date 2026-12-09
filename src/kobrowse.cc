@@ -87,6 +87,7 @@
 #include "browser_pages.h"
 #include "browser_selection.h"
 #include "browser_menu.h"
+#include "browser_clipboard.h"
 #include "firmware_version.h"
 #include "file_policy.h"
 #include "screenshot_path.h"
@@ -1158,7 +1159,7 @@ static bool kimage_open(QWidget *fallbackHost, const QString &root, const QStrin
     setupLifecycleSignals();
     screenTrace("action", "image-viewer", "open");
     const ImageViewerAppearance appearance = {
-        SCREEN_DPI, GAP, LIST_PX, LIST_DETAIL_PX, SWIPE_PX, SHOW_HIDDEN, LIST_FONT, georgiaFont(), chromeStyle
+        SCREEN_DPI, GAP, LIST_PX, LIST_DETAIL_PX, SWIPE_PX, SHOW_HIDDEN, LIST_FONT, georgiaFont(), avenirFont(), chromeStyle
     };
     const ImageViewerHost services = {
         [](QWidget *viewer) { if (g_imageViewer.data() == viewer) g_imageViewer.clear(); },
@@ -2362,7 +2363,7 @@ private:
         context.restorePicker = m_restoreFolderPicker;
         context.pendingRescan = !m_pendingRescanBook.isEmpty();
         context.pendingText = !m_pendingOpenAsText.isEmpty();
-        context.clipboard = !m_clip.isEmpty();
+        context.clipboard = !m_clipboard.isEmpty();
         if (context.restorePicker) {
             context.writable = safeLocalPath(m_root, m_path)
                 && writableLocalDirectory(m_root, m_path, ALLOW_ADDS, m_allowKobo) && !trash;
@@ -2453,8 +2454,7 @@ private:
                 self->m_booksModified = true;
             }
             klog(u8("rename complete"));
-            for (int i = 0; i < self->m_clip.size(); ++i)
-                if (pathWithin(self->m_clip[i], source)) self->m_clip[i] = dest + self->m_clip[i].mid(source.size());
+            self->m_clipboard.renameTree(source, dest);
             self->m_selection.clear(); self->load();
             self->showMessage(error.isEmpty() ? u8("Переименовано: ") + name : error);
             return QString();
@@ -2512,16 +2512,10 @@ private:
             list << p;
         }
         const bool skipped = list.size() < m_selection.size();
-        m_clip = list;
-        m_clipCut = cut;
+        m_clipboard.replace(list, cut);
         m_selection.clear();
         load();
         if (skipped) showMessage(u8("Ссылки и защищённые пути пропущены"));
-    }
-
-    void removeClipboardTree(const QString &path) {
-        for (int i = m_clip.size() - 1; i >= 0; --i)
-            if (pathWithin(m_clip[i], path)) m_clip.removeAt(i);
     }
 
     void showOperationDetail(const QString &text) {
@@ -2556,20 +2550,20 @@ private:
     PasteRequest pasteRequest() const {
         PasteRequest request;
         request.root = m_root; request.trash = m_trash; request.directory = m_path;
-        request.sources = m_clip; request.cut = m_clipCut;
+        request.sources = m_clipboard.paths(); request.cut = m_clipboard.isCut();
         request.allowAdds = ALLOW_ADDS; request.allowKobo = m_allowKobo;
         request.hook = m_pasteHook;
         return request;
     }
     void startPaste() {
-        if (m_busy || m_clip.isEmpty() || m_paste || m_zip || m_zipExtract) return;
+        if (m_busy || m_clipboard.isEmpty() || m_paste || m_zip || m_zipExtract) return;
         // Kobalt мог загрузиться позже нас и занять символ canSuspend.
         ensureStandbyHook();
         if (inTrashView() || !safeLocalPath(m_root, m_path)
             || !writableLocalDirectory(m_root, m_path, ALLOW_ADDS, m_allowKobo)) {
             clearSelection(); showMessage(u8("Сюда вставлять нельзя")); return;
         }
-        if (m_clipCut) {
+        if (m_clipboard.isCut()) {
             // Перемещение внутри тома — один rename на элемент, поэтому это не
             // длительная операция: ни экрана работы, ни отмены, ни удержания
             // standby ему не нужно. Копии на другой том здесь нет: такой
@@ -2634,17 +2628,17 @@ private:
         }
     }
     void applyPasteOutcome(const PasteOutcome &out) {
-        if (m_clipCut) m_clip = out.remaining;
+        m_clipboard.finishPaste(out.remaining);
         if (out.affectedBooks) m_booksModified = true;
         klog(u8("paste %1: completed=%2 failed=%3 cancelled=%4 suspended=%5")
-             .arg(m_clipCut ? u8("move") : u8("copy")).arg(out.done).arg(out.failed)
+             .arg(m_clipboard.isCut() ? u8("move") : u8("copy")).arg(out.done).arg(out.failed)
              .arg(out.cancelled ? 1 : 0).arg(out.suspended ? 1 : 0));
         // Общий журнал отладки хранит только агрегатные счётчики без имён,
         // а ошибки и срывы безусловно пишутся в отдельный errors.log.
         if (!out.errorLog.isEmpty()) errlog(out.errorLog);
         if (out.suspended)
             errlog(u8("paste %1 suspended during operation: completed=%2 failed=%3")
-                   .arg(m_clipCut ? u8("move") : u8("copy")).arg(out.done).arg(out.failed));
+                   .arg(m_clipboard.isCut() ? u8("move") : u8("copy")).arg(out.done).arg(out.failed));
         clearSelection(); load();
         if (!out.detail.isEmpty()) m_operationDetail = out.detail;
         if (out.suspended) {
@@ -2809,7 +2803,7 @@ private:
             restoredPaths << restoredPath;
             if (!m_booksModified && pathContainsBookFiles(m_root, restoredPath))
                 m_booksModified = true;
-            removeClipboardTree(path);
+            m_clipboard.removeTree(path);
             if (!warning.isEmpty()) warnings = warnings.isEmpty() ? warning : warnings + u8("; ") + warning;
         }
         m_restoreFolderPicker = false; m_restorePendingPaths.clear();
@@ -3019,7 +3013,7 @@ private:
             }
             if (affectsBooks) m_booksModified = true;
             if (QFileInfo(path).absolutePath() == m_trash) removeTrashEntryMetadata(m_root, m_trash, path);
-            removeClipboardTree(path);
+            m_clipboard.removeTree(path);
             m_selection.remove(path);
         }
         bool metadataClean = true;
@@ -3063,7 +3057,7 @@ private:
                 errorDetails << (src + u8(": ") + error);
             } else {
                 if (affectsBooks) m_booksModified = true;
-                removeClipboardTree(src);
+                m_clipboard.removeTree(src);
                 if (wrapped) ++wrappedCount;
                 if (!warning.isEmpty()) warningSummary = warningSummary.isEmpty() ? warning : warningSummary + u8("; ") + warning;
             }
@@ -4072,8 +4066,7 @@ private:
     QElapsedTimer m_press;
     QFont         m_bold;
     BrowserSelection m_selection;
-    QStringList   m_clip;            // буфер: пути для вставки
-    bool          m_clipCut = false; // буфер «вырезан» (перенос) или «скопирован»
+    BrowserClipboard m_clipboard;
     QTreeWidget  *m_list = nullptr;
     QWidget *m_pathHeader = nullptr;
     BrowserColumnHeader *m_columnHeader = nullptr;

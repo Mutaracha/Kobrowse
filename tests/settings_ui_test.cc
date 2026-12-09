@@ -1190,7 +1190,9 @@ class SettingsUiTest {
                     && !g_imageViewer->isTopBarVisible()
                     && g_imageViewer->m_titleLabel != nullptr
                     && g_imageViewer->m_titleLabel->font().family() == QString::fromUtf8("Georgia")
-                    && g_imageViewer->m_titleLabel->text().startsWith(QString::fromUtf8("1 / 3"))
+                    && g_imageViewer->m_counterLabel->text().startsWith(QString::fromUtf8("1 / 3"))
+                    && g_imageViewer->m_counterLabel->font().family() == avenirFont().family()
+                    && g_imageViewer->m_counterLabel->font().pixelSize() == g_imageViewer->m_titleLabel->font().pixelSize() - ptToPx(1)
                     && g_imageViewer->m_fileName == QString::fromUtf8("searchable-cover.png")
                     && g_imageViewer->m_closeBtn != nullptr
                     && g_imageViewer->m_closeBtn->objectName() == QString::fromUtf8("closeImageViewer")
@@ -1224,7 +1226,7 @@ class SettingsUiTest {
             };
             swipeImage(-(SWIPE_PX + 10), true);
             require(g_imageViewer->m_path == nextImage && g_imageViewer->isTopBarVisible()
-                    && g_imageViewer->m_titleLabel->text().startsWith(QString::fromUtf8("3 / 3")),
+                    && g_imageViewer->m_counterLabel->text().startsWith(QString::fromUtf8("3 / 3")),
                     "left swipe loads neighbor and updates counter without toggling the top bar");
             swipeImage(-(SWIPE_PX + 10));
             require(g_imageViewer->m_path == nextImage, "last image does not wrap");
@@ -1582,8 +1584,7 @@ class SettingsUiTest {
         const QString txtPath = workDir + "/plain-note.txt";
         QFile txtFile(txtPath);
         require(txtFile.open(QIODevice::WriteOnly), "create plain txt"); txtFile.write("hi"); txtFile.close();
-        browser1->m_clip = QStringList() << txtPath;
-        browser1->m_clipCut = false;
+        browser1->m_clipboard.replace(QStringList() << txtPath, false);
         browser1->m_path = destDir;
         browser1->pasteWork();
         require(!browser1->m_booksModified, "copying .txt leaves m_booksModified false");
@@ -1604,8 +1605,7 @@ class SettingsUiTest {
         browser2->resize(768, 1024);
         browser2->show();
         QApplication::processEvents();
-        browser2->m_clip = QStringList() << bookPath;
-        browser2->m_clipCut = false;
+        browser2->m_clipboard.replace(QStringList() << bookPath, false);
         browser2->pasteWork();
         require(browser2->m_booksModified, "copying .epub sets m_booksModified true");
         QPointer<KobrowseWindow> guard2(browser2);
@@ -2098,7 +2098,7 @@ class SettingsUiTest {
         big.close();
         w.m_path = folder; w.load();
         w.show(); QApplication::processEvents();
-        w.m_clip = QStringList() << source; w.m_clipCut = false;
+        w.m_clipboard.replace(QStringList() << source, false);
         w.m_pasteHook = slowChunkHook;
         w.startPaste();
         require(w.m_busy && w.m_paste && !w.m_workTimer.isActive(), "paste starts without a ten-second delay");
@@ -2129,13 +2129,13 @@ class SettingsUiTest {
                 "user cancellation reports concise message");
         require(!w.m_operationInfo->isVisible(),
                 "user cancellation does not pop up technical path warnings");
-        require(w.m_clip == (QStringList() << source), "cancelled copy keeps the clipboard");
+        require(w.m_clipboard.paths() == (QStringList() << source), "cancelled copy keeps the clipboard");
         w.requestPasteCancel();
         require(!w.m_busy && w.m_paste.isNull(), "cancel request after completion does nothing");
 
         // Запоздалое касание под уже убранной кнопкой не должно открыть строку:
         // палец опускается во время работы, пакет завершается, палец поднимается.
-        w.m_clip = QStringList() << source; w.m_clipCut = false;
+        w.m_clipboard.replace(QStringList() << source, false);
         w.m_pasteHook = slowChunkHook;
         w.startPaste();
         QApplication::processEvents();
@@ -2152,7 +2152,7 @@ class SettingsUiTest {
         QFile::remove(folder + "/cancel-source (1).bin");
         QFile::remove(source);
         require(QDir().rmdir(folder), "cancel fixtures removed");
-        w.m_path = w.m_root; w.m_clip.clear(); w.m_clipCut = false; w.clearSelection(); w.load();
+        w.m_path = w.m_root; w.m_clipboard.replace({}, false); w.clearSelection(); w.load();
         require(w.m_pasteHook == nullptr && !w.m_busy && w.m_paste.isNull(), "cancel test leaves no running work");
     }
     // USB не должен ждать окончания записи: пакет просят остановиться в первой
@@ -2169,7 +2169,7 @@ class SettingsUiTest {
                 "usb source fixture");
         big.close();
         browser->m_path = folder; browser->load();
-        browser->m_clip = QStringList() << source; browser->m_clipCut = false;
+        browser->m_clipboard.replace(QStringList() << source, false);
         QSemaphore entered, release;
         chunkEnteredSlot() = &entered; chunkReleaseSlot() = &release;
         browser->m_pasteHook = gatedChunkHook;
@@ -2219,7 +2219,7 @@ class SettingsUiTest {
                 "sleep source fixture");
         big.close();
         browser->m_path = folder; browser->load();
-        browser->m_clip = QStringList() << source; browser->m_clipCut = false;
+        browser->m_clipboard.replace(QStringList() << source, false);
         QSemaphore entered, release;
         chunkEnteredSlot() = &entered; chunkReleaseSlot() = &release;
         browser->m_pasteHook = gatedChunkHook;
@@ -2266,7 +2266,7 @@ class SettingsUiTest {
                 "after-usb fixture");
         big.close();
         first->m_path = folder; first->load();
-        first->m_clip = QStringList() << source; first->m_clipCut = false;
+        first->m_clipboard.replace(QStringList() << source, false);
         first->m_pasteHook = slowChunkHook;
         first->startPaste();
         for (int i = 0; i < 500 && PasteRunner::activeJobs() == 0; ++i) QThread::msleep(1);
@@ -2285,7 +2285,7 @@ class SettingsUiTest {
         KobrowseWindow *second = new KobrowseWindow(&host); g_win = second; second->show();
         QPointer<KobrowseWindow> secondGuard(second);
         second->m_path = folder; second->load();
-        second->m_clip = QStringList() << source; second->m_clipCut = false;
+        second->m_clipboard.replace(QStringList() << source, false);
         second->startPaste();
         finishWork(*second);
         require(QFileInfo(folder + "/after-usb-source.bin").isFile(), "later paste copies normally");
@@ -2565,16 +2565,16 @@ class SettingsUiTest {
         QFile sourceFile(source); require(sourceFile.open(QIODevice::WriteOnly) && sourceFile.write("source") == 6, "operation source"); sourceFile.close();
         QFile selectedFile(selected); require(selectedFile.open(QIODevice::WriteOnly), "operation selection"); selectedFile.close();
         w.m_path = w.m_root; w.load();
-        w.m_clip = QStringList() << source; w.m_clipCut = false;
+        w.m_clipboard.replace(QStringList() << source, false);
         w.m_selection.add(selected);
         w.runMenuAction(BrowserMenu::ActPaste);
         require(w.m_workText->text().contains(QString::fromUtf8("Копирование")), "copy progress distinguished");
         finishWork(w);
         require(w.m_selection.isEmpty() && w.m_selection.ordered().isEmpty(), "paste from selected item clears selection");
         require(QFileInfo(w.m_root + "/operation-source (1).txt").isFile() && QFileInfo(source).isFile()
-                && w.m_clip == (QStringList() << source), "copy preserves source and clipboard");
+                && w.m_clipboard.paths() == (QStringList() << source), "copy preserves source and clipboard");
         require(w.m_footerNotice->text().contains(QString::fromUtf8("Скопировано")), "copy success reported");
-        w.m_clip = QStringList() << (w.m_root + "/missing-source") << source;
+        w.m_clipboard.replace(QStringList() << (w.m_root + "/missing-source") << source, w.m_clipboard.isCut());
         w.m_selection.add(selected);
         w.runMenuAction(BrowserMenu::ActPaste); finishWork(w);
         require(w.m_selection.isEmpty() && QFileInfo(w.m_root + "/operation-source (2).txt").isFile()
@@ -2586,7 +2586,7 @@ class SettingsUiTest {
         // Завершённый ранее поток копирования освобождается отложенно.
         QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
         const int runnersBeforeMove = PasteRunner::activeJobs();
-        w.m_clip = QStringList() << source; w.m_clipCut = true;
+        w.m_clipboard.replace(QStringList() << source, true);
         w.m_selection.add(selected);
         w.runMenuAction(BrowserMenu::ActPaste);
         // Перемещение — это переименование: экрана работы, отмены и потока нет.
@@ -2594,27 +2594,27 @@ class SettingsUiTest {
         require(!w.m_busy && !w.m_workOverlay->isVisible() && w.m_paste.isNull()
                 && PasteRunner::activeJobs() == runnersBeforeMove,
                 "move completes at once without cancel UI");
-        require(w.m_selection.isEmpty() && w.m_clip.isEmpty() && QFileInfo(source).exists()
+        require(w.m_selection.isEmpty() && w.m_clipboard.isEmpty() && QFileInfo(source).exists()
                 && w.m_footerNotice->text().contains(QString::fromUtf8("Уже в этой папке")), "cut to same directory is safe and reports no-op");
         const QString missing = w.m_root + "/unavailable-cut";
-        w.m_clip = QStringList() << missing; w.m_clipCut = true;
+        w.m_clipboard.replace(QStringList() << missing, true);
         w.m_selection.add(selected);
         w.runMenuAction(BrowserMenu::ActPaste);
         require(!w.m_busy && w.m_paste.isNull() && PasteRunner::activeJobs() == runnersBeforeMove,
                 "failed move also stays synchronous");
-        require(w.m_selection.isEmpty() && w.m_clip == (QStringList() << missing)
+        require(w.m_selection.isEmpty() && w.m_clipboard.paths() == (QStringList() << missing)
                 && w.m_footerNotice->text().contains(QString::fromUtf8("Не выполнено")), "failed move retains clipboard for retry and clears selection");
 
         const bool previousTrash = TRASH_ENABLED; TRASH_ENABLED = true;
         require(!QFileInfo(w.m_trash).exists(), "trash initially absent in fixture");
-        w.m_clip = QStringList() << selected;
+        w.m_clipboard.replace(QStringList() << selected, w.m_clipboard.isCut());
         w.m_selection.add(selected);
         w.runMenuAction(BrowserMenu::ActDelete);
         require(w.m_workText->text().contains(QString::fromUtf8("Удаление в корзину")), "trash deletion progress distinguished");
         finishWork(w);
         const QStringList contents = QDir(w.m_trash).entryList(QDir::Files | QDir::NoDotAndDotDot);
         require(contents.size() == 1 && QRegExp("operation-selected_[0-9a-f]{5}\\.txt").exactMatch(contents.first()), "missing trash created and cryptographic tail stored");
-        require(!QFileInfo(selected).exists() && w.m_clip.isEmpty() && w.m_selection.isEmpty()
+        require(!QFileInfo(selected).exists() && w.m_clipboard.isEmpty() && w.m_selection.isEmpty()
                 && w.m_footerNotice->text().contains(QString::fromUtf8("Удалено в корзину")), "trash success and clipboard cleanup");
         const QString regularTrashPath = w.m_trash + "/" + contents.first();
         require(QFile::remove(regularTrashPath)
@@ -2648,7 +2648,7 @@ class SettingsUiTest {
         const QString dir = w.m_root + "/delete-dir";
         require(QDir().mkdir(dir), "delete directory fixture");
         QFile child(dir + "/child"); require(child.open(QIODevice::WriteOnly), "delete child fixture"); child.close();
-        w.m_clip = QStringList() << (dir + "/child"); w.m_clipCut = false;
+        w.m_clipboard.replace(QStringList() << (dir + "/child"), false);
         TRASH_ENABLED = false; w.m_selection.add(dir);
         w.runMenuAction(BrowserMenu::ActDelete); require(w.m_confirm->isVisible(), "permanent delete asks confirmation");
         w.findChild<QPushButton *>("confirmNo")->click();
@@ -2657,7 +2657,7 @@ class SettingsUiTest {
         w.findChild<QPushButton *>("confirmYes")->click();
         require(w.m_workText->text().contains(QString::fromUtf8("Удаление файлов")), "permanent deletion progress distinguished");
         finishWork(w);
-        require(!QFileInfo(dir).exists() && w.m_clip.isEmpty() && w.m_selection.isEmpty(), "delete removes stale clipboard descendants");
+        require(!QFileInfo(dir).exists() && w.m_clipboard.isEmpty() && w.m_selection.isEmpty(), "delete removes stale clipboard descendants");
 
         w.m_selection.add(source);
         w.runMenuAction(BrowserMenu::ActZip);
@@ -2669,7 +2669,7 @@ class SettingsUiTest {
         TRASH_ENABLED = previousTrash;
         require(QFile::remove(source) && QFile::remove(w.m_root + "/operation-source (1).txt")
                 && QFile::remove(w.m_root + "/operation-source (2).txt"), "remove operation fixtures");
-        w.m_clip.clear(); w.clearSelection(); w.load();
+        w.m_clipboard.replace({}, w.m_clipboard.isCut()); w.clearSelection(); w.load();
     }
     static void testExtractAndLogging(KobrowseWindow &w) {
         const QString system = w.m_root + "/.kobo";
@@ -2743,7 +2743,7 @@ class SettingsUiTest {
         const QString privateName = QString::fromUtf8("sensitive-name-marker-72e39.txt");
         const QString privatePath = w.m_root + "/" + privateName;
         w.m_path = w.m_root; w.load();
-        w.m_clip = QStringList() << privatePath; w.m_clipCut = true;
+        w.m_clipboard.replace(QStringList() << privatePath, true);
         w.startPaste();
         require(w.m_operationInfo->isVisible()
                 && w.m_operationInfo->toPlainText().contains(privateName)
@@ -2759,7 +2759,7 @@ class SettingsUiTest {
                 && errLogFile.readAll().contains(privatePath.toUtf8()),
                 "separate error log records full technical path");
         errLogFile.close();
-        w.m_clip.clear(); w.m_clipCut = false; w.m_operationInfo->hide(); w.load();
+        w.m_clipboard.replace({}, false); w.m_operationInfo->hide(); w.load();
     }
     static void testBrightness(KobrowseWindow &w) {
         FakeBrightness fake; w.m_brightnessBackend = &fake;
@@ -3229,7 +3229,7 @@ public:
             && !(w.m_actions->topLevelItem(7)->flags() & Qt::ItemIsEnabled)
             && w.m_actions->topLevelItem(8)->data(0, Qt::UserRole).toInt() == BrowserMenu::ActZip,
             "Сделать домашней sits at very top with separator, followed by create folder/file and selected actions");
-        w.m_clip = QStringList() << (w.m_root + "/.adds/archive-source"); w.updateActions();
+        w.m_clipboard.replace(QStringList() << (w.m_root + "/.adds/archive-source"), w.m_clipboard.isCut()); w.updateActions();
         require(w.m_actions->topLevelItem(0)->data(0, Qt::UserRole).toInt() == BrowserMenu::ActHome
             && !(w.m_actions->topLevelItem(1)->flags() & Qt::ItemIsEnabled)
             && w.m_actions->topLevelItem(2)->data(0, Qt::UserRole).toInt() == BrowserMenu::ActMkdir
@@ -3246,7 +3246,7 @@ public:
         require(w.m_actions->topLevelItem(0)->data(0, Qt::UserRole).toInt() == BrowserMenu::ActCut,
             "protected current directory does not offer create folder or create text file");
         w.m_path = w.m_root;
-        w.m_clip.clear(); w.clearSelection();
+        w.m_clipboard.replace({}, w.m_clipboard.isCut()); w.clearSelection();
         testSelection(w);
         testFileDates(w);
         testSwipeWrap(w);
@@ -3262,7 +3262,7 @@ public:
         require(outsideClip.open(QIODevice::WriteOnly) && outsideClip.write("outside") == 7,
                 "outside clipboard fixture");
         outsideClip.close();
-        w.m_clip = QStringList() << outsideClipFile; w.m_clipCut = false;
+        w.m_clipboard.replace(QStringList() << outsideClipFile, false);
         w.openTrash(); QApplication::processEvents();
         require(w.m_emptyTrashButton->isVisible(), "empty trash button appears in trash");
         const QString trashBook = w.m_trash + "/trashed-book.epub";
@@ -3318,11 +3318,11 @@ public:
         require(hasRestore && hasDelete && hasInfo && !hasForbiddenInTrash,
                 "trash context menu hides cut, copy, paste, zip, rename, mkdir, and home");
         w.toClipboard(false);
-        require(w.m_clip == (QStringList() << outsideClipFile),
+        require(w.m_clipboard.paths() == (QStringList() << outsideClipFile),
                 "copy from trash is refused and preserves existing clipboard");
         w.m_selection.add(trashBook);
         w.toClipboard(true);
-        require(w.m_clip == (QStringList() << outsideClipFile),
+        require(w.m_clipboard.paths() == (QStringList() << outsideClipFile),
                 "cut from trash is refused and preserves existing clipboard");
         w.pasteWork();
         require(!QFileInfo(w.m_trash + "/outside-clip-source.txt").exists()
@@ -3347,7 +3347,7 @@ public:
                 "pasting into nested trash folder is blocked");
         w.onItem(parentRow);
         require(w.m_path == w.m_trash, "parent row inside nested trash folder navigates back to trash root");
-        w.m_clip.clear();
+        w.m_clipboard.replace({}, w.m_clipboard.isCut());
         require(QFile::remove(outsideClipFile) && QFile::remove(trashBook) && QFile::remove(trashZip)
                 && removeTreeNoFollow(w.m_root, trashNestedDir),
                 "remove trash isolation fixtures");
@@ -3724,9 +3724,9 @@ public:
         require(QFileInfo(homeFile).exists(), "font reset preserves home");
         w.setSettingsTab(0); w.stepSetting(hidden, 1); require(!SHOW_HIDDEN, "hidden toggle applied");
         const QString path = w.m_root + "/.adds"; w.m_path = path;
-        w.m_clip = QStringList() << (w.m_root + "/.adds/archive-source");
+        w.m_clipboard.replace(QStringList() << (w.m_root + "/.adds/archive-source"), w.m_clipboard.isCut());
         close->click(); QApplication::processEvents();
-        require(w.isVisible() && !w.m_settings->isVisible() && w.m_path == path && w.m_clip.size() == 1, "close retains folder and clipboard");
+        require(w.isVisible() && !w.m_settings->isVisible() && w.m_path == path && w.m_clipboard.paths().size() == 1, "close retains folder and clipboard");
         w.showSettings(true); require(w.m_setVals[adds] == "1" && w.m_setVals[hidden] == "0" && w.m_setVals[books] == "0"
                 && !w.m_switches[books]->isChecked(), "saved values and open_books switch state persist");
         const char *savedIni = KOBROWSE_JSON; const QByteArray badIni = (w.m_root + "/.adds/no-such/config").toUtf8();

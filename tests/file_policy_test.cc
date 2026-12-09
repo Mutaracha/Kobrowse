@@ -1,3 +1,4 @@
+#include "../src/browser_clipboard.h"
 #include "../src/browser_pages.h"
 #include "../src/browser_selection.h"
 #include "../src/browser_listing.h"
@@ -86,6 +87,23 @@ static void writeFile(const QString &path, const QByteArray &data) {
     require(f.open(QIODevice::WriteOnly), "create fixture");
     require(f.write(data) == data.size(), "write fixture");
 }
+static void testBrowserClipboard() {
+    const QStringList source = QStringList() << "/root/old" << "/root/old/child" << "/root/older";
+    BrowserClipboard clipboard;
+    clipboard.replace(source, false);
+    clipboard.finishPaste({});
+    require(clipboard.paths() == source, "copy retains all clipboard paths after paste");
+    clipboard.renameTree("/root/old", "/root/new");
+    require(clipboard.paths() == (QStringList() << "/root/new" << "/root/new/child" << "/root/older"),
+            "rename updates the subtree without matching sibling prefixes");
+    clipboard.removeTree("/root/new");
+    require(clipboard.paths() == (QStringList() << "/root/older"), "removing a subtree retains unrelated paths");
+    clipboard.replace(source, true);
+    clipboard.finishPaste(QStringList() << "/root/older");
+    require(clipboard.isCut() && clipboard.paths() == (QStringList() << "/root/older"),
+            "cut paste keeps only remaining paths for a retry");
+}
+
 static void testBrowserNavigationState() {
     BrowserPages pages;
     pages.rebuild({3, 3, 3, 3, 3}, 6);
@@ -207,6 +225,7 @@ int main(int argc, char **argv) {
     testScreenshotRestore();
     testBrowserListing();
     testBrowserNavigationState();
+    testBrowserClipboard();
     QCoreApplication app(argc, argv);
     testTrashViewState();
     birthFixtureMode = 0;

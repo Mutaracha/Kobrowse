@@ -18,7 +18,7 @@ struct ImageViewerAppearance {
     int gap, listPx, listDetailPx, swipePx;
     bool showHidden;
     QString listFont;
-    QFont titleFont;
+    QFont titleFont, counterFont;
     ChromeStyleProvider chromeStyle;
 };
 
@@ -64,7 +64,14 @@ public:
         topRow->setContentsMargins(textInset, vPad, qMax(8, m_appearance.gap), vPad);
         topRow->setSpacing(8);
 
-        m_titleLabel = new PlainLabel(m_fileName, m_topBar);
+        auto *caption = new QWidget(m_topBar);
+        auto *captionRow = new QHBoxLayout(caption);
+        captionRow->setContentsMargins(0, 0, 0, 0);
+        captionRow->setSpacing(0);
+        m_counterLabel = new PlainLabel(QString(), caption);
+        m_counterLabel->setObjectName(QString::fromUtf8("imageViewerCounter"));
+        captionRow->addWidget(m_counterLabel, 0, Qt::AlignVCenter);
+        m_titleLabel = new PlainLabel(m_fileName, caption);
         m_titleLabel->setObjectName(QString::fromUtf8("imageViewerTitle"));
         QFont titleFont = m_appearance.titleFont;
         titleFont.setPixelSize(qMax(16, qRound(m_appearance.listPx * .9)));
@@ -74,7 +81,12 @@ public:
         titleFont.setBold(false);
         m_titleLabel->setFont(titleFont);
         m_titleLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-        topRow->addWidget(m_titleLabel, 1, Qt::AlignVCenter);
+        QFont counterFont = m_appearance.counterFont;
+        counterFont.setPixelSize(qMax(1, titleFont.pixelSize() - qMax(1, qRound(m_appearance.dpi / 72.0))));
+        counterFont.setBold(false);
+        m_counterLabel->setFont(counterFont);
+        captionRow->addWidget(m_titleLabel, 1, Qt::AlignVCenter);
+        topRow->addWidget(caption, 1, Qt::AlignVCenter);
 
         const auto addRotation = [&](int degrees, Icon icon, const QString &name) {
             auto *button = new ChromeControl(icon, QString(), m_topBar, m_appearance.chromeStyle);
@@ -276,7 +288,9 @@ private:
             const int avail = qMax(80, width() - 4 * m_closeBtn->width() - m_appearance.gap * 4 - 56);
             const QFontMetrics fm(m_titleLabel->font());
             const QString prefix = QString::fromUtf8("%1 / %2  ·  ").arg(m_imageIndex + 1).arg(m_images.size());
-            m_titleLabel->setText(prefix + fm.elidedText(m_fileName, Qt::ElideMiddle, qMax(0, avail - fm.width(prefix))));
+            m_counterLabel->setText(prefix);
+            m_titleLabel->setText(fm.elidedText(m_fileName, Qt::ElideMiddle,
+                qMax(0, avail - QFontMetrics(m_counterLabel->font()).width(prefix))));
         }
     }
 
@@ -471,7 +485,7 @@ private:
     QSize m_cachedSize;
     int m_barHeight = 72;
     QWidget *m_topBar = nullptr;
-    PlainLabel *m_titleLabel = nullptr;
+    PlainLabel *m_titleLabel = nullptr, *m_counterLabel = nullptr;
     ChromeControl *m_closeBtn = nullptr;
     QPoint m_pressPos;
     bool m_touchActive = false;
