@@ -85,6 +85,15 @@ public:
         counterFont.setPixelSize(qMax(1, titleFont.pixelSize() - qMax(1, qRound(m_appearance.dpi / 72.0))));
         counterFont.setBold(false);
         m_counterLabel->setFont(counterFont);
+        // Center the caption as one line and share a baseline across the two fonts.
+        const QFontMetrics titleMetrics(titleFont), counterMetrics(counterFont);
+        const int baseline = qMax(titleMetrics.ascent(), counterMetrics.ascent());
+        const int lineHeight = baseline + qMax(titleMetrics.height() - titleMetrics.ascent(),
+                                               counterMetrics.height() - counterMetrics.ascent());
+        for (auto *label : {m_counterLabel, m_titleLabel}) {
+            label->setFixedHeight(lineHeight);
+            label->setTextBaseline(baseline);
+        }
         captionRow->addWidget(m_titleLabel, 1, Qt::AlignVCenter);
         topRow->addWidget(caption, 1, Qt::AlignVCenter);
 

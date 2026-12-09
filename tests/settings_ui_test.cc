@@ -1209,6 +1209,11 @@ class SettingsUiTest {
             };
             tapViewer(centerGlobal);
             require(g_imageViewer->isTopBarVisible(), "center tap reveals menu");
+            const auto baselineY = [](PlainLabel *label) {
+                return label->mapToGlobal(QPoint(0, label->textBaseline())).y();
+            };
+            require(baselineY(g_imageViewer->m_counterLabel) == baselineY(g_imageViewer->m_titleLabel),
+                    "Avenir counter and filename share a baseline in the visible top bar");
             tapViewer(centerGlobal);
             require(!g_imageViewer->isTopBarVisible() && qFuzzyCompare(g_imageViewer->m_zoom, 1.0), "second center tap hides menu without zooming");
             tapViewer(chromeGlobal);

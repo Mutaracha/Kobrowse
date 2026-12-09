@@ -251,6 +251,11 @@ private:
 class PlainLabel : public QLabel {
 public:
     explicit PlainLabel(const QString &t, QWidget *parent = nullptr) : QLabel(t, parent) {}
+    void setTextBaseline(int baseline) { m_baseline = baseline; update(); }
+    int textBaseline() const {
+        const QFontMetrics fm(font());
+        return m_baseline >= 0 ? m_baseline : (height() - fm.height()) / 2 + fm.ascent();
+    }
 protected:
     void paintEvent(QPaintEvent *) override {
         QPainter p(this);
@@ -259,7 +264,7 @@ protected:
         p.setFont(f);
         const QFontMetrics fm(f);
         const QString t = text();
-        const int y = (height() - fm.height()) / 2 + fm.ascent();
+        const int y = textBaseline();
         int x = 0;
         for (int i = 0; i < t.size(); ++i) {
             const QString ch(t.at(i));
@@ -267,6 +272,8 @@ protected:
             x += fm.width(ch);
         }
     }
+private:
+    int m_baseline = -1;
 };
 
 
