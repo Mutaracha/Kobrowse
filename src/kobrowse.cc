@@ -4031,7 +4031,8 @@ static int kobrowse_init() {
         if (g_screenshotConfigPending && !usbPluggedInViewVisible()) {
             g_screenshotConfigPending = false;
             QJsonObject config;
-            if (!g_screenshotRestore.requested() && configRead(config, true)
+            // Startup restoration only consumes the setting; do not normalize JSON in the background.
+            if (!g_screenshotRestore.requested() && configRead(config, false)
                 && configOptionEnabledDefault(config, u8("archive_screenshots"), false)) {
                 g_screenshotRestore.configure(true);
             }

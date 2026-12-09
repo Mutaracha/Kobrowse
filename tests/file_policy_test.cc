@@ -43,18 +43,21 @@ static void testScreenshotRestore() {
     using Restore = ScreenshotRestore<FakeRestoreClock>;
     Restore restore;
     bool usb = false, success = true, lastEnabled = false;
-    int calls = 0;
+    int calls = 0, usbChecks = 0;
     const auto tick = [&](int ms, bool hook = true) {
         FakeRestoreClock::now += ms;
-        return restore.poll(hook, [&]() { return usb; }, [&](bool enabled) {
+        return restore.poll(hook, [&]() { ++usbChecks; return usb; }, [&](bool enabled) {
             ++calls; lastEnabled = enabled; return success;
         });
     };
     restore.queue();
     require(!restore.pending() && !restore.redirecting(), "disabled archive ignores a restore request");
+    for (int i = 0; i < 20; ++i) require(tick(700) == Restore::Result::Idle, "disabled restore remains idle");
+    require(usbChecks == 0 && calls == 0, "idle recovery does not query Nickel or apply settings");
     restore.configure(true);
     require(restore.pending() && !restore.redirecting(), "configured archive waits for native restoration");
     tick(3000, false);
+    require(usbChecks == 0, "missing screenshot hook does not query Nickel");
     tick(1); tick(1);
     usb = true;
     tick(1);
