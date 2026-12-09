@@ -72,10 +72,21 @@ inline int openTrashMetadataDirectory(const QString &root, const QString &trash,
     return metadataFd;
 }
 
+#ifdef KOBROWSE_FILE_FAILURE_TEST
+inline ssize_t (*&trashMetadataWriteHook())(int, const void *, size_t) {
+    static ssize_t (*hook)(int, const void *, size_t) = nullptr;
+    return hook;
+}
+#endif
 inline bool trashMetadataWriteAll(int fd, const QByteArray &data) {
     qint64 written = 0;
     while (written < data.size()) {
-        const ssize_t n = ::write(fd, data.constData() + written, size_t(data.size() - written));
+#ifdef KOBROWSE_FILE_FAILURE_TEST
+        const auto writeBytes = trashMetadataWriteHook() ? trashMetadataWriteHook() : ::write;
+#else
+        const auto writeBytes = ::write;
+#endif
+        const ssize_t n = writeBytes(fd, data.constData() + written, size_t(data.size() - written));
         if (n < 0 && errno == EINTR) continue;
         if (n <= 0) return false;
         written += n;

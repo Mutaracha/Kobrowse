@@ -1,3 +1,4 @@
+#define KOBROWSE_FILE_FAILURE_TEST
 #include "../src/browser_commands.h"
 #include "../src/browser_clipboard.h"
 #include "../src/browser_pages.h"
@@ -635,6 +636,28 @@ int main(int argc, char **argv) {
     }
     QFile bigResult(destDir + "/chunk-success");
     require(bigResult.open(QIODevice::ReadOnly) && bigResult.readAll() == bigBytes, "chunked copy preserves complete contents"); bigResult.close();
+    {
+        const QString first = root + "/write-good", second = root + "/write-enospc";
+        const QByteArray payload(100000, 'd');
+        writeFile(first, "complete"); writeFile(second, payload);
+        PasteRequest batch;
+        batch.root = root; batch.trash = root + "/.kobrowse_trash"; batch.directory = destDir;
+        batch.sources << first << second;
+        copyWriteFailureHook() = [](const QString &source, qint64 offset) {
+            return source.endsWith("/write-enospc") && offset >= 32768;
+        };
+        OperationCancel active;
+        const PasteOutcome result = runPaste(batch, &active);
+        copyWriteFailureHook() = nullptr;
+        QFile original(second), complete(destDir + "/write-good");
+        require(result.done == 1 && result.failed == 1 && !result.cancelled
+                && result.remaining == (QStringList() << second), "ENOSPC reports one completed and one failed item");
+        require(original.open(QIODevice::ReadOnly) && original.readAll() == payload
+                && complete.open(QIODevice::ReadOnly) && complete.readAll() == "complete"
+                && !QFileInfo(destDir + "/write-enospc").exists()
+                && QDir(destDir).entryList(QStringList() << ".kobrowse-copy-*", QDir::Dirs | QDir::Hidden).isEmpty(),
+                "failed staged write preserves source and completed item, removes partial output");
+    }
     // Пакет: отмена посреди второго элемента оставляет первый готовым,
     // недо-копированный элемент не публикуется, буфер сохраняет остаток.
     {

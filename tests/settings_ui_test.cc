@@ -1,5 +1,6 @@
 // Exercise the real settings window against an isolated temporary onboard tree.
 #define KOBROWSE_SETTINGS_TEST
+#define KOBROWSE_FILE_FAILURE_TEST
 #include "../src/search_window.h"
 #include "../src/text_editor_window.h"
 #include "../src/image_viewer_window.h" // independent of the application translation unit
@@ -2649,7 +2650,7 @@ class SettingsUiTest {
         w.m_path = w.m_root; w.clearSelection(); w.load();
     }
 
-    static void testUsbStopsZipExtract() {
+    static void testLifecycleStopsZipExtract(bool sleep) {
         QWidget host; host.resize(768, 1024); host.show();
         KobrowseWindow *browser = new KobrowseWindow(&host); g_win = browser; browser->show();
         QPointer<KobrowseWindow> guard(browser);
@@ -2664,8 +2665,12 @@ class SettingsUiTest {
         QString zipErr;
         require(createZipArchive(browser->m_root, archive, QStringList() << source, zipErr),
                 "create archive for USB extract stop");
+        QFile before(archive);
+        require(before.open(QIODevice::ReadOnly), "read original archive");
+        const QByteArray archiveBytes = before.readAll(); before.close();
         require(QFile::remove(source), "remove original before USB extract stop");
         browser->m_path = folder; browser->load();
+        if (sleep) { initSleepLifecycle(); attachSleepWindow(browser); }
         QSemaphore entered, release;
         chunkEnteredSlot() = &entered; chunkReleaseSlot() = &release;
         browser->m_zipExtractHook = gatedExtractChunkHook;
@@ -2673,17 +2678,30 @@ class SettingsUiTest {
         require(entered.tryAcquire(1, 10000), "zip extract reaches first chunk before USB");
         require(browser->m_zipExtract && !browser->m_zipExtract->cancel()->requested(),
                 "zip extract runs before USB");
-        closeForLifecycle();
+        if (sleep) {
+            require(QMetaObject::invokeMethod(g_sleepLifecycle, "aboutToSleep", Qt::DirectConnection),
+                    "simulate sleep during staged extraction");
+        } else closeForLifecycle();
         require(g_win == browser && browser->m_zipExtract && browser->m_zipExtract->cancel()->requested(),
-                "USB requests running zip extract to stop before closing windows");
+                "lifecycle requests running zip extract to stop");
         release.release();
         chunkEnteredSlot() = nullptr; chunkReleaseSlot() = nullptr;
         finishWork(*browser);
         require(!QFileInfo(source).exists()
                 && QDir(folder).entryList(QStringList() << ".kobrowse-extract-*", QDir::Dirs | QDir::Hidden).isEmpty(),
-                "USB-stopped zip extract publishes nothing and cleans stage");
+                "stopped zip extract publishes nothing and cleans stage");
         QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
-        require(ZipExtractRunner::activeJobs() == 0, "USB-stopped zip extract runner released");
+        require(ZipExtractRunner::activeJobs() == 0, "interrupted zip extract runner released");
+        if (sleep) {
+            require(QMetaObject::invokeMethod(g_sleepLifecycle, "tryRestore", Qt::DirectConnection),
+                    "restore after interrupted extraction");
+            QApplication::processEvents();
+            require(!browser->m_busy && !browser->m_zipExtract && ZipExtractRunner::activeJobs() == 0
+                    && !QFileInfo(source).exists(), "resume does not restart cancelled extraction");
+        }
+        QFile after(archive);
+        require(after.open(QIODevice::ReadOnly) && after.readAll() == archiveBytes, "interruption preserves archive bytes");
+        after.close();
         closeForLifecycle();
         QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
         require(!g_win && guard.isNull(), "USB closes browser after zip extract worker exits");
@@ -2737,6 +2755,25 @@ class SettingsUiTest {
 
         const bool previousTrash = TRASH_ENABLED; TRASH_ENABLED = true;
         require(!QFileInfo(w.m_trash).exists(), "trash initially absent in fixture");
+        QFile failedSource(selected);
+        require(failedSource.open(QIODevice::WriteOnly) && failedSource.write("unique") == 6, "trash failure fixture");
+        failedSource.close();
+        // First write makes a real partial metadata record; the next one fails.
+        static int metadataWrites = 0;
+        metadataWrites = 0;
+        trashMetadataWriteHook() = [](int fd, const void *data, size_t size) -> ssize_t {
+            if (++metadataWrites == 1) return ::write(fd, data, qMin(size, size_t(4)));
+            errno = ENOSPC;
+            return -1;
+        };
+        w.m_selection.add(selected); w.runMenuAction(BrowserMenu::ActDelete); finishWork(w);
+        trashMetadataWriteHook() = nullptr;
+        require(metadataWrites == 2 && failedSource.open(QIODevice::ReadOnly) && failedSource.readAll() == "unique"
+                && QDir(w.m_trash).entryList(QDir::Files | QDir::NoDotAndDotDot).isEmpty()
+                && QDir(trashMetadataDirectoryPath(w.m_trash)).entryList(QDir::Files | QDir::Hidden).isEmpty()
+                && w.m_footerNotice->text().contains(QString::fromUtf8("Не удалено в корзину: 1 из 1")),
+                "metadata write failure retains source, removes partial metadata and reports failure");
+        failedSource.close();
         w.m_clipboard.replace(QStringList() << selected, w.m_clipboard.isCut());
         w.m_selection.add(selected);
         w.runMenuAction(BrowserMenu::ActDelete);
@@ -3287,7 +3324,7 @@ public:
                 "closing rename cancels selection without changing file");
         QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
         require(cancelledForm.isNull(), "cancelled form destroyed"); QFile::remove(renamePath);
-        testFolderIcons(w); testRowSeparators(w); testNames(w); testPathLabel(w); testFooter(w); testOperationDetails(w); testCancellablePaste(w); testUsbStopsPaste(); testSleepStopsPaste(); testPasteAfterUsbClosure(); testCancellableZipCreate(w); testUsbStopsZipCreate(); testSleepStopsZipCreate(); testCancellableZipExtract(w); testUsbStopsZipExtract(); testTouchFeedback(w);
+        testFolderIcons(w); testRowSeparators(w); testNames(w); testPathLabel(w); testFooter(w); testOperationDetails(w); testCancellablePaste(w); testUsbStopsPaste(); testSleepStopsPaste(); testPasteAfterUsbClosure(); testCancellableZipCreate(w); testUsbStopsZipCreate(); testSleepStopsZipCreate(); testCancellableZipExtract(w); testLifecycleStopsZipExtract(false); testLifecycleStopsZipExtract(true); testTouchFeedback(w);
         require(w.m_sortButtons.size() == 3 && w.m_sortButtons[0]->text().contains(QString::fromUtf8("↑")), "default sort header");
         const QPoint sortTap = w.m_sortButtons[1]->mapTo(&w, w.m_sortButtons[1]->rect().center());
         touch(w, QEvent::TouchBegin, sortTap); touch(w, QEvent::TouchEnd, sortTap); QApplication::processEvents();

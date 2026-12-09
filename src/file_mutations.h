@@ -517,6 +517,12 @@ inline void carryFilePermissions(const QString &src, const QString &dst, QString
                              .arg(QString::fromLocal8Bit(std::strerror(code)));
     warning = warning.isEmpty() ? note : warning + QString::fromUtf8("; ") + note;
 }
+#ifdef KOBROWSE_FILE_FAILURE_TEST
+inline bool (*&copyWriteFailureHook())(const QString &, qint64) {
+    static bool (*hook)(const QString &, qint64) = nullptr;
+    return hook;
+}
+#endif
 inline bool copyFileInChunks(const QString &src, const QString &dst, OperationCancel *cancel,
                              QString &error, CopyChunkHook hook) {
     QFile input(src);
@@ -536,7 +542,13 @@ inline bool copyFileInChunks(const QString &src, const QString &dst, OperationCa
         qint64 written = 0;
         while (written < size) {
             if (copyCancelled(cancel, error)) return false;
+#ifdef KOBROWSE_FILE_FAILURE_TEST
+            const auto fail = copyWriteFailureHook();
+            const qint64 n = fail && fail(src, total + written)
+                ? (errno = ENOSPC, qint64(-1)) : output.write(bytes + written, size - written);
+#else
             const qint64 n = output.write(bytes + written, size - written);
+#endif
             if (n <= 0) { error = QCoreApplication::translate("FileOperations", "Ошибка записи файла"); return false; }
             written += n;
         }
