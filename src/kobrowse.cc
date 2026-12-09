@@ -519,10 +519,10 @@ static void errlog(const QString &msg) {
 
 // Размер файла в читаемом виде
 static QString humanSize(qint64 b) {
-    if (b < 1024) return QString::number(b) + u8(" Б");
-    if (b < 1024 * 1024) return QString::number(b / 1024.0, 'f', 1) + u8(" КБ");
-    if (b < 1024LL * 1024 * 1024) return QString::number(b / (1024.0 * 1024.0), 'f', 1) + u8(" МБ");
-    return QString::number(b / (1024.0 * 1024.0 * 1024.0), 'f', 1) + u8(" ГБ");
+    if (b < 1024) return QString::number(b) + QCoreApplication::translate("Browser", " Б");
+    if (b < 1024 * 1024) return QString::number(b / 1024.0, 'f', 1) + QCoreApplication::translate("Browser", " КБ");
+    if (b < 1024LL * 1024 * 1024) return QString::number(b / (1024.0 * 1024.0), 'f', 1) + QCoreApplication::translate("Browser", " МБ");
+    return QString::number(b / (1024.0 * 1024.0 * 1024.0), 'f', 1) + QCoreApplication::translate("Browser", " ГБ");
 }
 
 // ---------- файловые операции ----------
@@ -549,8 +549,8 @@ static BrowserColumns browserColumns(int width, const QFont &listFont) {
     header.setPixelSize(qRound(qMax(10, qMax(12, qRound(26 * SCREEN_DPI / 300.0)) * 3 / 4) * 1.5));
     const QFontMetrics hm(header);
     const int inset = qMax(6, qRound(8 * SCREEN_DPI / 300.0));
-    int date = qMax(fm.width(u8("88.88.88")) + 12, hm.width(u8("↓  Дата")) + 2 * inset + 2);
-    int size = qMax(fm.width(u8("888.8 МБ")) + 12, hm.width(u8("↓  Размер")) + 2 * inset + 2);
+    int date = qMax(fm.width(u8("88.88.88")) + 12, hm.width(u8("↓  ") + QCoreApplication::translate("BrowserListing", "Дата")) + 2 * inset + 2);
+    int size = qMax(fm.width(QCoreApplication::translate("Browser", "888.8 МБ")) + 12, hm.width(u8("↓  ") + QCoreApplication::translate("BrowserListing", "Размер")) + 2 * inset + 2);
     const int budget = qMax(2, width - qMax(qMax(32, ICON_PX * 2) + 24, width / 3));
     if (date + size > budget) {
         date = qMax(1, budget * date / (date + size));
@@ -1088,7 +1088,7 @@ static void ksearch_open() {
 }
 
 static void krename_open(const QString &name, const std::function<QString(const QString &)> &submit,
-                         const QString &title = u8("Переименовать"), const QString &action = u8("Готово"),
+                         const QString &title = QCoreApplication::translate("Browser", "Переименовать"), const QString &action = QCoreApplication::translate("Browser", "Готово"),
                          const std::function<void()> &cancelled = std::function<void()>(), int initialCursor = -1) {
     if (g_search) return;
     setupLifecycleSignals();
@@ -1146,7 +1146,7 @@ static bool kimage_open(QWidget *fallbackHost, const QString &root, const QStrin
     QWidget *host = koboHostWindow();
     if (!host && fallbackHost) host = fallbackHost->window();
     if (!host) {
-        if (errorOut) *errorOut = u8("Не удалось открыть просмотр изображения");
+        if (errorOut) *errorOut = QCoreApplication::translate("Browser", "Не удалось открыть просмотр изображения");
         return false;
     }
     QImage image;
@@ -1190,26 +1190,27 @@ static bool kimage_open(QWidget *fallbackHost, const QString &root, const QStrin
 static void kobrowse_open();
 
 // Пункты экрана «Настройки»: ключ kobrowse.json, подпись, тип, шаг, пределы, знаков после запятой
-enum SetType { S_NUM, S_FONT, S_BOOL };
+enum SetType { S_NUM, S_FONT, S_BOOL, S_LANGUAGE };
 struct SetItem { const char *key, *label; SetType type; double step, lo, hi; int dec; };
 static const SetItem SET_ITEMS[] = {
-    { "list_pt",       "Размер шрифта списка",    S_NUM,  0.5, 7,   14,   1 },
-    { "text_pt",       "Размер шрифта текста",    S_NUM,  0.5, 7,   18,   1 },
-    { "list_font",     "Шрифт списка файлов",    S_FONT, 0,   0,   0,    0 },
-    { "long_tap_ms",   "Долгое нажатие",         S_NUM,  50,  350, 700,  0 },
-    { "allow_adds_edit", "Разрешить изменение .adds", S_BOOL, 0, 0, 1, 0 },
-    { "allow_kobo_session", "Разрешить изменение .kobo", S_BOOL, 0, 0, 1, 0 },
-    { "trash_enabled", "Перемещать удалённое в корзину", S_BOOL, 0, 0, 1, 0 },
-    { "logging_enabled", "Записывать журнал отладки", S_BOOL, 0, 0, 1, 0 },
-    { "screen_logging_enabled", "Записывать журнал экрана", S_BOOL, 0, 0, 1, 0 },
-    { "sleep_logging_enabled", "Записывать журнал сна", S_BOOL, 0, 0, 1, 0 },
-    { "show_hidden",   "Показывать скрытые файлы", S_BOOL, 0, 0, 1, 0 },
-    { "open_books",    "Открывать книги в читалке", S_BOOL, 0, 0, 1, 0 },
-    { "hide_kobo_images",   "Скрывать изображения",              S_BOOL, 0, 0, 1, 0 },
-    { "hide_kobo_text",     "Скрывать текстовые файлы редактора", S_BOOL, 0, 0, 1, 0 },
-    { "archive_screenshots", "Screenshots", S_BOOL, 0, 0, 1, 0 },
-    { "use_native_keyboard", "Системная клавиатура Kobo",      S_BOOL, 0, 0, 1, 0 },
-    { "hide_kobo_dotfiles", "Скрывать папки и файлы с точкой",    S_BOOL, 0, 0, 1, 0 },
+    { "list_pt",       QT_TRANSLATE_NOOP("KobrowseSettings", "Размер шрифта списка"),    S_NUM,  0.5, 7,   14,   1 },
+    { "text_pt",       QT_TRANSLATE_NOOP("KobrowseSettings", "Размер шрифта текста"),    S_NUM,  0.5, 7,   18,   1 },
+    { "list_font",     QT_TRANSLATE_NOOP("KobrowseSettings", "Шрифт списка файлов"),    S_FONT, 0,   0,   0,    0 },
+    { "long_tap_ms",   QT_TRANSLATE_NOOP("KobrowseSettings", "Долгое нажатие"),         S_NUM,  50,  350, 700,  0 },
+    { "allow_adds_edit", QT_TRANSLATE_NOOP("KobrowseSettings", "Разрешить изменение .adds"), S_BOOL, 0, 0, 1, 0 },
+    { "allow_kobo_session", QT_TRANSLATE_NOOP("KobrowseSettings", "Разрешить изменение .kobo"), S_BOOL, 0, 0, 1, 0 },
+    { "trash_enabled", QT_TRANSLATE_NOOP("KobrowseSettings", "Перемещать удалённое в корзину"), S_BOOL, 0, 0, 1, 0 },
+    { "logging_enabled", QT_TRANSLATE_NOOP("KobrowseSettings", "Записывать журнал отладки"), S_BOOL, 0, 0, 1, 0 },
+    { "screen_logging_enabled", QT_TRANSLATE_NOOP("KobrowseSettings", "Записывать журнал экрана"), S_BOOL, 0, 0, 1, 0 },
+    { "sleep_logging_enabled", QT_TRANSLATE_NOOP("KobrowseSettings", "Записывать журнал сна"), S_BOOL, 0, 0, 1, 0 },
+    { "show_hidden",   QT_TRANSLATE_NOOP("KobrowseSettings", "Показывать скрытые файлы"), S_BOOL, 0, 0, 1, 0 },
+    { "open_books",    QT_TRANSLATE_NOOP("KobrowseSettings", "Открывать книги в читалке"), S_BOOL, 0, 0, 1, 0 },
+    { "hide_kobo_images",   QT_TRANSLATE_NOOP("KobrowseSettings", "Скрывать изображения"),              S_BOOL, 0, 0, 1, 0 },
+    { "hide_kobo_text",     QT_TRANSLATE_NOOP("KobrowseSettings", "Скрывать текстовые файлы редактора"), S_BOOL, 0, 0, 1, 0 },
+    { "archive_screenshots", QT_TRANSLATE_NOOP("KobrowseSettings", "Скриншоты кнопкой питания"), S_BOOL, 0, 0, 1, 0 },
+    { "use_native_keyboard", QT_TRANSLATE_NOOP("KobrowseSettings", "Системная клавиатура Kobo"),      S_BOOL, 0, 0, 1, 0 },
+    { "hide_kobo_dotfiles", QT_TRANSLATE_NOOP("KobrowseSettings", "Скрывать папки и файлы с точкой"),    S_BOOL, 0, 0, 1, 0 },
+    { "ui_language", QT_TRANSLATE_NOOP("KobrowseSettings", "Язык"), S_LANGUAGE, 0, 0, 0, 0 },
 };
 static const int SET_COUNT = int(sizeof(SET_ITEMS) / sizeof(SET_ITEMS[0]));
 static bool isFontSizeSetting(const QString &key) {
@@ -1229,7 +1230,7 @@ public:
     void setSelected(bool selected) { m_selected = selected; update(); }
     bool isSelected() const { return m_selected; }
     QFont previewFont() const { return m_face; }
-    static QString sampleText() { return u8("Съешь ещё этих мягких булок."); }
+    static QString sampleText() { return QCoreApplication::translate("Browser", "Съешь ещё этих мягких булок."); }
 protected:
     void paintEvent(QPaintEvent *) override {
         QPainter p(this);
@@ -1318,23 +1319,23 @@ public:
         m_toolbar = new QWidget(this);
         QHBoxLayout *toolbar = new QHBoxLayout(m_toolbar);
         toolbar->setContentsMargins(0, 0, GAP, 0); toolbar->setSpacing(qMax(6, qRound(GAP * 2.25)));
-        ChromeButton *back = new ChromeButton(I_BACK, u8("Закрыть Kobrowse"), m_toolbar);
+        ChromeButton *back = new ChromeButton(I_BACK, QCoreApplication::translate("Browser", "Закрыть Kobrowse"), m_toolbar);
         QFont toolbarFont = avenirFont();
         toolbarFont.setPixelSize(qMax(18, qRound(8 * SCREEN_DPI / 72.0)));
         QFont exitFont = georgiaFont();
         exitFont.setPixelSize(toolbarFont.pixelSize());
         back->setObjectName(u8("exitKobrowse")); back->setFont(exitFont); back->setIconScale(1.5);
         back->setMinimumHeight(qMax(48, qRound(72 * SCREEN_DPI / 300.0)));
-        back->setFixedWidth(QFontMetrics(exitFont).width(u8("Закрыть Kobrowse")) + qRound(ICON_PX * 1.5) + 36);
+        back->setFixedWidth(QFontMetrics(exitFont).width(QCoreApplication::translate("Browser", "Закрыть Kobrowse")) + qRound(ICON_PX * 1.5) + 36);
         toolbar->addWidget(back); toolbar->addStretch(1);
         ChromeButton *find = new ChromeButton(I_SEARCH, QString(), m_toolbar);
         ChromeButton *settings = new ChromeButton(I_GEAR, QString(), m_toolbar);
         find->setLargePlainIcon(true); settings->setLargePlainIcon(true);
-        find->setAccessibleName(u8("Поиск")); settings->setAccessibleName(u8("Настройки"));
+        find->setAccessibleName(QCoreApplication::translate("Browser", "Поиск")); settings->setAccessibleName(QCoreApplication::translate("Browser", "Настройки"));
         const int chromeHeight = qMax(48, qRound(72 * SCREEN_DPI / 300.0));
         find->setFixedSize(chromeHeight, chromeHeight); settings->setFixedSize(chromeHeight, chromeHeight);
         ChromeButton *home = new ChromeButton(I_HOME, QString(), m_toolbar);
-        home->setLargePlainIcon(true); home->setAccessibleName(u8("Домашняя папка")); home->setFixedSize(chromeHeight, chromeHeight);
+        home->setLargePlainIcon(true); home->setAccessibleName(QCoreApplication::translate("Browser", "Домашняя папка")); home->setFixedSize(chromeHeight, chromeHeight);
         toolbar->addWidget(home);
         connect(home, &QPushButton::clicked, [this]() {
             m_pendingRescanBook.clear(); m_menuRequested = false; m_actions->hide(); m_info->hide();
@@ -1342,17 +1343,17 @@ public:
             m_path = readHomeFolder(m_root, u8(KOBROWSE_HOME)); load();
         });
         m_trashButton = new ChromeButton(I_TRASH, QString(), m_toolbar);
-        m_trashButton->setLargePlainIcon(true); m_trashButton->setIconScale(1.18); m_trashButton->setAccessibleName(u8("Открыть корзину")); m_trashButton->setFixedSize(chromeHeight, chromeHeight);
+        m_trashButton->setLargePlainIcon(true); m_trashButton->setIconScale(1.18); m_trashButton->setAccessibleName(QCoreApplication::translate("Browser", "Открыть корзину")); m_trashButton->setFixedSize(chromeHeight, chromeHeight);
         m_trashButton->setVisible(TRASH_ENABLED); toolbar->addWidget(m_trashButton);
         connect(m_trashButton, &QPushButton::clicked, [this]() {
             if (m_restoreFolderPicker) { cancelRestoreFolderSelection(); return; }
             if (pathWithin(m_path, m_trash)) { m_path = m_trash; goUp(); } else openTrash();
         });
-        m_emptyTrashButton = new ChromeButton(I_TRASH, u8("Очистить корзину"), m_toolbar, true);
+        m_emptyTrashButton = new ChromeButton(I_TRASH, QCoreApplication::translate("Browser", "Очистить корзину"), m_toolbar, true);
         m_emptyTrashButton->setObjectName(u8("emptyTrash"));
         m_emptyTrashButton->setFont(toolbarFont); m_emptyTrashButton->setIconScale(1.5);
         m_emptyTrashButton->setMinimumHeight(chromeHeight);
-        m_emptyTrashButton->setFixedWidth(QFontMetrics(toolbarFont).width(u8("Очистить корзину")) + qRound(ICON_PX * 1.5) + 36);
+        m_emptyTrashButton->setFixedWidth(QFontMetrics(toolbarFont).width(QCoreApplication::translate("Browser", "Очистить корзину")) + qRound(ICON_PX * 1.5) + 36);
         m_emptyTrashButton->hide(); toolbar->insertWidget(toolbar->indexOf(home), m_emptyTrashButton);
         connect(m_emptyTrashButton, &QPushButton::clicked, [this]() { requestDeletion(2); });
         toolbar->addWidget(find); toolbar->addWidget(settings);
@@ -1386,8 +1387,8 @@ public:
         m_columnHeader = new BrowserColumnHeader(m_pathHeader, fList);
         for (int n = 0; n < 3; ++n) {
             QPushButton *button = new QPushButton(m_columnHeader);
-            const char *names[] = { "Сортировать по имени", "Сортировать по дате", "Сортировать по размеру" };
-            button->setAccessibleName(u8(names[n]));
+            const QString names[] = { QCoreApplication::translate("BrowserListing", "Сортировать по имени"), QCoreApplication::translate("BrowserListing", "Сортировать по дате"), QCoreApplication::translate("BrowserListing", "Сортировать по размеру") };
+            button->setAccessibleName(names[n]);
             QFont headerFont = statusFont; headerFont.setPixelSize(qRound(qMax(10, statusFont.pixelSize() * 3 / 4) * 1.5));
             button->setObjectName(u8("sortColumn_%1").arg(n)); button->setFont(headerFont);
             button->setFocusPolicy(Qt::NoFocus); button->setAutoDefault(false);
@@ -1544,9 +1545,9 @@ public:
         m_workText->setStyleSheet(u8("border:none;background:transparent;padding:0;"));
         // Кнопка отмены видна сразу, без задержки, и контрастно отделена от
         // курсивного текста состояния внутри общей карточки.
-        m_workCancel = new QPushButton(u8("Отменить"), m_workCard);
+        m_workCancel = new QPushButton(QCoreApplication::translate("Browser", "Отменить"), m_workCard);
         m_workCancel->setObjectName(u8("workCancel"));
-        m_workCancel->setAccessibleName(u8("Отменить операцию"));
+        m_workCancel->setAccessibleName(QCoreApplication::translate("Browser", "Отменить операцию"));
         QFont cancelBtnFont = settingsButton; cancelBtnFont.setBold(true);
         m_workCancel->setFont(cancelBtnFont);
         m_workCancel->setMinimumSize(qRound(BTN_HEIGHT * 2.4), qRound(BTN_HEIGHT * 1.15));
@@ -1613,8 +1614,8 @@ public:
         footer->setContentsMargins(GAP, 0, 0, 0); footer->setSpacing(qMax(6, qRound(GAP * 2.25)));
         m_prev = new ChromeButton(I_CHEV_UP, QString(), m_nav);
         m_next = new ChromeButton(I_CHEV_DOWN, QString(), m_nav);
-        m_prev->setAccessibleName(u8("Предыдущая страница"));
-        m_next->setAccessibleName(u8("Следующая страница"));
+        m_prev->setAccessibleName(QCoreApplication::translate("Browser", "Предыдущая страница"));
+        m_next->setAccessibleName(QCoreApplication::translate("Browser", "Следующая страница"));
         QFont footerFont = statusFont; footerFont.setPixelSize(FONT_MSG);
         const int footerHeight = qMax(chromeHeight, QFontMetrics(footerFont).lineSpacing() * 2);
         m_prev->setFixedSize(chromeHeight, chromeHeight); m_next->setFixedSize(chromeHeight, chromeHeight);
@@ -1636,7 +1637,7 @@ public:
         m_countLabel->setMinimumHeight(footerHeight);
         m_countLabel->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Expanding);
         m_nav->setMinimumHeight(footerHeight);
-        m_countLabel->setAccessibleName(u8("Сведения"));
+        m_countLabel->setAccessibleName(QCoreApplication::translate("Browser", "Сведения"));
         connect(m_countLabel, &QPushButton::clicked, [this]() { showInfo(); });
         footer->addWidget(m_countLabel);
         lay->addWidget(m_nav);
@@ -1920,7 +1921,7 @@ protected:
                 } else {
                     m_brightnessGesture.cancel();
                     klog(u8("brightness unavailable: ") + m_brightnessBackend->errorDetail());
-                    showMessage(u8("Яркость недоступна; подробности в журнале, если он включён"));
+                    showMessage(QCoreApplication::translate("Browser", "Яркость недоступна; подробности в журнале, если он включён"));
                 }
                 break;
             }
@@ -1972,7 +1973,7 @@ protected:
                 if (m_brightnessTracking) {
                     const bool saved = m_brightnessBackend->finish(true);
                     klog(saved ? u8("brightness gesture completed") : u8("brightness gesture finish failed"));
-                    if (!saved) showMessage(u8("Не удалось завершить изменение яркости"));
+                    if (!saved) showMessage(QCoreApplication::translate("Browser", "Не удалось завершить изменение яркости"));
                     m_brightnessTracking = false;
                     if (saved && m_lastBrightness >= 0) {
                         m_deviceStatus->showBrightness(m_lastBrightness);
@@ -2073,7 +2074,7 @@ private:
         const int actual = m_brightnessBackend->setLevel(desired);
         if (actual < 0) {
             cancelBrightness();
-            showMessage(u8("Не удалось изменить яркость"));
+            showMessage(QCoreApplication::translate("Browser", "Не удалось изменить яркость"));
             return;
         }
         m_lastBrightness = actual;
@@ -2087,8 +2088,8 @@ private:
         placeConfirmationCard(this, m_confirm, confirmationMetrics(), m_pendingDelete == 12);
     }
     void showConfirmation(const QString &text = QString(),
-                          const QString &yesText = u8("Да"),
-                          const QString &noText = u8("Отмена")) {
+                          const QString &yesText = QCoreApplication::translate("Browser", "Да"),
+                          const QString &noText = QCoreApplication::translate("Browser", "Отмена")) {
         if (m_pagePad) m_pagePad->setVisible(m_pendingDelete == 12);
         if (!text.isEmpty()) m_confirmText->setText(text);
         if (m_confirmYes) {
@@ -2124,9 +2125,9 @@ private:
         if ((m_booksModified || indexChanged) && !m_busy && !m_paste && !m_zip && !m_zipExtract) {
             m_pendingDelete = 11;
             const QString prompt = (indexChanged && !m_booksModified)
-                ? u8("Правила индексации библиотеки изменены.\nОбновить библиотеку устройства?")
-                : u8("Файлы книг были изменены.\nОбновить библиотеку устройства?");
-            showConfirmation(prompt, u8("Обновить"), u8("Отмена"));
+                ? QCoreApplication::translate("Browser", "Правила индексации библиотеки изменены.\nОбновить библиотеку устройства?")
+                : QCoreApplication::translate("Browser", "Файлы книг были изменены.\nОбновить библиотеку устройства?");
+            showConfirmation(prompt, QCoreApplication::translate("Browser", "Обновить"), QCoreApplication::translate("Browser", "Отмена"));
             return;
         }
         close();
@@ -2178,7 +2179,7 @@ private:
             if (m_restoreFolderPicker) {
                 if (it && it->data(0, ROLE_PARENT).toBool()) goUp();
                 else if (it && it->data(0, ROLE_DIR).toBool()) onItem(it);
-                else if (it) showMessage(u8("В режиме выбора можно только открыть папку назначения"));
+                else if (it) showMessage(QCoreApplication::translate("Browser", "В режиме выбора можно только открыть папку назначения"));
                 return;
             }
             // Долгое нажатие — отметить; если уже что-то отмечено, короткое тоже отмечает
@@ -2248,13 +2249,13 @@ private:
         if (m_operationInfo->isVisible()) { m_operationInfo->hide(); m_pageTimer.start(0); return; }
         if (m_info->isVisible()) { m_info->hide(); return; }
         if (m_selection.size() > 1) {
-            m_info->setText(u8("Выбрано элементов: %1").arg(m_selection.size()));
+            m_info->setText(QCoreApplication::translate("Browser", "Выбрано элементов: %1").arg(m_selection.size()));
             m_info->show(); return;
         }
         const QFileInfo fi(m_selection.isEmpty() ? m_path : m_selection.singlePath());
         QString t = fi.fileName() + u8("\n\n");
         if (fi.isSymLink()) {
-            t += u8("Символическая ссылка: ") + fi.symLinkTarget() + u8("\n");
+            t += QCoreApplication::translate("Browser", "Символическая ссылка: ") + fi.symLinkTarget() + u8("\n");
         } else if (fi.isDir()) {
             int n = 0;
             {
@@ -2262,22 +2263,22 @@ private:
                 n = QDir(fi.absoluteFilePath()).entryList(
                     QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden | QDir::System).size();
             }
-            t += u8("Папка, элементов: %1\n").arg(n);
+            t += QCoreApplication::translate("Browser", "Папка, элементов: %1\n").arg(n);
         } else {
-            t += u8("Размер: %1 (%2 байт)\n").arg(humanSize(fi.size())).arg(fi.size());
+            t += QCoreApplication::translate("Browser", "Размер: %1 (%2 байт)\n").arg(humanSize(fi.size())).arg(fi.size());
         }
         if (fi.isDir() && !fi.isSymLink()) {
             const QDateTime created = fileBirthTime(fi.absoluteFilePath());
-            t += u8("Создана: ") + (created.isValid() ? created.toString(u8("dd.MM.yyyy hh:mm")) : u8("недоступна")) + u8("\n");
+            t += QCoreApplication::translate("Browser", "Создана: ") + (created.isValid() ? created.toString(u8("dd.MM.yyyy hh:mm")) : QCoreApplication::translate("Browser", "недоступна")) + u8("\n");
         }
         const QDateTime modified = fi.lastModified();
-        t += (fi.isDir() && !fi.isSymLink() ? u8("Изменена: ") : u8("Изменён: "))
-            + (modified.isValid() ? modified.toString(u8("dd.MM.yyyy hh:mm")) : u8("недоступна")) + u8("\n");
-        t += u8("Где: ") + fi.absolutePath();
+        t += (fi.isDir() && !fi.isSymLink() ? QCoreApplication::translate("Browser", "Изменена: ") : QCoreApplication::translate("Browser", "Изменён: "))
+            + (modified.isValid() ? modified.toString(u8("dd.MM.yyyy hh:mm")) : QCoreApplication::translate("Browser", "недоступна")) + u8("\n");
+        t += QCoreApplication::translate("Browser", "Где: ") + fi.absolutePath();
         if (inTrashView()) {
             const QString origin = KobrowseTrashView::restoreOrigin(m_root, m_trash, fi.absoluteFilePath());
-            t += origin.isEmpty() ? u8("\nПапка восстановления будет выбрана при восстановлении")
-                                  : u8("\nИсходная папка: ") + QFileInfo(origin).absolutePath();
+            t += origin.isEmpty() ? QCoreApplication::translate("Browser", "\nПапка восстановления будет выбрана при восстановлении")
+                                  : QCoreApplication::translate("Browser", "\nИсходная папка: ") + QFileInfo(origin).absolutePath();
         }
         m_info->setText(t);
         m_info->show();
@@ -2305,7 +2306,7 @@ private:
                 return;
             }
             if (m_selection.isEmpty()) m_menuRequested = false;
-            showMessage(u8("Защищённые элементы доступны только для просмотра"));
+            showMessage(QCoreApplication::translate("Browser", "Защищённые элементы доступны только для просмотра"));
             return;
         }
         const bool on = m_selection.toggle(path);
@@ -2337,7 +2338,7 @@ private:
             if (!label.isEmpty()) widthNeeded = qMax(widthNeeded, fm.width(label));
             heightNeeded += item->sizeHint(0).height();
         }
-        if (widthNeeded <= 0) widthNeeded = fm.width(u8("Закрыть меню"));
+        if (widthNeeded <= 0) widthNeeded = fm.width(QCoreApplication::translate("Browser", "Закрыть меню"));
         const int sidePad = qMax(36, qRound(40 * SCREEN_DPI / 300.0));
         const int w = qBound(1, widthNeeded + sidePad, qMax(1, width() - 2 * GAP));
         const int top = qBound(0, m_pathLabel->mapTo(this, QPoint(0, m_pathLabel->height())).y(), qMax(0, height() - GAP - 1));
@@ -2426,7 +2427,7 @@ private:
         if (m_selection.size() != 1) return;
         const QString source = m_selection.singlePath();
         if (!safeLocalPath(m_root, source) || isProtected(source)) {
-            clearSelection(); showMessage(u8("Защищённый путь нельзя переименовать")); return;
+            clearSelection(); showMessage(QCoreApplication::translate("Browser", "Защищённый путь нельзя переименовать")); return;
         }
         QPointer<KobrowseWindow> self(this);
         const QFileInfo sourceInfo(source);
@@ -2437,7 +2438,7 @@ private:
         const int initialCursor = sourceInfo.isFile() && dot > 0 && dot < originalName.size() - 1
             ? dot : originalName.size();
         krename_open(originalName, [self, source, wasBook](const QString &name) -> QString {
-            if (!self) return u8("Окно закрыто");
+            if (!self) return QCoreApplication::translate("Browser", "Окно закрыто");
             QString error;
             if (!renameLocalEntry(self->m_root, source, name, error, ALLOW_ADDS, self->m_allowKobo)) {
                 klog(u8("rename failed"));
@@ -2451,36 +2452,36 @@ private:
             klog(u8("rename complete"));
             self->m_clipboard.renameTree(source, dest);
             self->m_selection.clear(); self->load();
-            self->showMessage(error.isEmpty() ? u8("Переименовано: ") + name : error);
+            self->showMessage(error.isEmpty() ? QCoreApplication::translate("Browser", "Переименовано: ") + name : error);
             return QString();
-        }, u8("Переименовать"), u8("Готово"), [self]() { if (self) self->clearSelection(); }, initialCursor);
+        }, QCoreApplication::translate("Browser", "Переименовать"), QCoreApplication::translate("Browser", "Готово"), [self]() { if (self) self->clearSelection(); }, initialCursor);
     }
 
     void startCreateFolder() {
         const QString parent = m_path;
         if (!safeLocalPath(m_root, parent) || !writableLocalDirectory(m_root, parent, ALLOW_ADDS, m_allowKobo)) {
-            clearSelection(); showMessage(u8("Папка недоступна для изменений")); return;
+            clearSelection(); showMessage(QCoreApplication::translate("Browser", "Папка недоступна для изменений")); return;
         }
         clearSelection();
         QPointer<KobrowseWindow> self(this);
         krename_open(QString(), [self, parent](const QString &name) -> QString {
-            if (!self) return u8("Окно закрыто");
+            if (!self) return QCoreApplication::translate("Browser", "Окно закрыто");
             QString error;
             if (!createLocalDirectory(self->m_root, parent, name, error, ALLOW_ADDS, self->m_allowKobo)) return error;
-            self->load(); self->showMessage(u8("Папка создана: ") + name);
+            self->load(); self->showMessage(QCoreApplication::translate("Browser", "Папка создана: ") + name);
             return QString();
-        }, u8("Создать папку"), u8("Создать"));
+        }, QCoreApplication::translate("Browser", "Создать папку"), QCoreApplication::translate("Browser", "Создать"));
     }
 
     void startCreateTextFile() {
         const QString parent = m_path;
         if (!safeLocalPath(m_root, parent) || !writableLocalDirectory(m_root, parent, ALLOW_ADDS, m_allowKobo)) {
-            clearSelection(); showMessage(u8("Папка недоступна для изменений")); return;
+            clearSelection(); showMessage(QCoreApplication::translate("Browser", "Папка недоступна для изменений")); return;
         }
         clearSelection();
         QPointer<KobrowseWindow> self(this);
         krename_open(u8(".txt"), [self, parent](const QString &name) -> QString {
-            if (!self) return u8("Окно закрыто");
+            if (!self) return QCoreApplication::translate("Browser", "Окно закрыто");
             QString createdPath, error;
             if (!createLocalTextFile(self->m_root, parent, name,
                                      createdPath, error, ALLOW_ADDS, self->m_allowKobo)) {
@@ -2488,16 +2489,16 @@ private:
             }
             ::sync();
             self->load();
-            self->showMessage(u8("Файл создан: ") + QFileInfo(createdPath).fileName());
+            self->showMessage(QCoreApplication::translate("Browser", "Файл создан: ") + QFileInfo(createdPath).fileName());
             return QString();
-        }, u8("Создать файл"), u8("Создать"), std::function<void()>(), 0);
+        }, QCoreApplication::translate("Browser", "Создать файл"), QCoreApplication::translate("Browser", "Создать"), std::function<void()>(), 0);
     }
 
     // Копировать / Вырезать: запомнить отмеченное, снять выбор
     void toClipboard(bool cut) {
         if (inTrashView()) {
             clearSelection();
-            showMessage(u8("Копирование и вырезание из корзины недоступны"));
+            showMessage(QCoreApplication::translate("Browser", "Копирование и вырезание из корзины недоступны"));
             return;
         }
         QStringList list;
@@ -2510,7 +2511,7 @@ private:
         m_clipboard.replace(list, cut);
         m_selection.clear();
         load();
-        if (skipped) showMessage(u8("Ссылки и защищённые пути пропущены"));
+        if (skipped) showMessage(QCoreApplication::translate("Browser", "Ссылки и защищённые пути пропущены"));
     }
 
     void showOperationDetail(const QString &text) {
@@ -2556,7 +2557,7 @@ private:
         ensureStandbyHook();
         if (inTrashView() || !safeLocalPath(m_root, m_path)
             || !writableLocalDirectory(m_root, m_path, ALLOW_ADDS, m_allowKobo)) {
-            clearSelection(); showMessage(u8("Сюда вставлять нельзя")); return;
+            clearSelection(); showMessage(QCoreApplication::translate("Browser", "Сюда вставлять нельзя")); return;
         }
         if (m_clipboard.isCut()) {
             // Перемещение внутри тома — один rename на элемент, поэтому это не
@@ -2577,8 +2578,8 @@ private:
         m_operationInfo->hide();
         m_paste = new PasteRunner(pasteRequest());
         connect(m_paste, &QThread::finished, this, [this]() { pasteFinished(); }, Qt::QueuedConnection);
-        m_workText->setText(u8("Копирование файлов…"));
-        m_workCancel->setText(u8("Отменить"));
+        m_workText->setText(QCoreApplication::translate("Browser", "Копирование файлов…"));
+        m_workCancel->setText(QCoreApplication::translate("Browser", "Отменить"));
         m_workCancel->setEnabled(true); m_workCancel->setDown(false);
         m_workCancel->setVisible(true);
         m_workOverlay->setGeometry(rect());
@@ -2593,9 +2594,9 @@ private:
                            || (m_zip && m_zip->cancel()->request())
                            || (m_zipExtract && m_zipExtract->cancel()->request());
         if (!accepted) return false;
-        m_workCancel->setText(u8("Останавливаю…"));
+        m_workCancel->setText(QCoreApplication::translate("Browser", "Останавливаю…"));
         m_workCancel->setEnabled(false); m_workCancel->setDown(false);
-        m_workText->setText(u8("Останавливаю…"));
+        m_workText->setText(QCoreApplication::translate("Browser", "Останавливаю…"));
         m_workOverlay->repaint();
         return true;
     }
@@ -2637,9 +2638,9 @@ private:
         clearSelection(); load();
         if (!out.detail.isEmpty()) m_operationDetail = out.detail;
         if (out.suspended) {
-            const QString note = u8("Устройство уходило в сон во время работы. Проверьте файлы.");
+            const QString note = QCoreApplication::translate("Browser", "Устройство уходило в сон во время работы. Проверьте файлы.");
             m_operationDetail = m_operationDetail.isEmpty() ? note : note + u8("\n") + m_operationDetail;
-            showMessage(u8("Сон во время работы: проверьте файлы"));
+            showMessage(QCoreApplication::translate("Browser", "Сон во время работы: проверьте файлы"));
             return;
         }
         showMessage(out.summary);
@@ -2648,7 +2649,7 @@ private:
     void pasteWork() {
         if (inTrashView() || !safeLocalPath(m_root, m_path)
             || !writableLocalDirectory(m_root, m_path, ALLOW_ADDS, m_allowKobo)) {
-            clearSelection(); showMessage(u8("Сюда вставлять нельзя")); return;
+            clearSelection(); showMessage(QCoreApplication::translate("Browser", "Сюда вставлять нельзя")); return;
         }
         applyPasteOutcome(runPaste(pasteRequest(), nullptr));
     }
@@ -2663,7 +2664,7 @@ private:
         if (sources.isEmpty()) return;
         ensureStandbyHook();
         if (!safeLocalPath(m_root, m_path) || !writableLocalDirectory(m_root, m_path, ALLOW_ADDS, m_allowKobo)) {
-            clearSelection(); showMessage(u8("Недопустимое место или имя архива")); return;
+            clearSelection(); showMessage(QCoreApplication::translate("Browser", "Недопустимое место или имя архива")); return;
         }
         ZipCreateRequest req;
         req.root = m_root;
@@ -2678,8 +2679,8 @@ private:
         m_operationInfo->hide();
         m_zip = new ZipCreateRunner(req);
         connect(m_zip, &QThread::finished, this, [this]() { zipFinished(); }, Qt::QueuedConnection);
-        m_workText->setText(u8("Создание архива…"));
-        m_workCancel->setText(u8("Отменить"));
+        m_workText->setText(QCoreApplication::translate("Browser", "Создание архива…"));
+        m_workCancel->setText(QCoreApplication::translate("Browser", "Отменить"));
         m_workCancel->setEnabled(true); m_workCancel->setDown(false);
         m_workCancel->setVisible(true);
         m_workOverlay->setGeometry(rect());
@@ -2716,9 +2717,9 @@ private:
         clearSelection(); load();
         if (!out.detail.isEmpty()) m_operationDetail = out.detail;
         if (out.suspended && out.published) {
-            const QString note = u8("Устройство уходило в сон во время работы. Проверьте архив.");
+            const QString note = QCoreApplication::translate("Browser", "Устройство уходило в сон во время работы. Проверьте архив.");
             m_operationDetail = m_operationDetail.isEmpty() ? note : note + u8("\n") + m_operationDetail;
-            showMessage(u8("Сон во время работы: проверьте архив"));
+            showMessage(QCoreApplication::translate("Browser", "Сон во время работы: проверьте архив"));
             return;
         }
         showMessage(out.summary);
@@ -2750,7 +2751,7 @@ private:
         }
         if (uniqueDirs.size() == 1) return uniqueDirs.first();
         if (uniqueDirs.size() == 2) return uniqueDirs.join(u8(", "));
-        return u8("%1 и ещё %2").arg(uniqueDirs.first()).arg(uniqueDirs.size() - 1);
+        return QCoreApplication::translate("Browser", "%1 и ещё %2").arg(uniqueDirs.first()).arg(uniqueDirs.size() - 1);
     }
 
     void beginRestoreFolderSelection(const QStringList &paths) {
@@ -2760,7 +2761,7 @@ private:
         m_path = m_root;
         m_menuRequested = true;
         load();
-        showMessage(u8("Исходная папка недоступна. Перейдите в папку назначения и выберите «Восстановить сюда»."));
+        showMessage(QCoreApplication::translate("Browser", "Исходная папка недоступна. Перейдите в папку назначения и выберите «Восстановить сюда»."));
     }
 
     void cancelRestoreFolderSelection() {
@@ -2778,7 +2779,7 @@ private:
         }
         m_menuRequested = !m_selection.isEmpty();
         load();
-        showMessage(u8("Выбор папки восстановления отменён"));
+        showMessage(QCoreApplication::translate("Browser", "Выбор папки восстановления отменён"));
     }
 
     void restoreTrashPaths(const QStringList &paths, const QString &fallback) {
@@ -2812,12 +2813,12 @@ private:
         QString message;
         if (failed.isEmpty()) {
             message = targetHint.isEmpty()
-                ? u8("Восстановлено: %1").arg(restoredCount)
-                : u8("Восстановлено: %1 → %2").arg(restoredCount).arg(targetHint);
+                ? QCoreApplication::translate("Browser", "Восстановлено: %1").arg(restoredCount)
+                : QCoreApplication::translate("Browser", "Восстановлено: %1 → %2").arg(restoredCount).arg(targetHint);
         } else {
             message = targetHint.isEmpty()
-                ? u8("Восстановлено: %1; не удалось: %2. %3").arg(restoredCount).arg(failed.size()).arg(lastError)
-                : u8("Восстановлено: %1; не удалось: %2 (→ %3). %4")
+                ? QCoreApplication::translate("Browser", "Восстановлено: %1; не удалось: %2. %3").arg(restoredCount).arg(failed.size()).arg(lastError)
+                : QCoreApplication::translate("Browser", "Восстановлено: %1; не удалось: %2 (→ %3). %4")
                       .arg(restoredCount).arg(failed.size()).arg(targetHint).arg(lastError);
         }
         if (!warnings.isEmpty()) message += u8(". ") + warnings;
@@ -2830,7 +2831,7 @@ private:
         if (!safeLocalPath(m_root, destination) || !QFileInfo(destination).isDir()
             || pathWithin(destination, m_trash) || trashSubtreePath(m_root, destination)
             || !writableLocalDirectory(m_root, destination, ALLOW_ADDS, m_allowKobo)) {
-            showMessage(u8("Эту папку нельзя использовать для восстановления"));
+            showMessage(QCoreApplication::translate("Browser", "Эту папку нельзя использовать для восстановления"));
             updateActions();
             return;
         }
@@ -2866,7 +2867,7 @@ private:
 
     void openTrash() {
         if (!ensureTrashDirectory(m_root, m_trash)) {
-            showMessage(u8("Корзина недоступна")); return;
+            showMessage(QCoreApplication::translate("Browser", "Корзина недоступна")); return;
         }
         if (!pathWithin(m_path, m_trash)) m_trashReturn = m_path;
         m_pendingRescanBook.clear();
@@ -2879,7 +2880,7 @@ private:
     void leaveSettingsForTrash(bool empty) {
         if (m_setVals != m_initialSetVals || m_resetHomeDraft) {
             m_pendingDelete = empty ? 6 : 5;
-            showConfirmation(u8("Несохранённые настройки будут потеряны. Продолжить?"), u8("Продолжить"));
+            showConfirmation(QCoreApplication::translate("Browser", "Несохранённые настройки будут потеряны. Продолжить?"), QCoreApplication::translate("Browser", "Продолжить"));
             return;
         }
         showSettings(false);
@@ -2891,9 +2892,9 @@ private:
         m_pendingDelete = action;
         m_deleteSnapshot = m_selection.ordered();
         showConfirmation(action == 2
-            ? u8("Очистить корзину? Все её элементы будут удалены безвозвратно.")
-            : u8("Удалить выбранные элементы безвозвратно: %1?").arg(m_deleteSnapshot.size()),
-            action == 2 ? u8("Очистить") : u8("Удалить"));
+            ? QCoreApplication::translate("Browser", "Очистить корзину? Все её элементы будут удалены безвозвратно.")
+            : QCoreApplication::translate("Browser", "Удалить выбранные элементы безвозвратно: %1?").arg(m_deleteSnapshot.size()),
+            action == 2 ? QCoreApplication::translate("Browser", "Очистить") : QCoreApplication::translate("Browser", "Удалить"));
     }
 
     void confirmDeletion() {
@@ -2930,7 +2931,7 @@ private:
         }
         if ((action == 1 || action == 2) && !m_busy) {
             m_pendingDelete = action;
-            startWork(action == 2 ? u8("Очистка корзины…") : u8("Удаление файлов…"), [this]() { confirmDeletion(); });
+            startWork(action == 2 ? QCoreApplication::translate("Browser", "Очистка корзины…") : QCoreApplication::translate("Browser", "Удаление файлов…"), [this]() { confirmDeletion(); });
             return;
         }
         if (action == 9) {
@@ -2981,19 +2982,19 @@ private:
                     ok = safeLocalPath(m_root, logs) && removeTreeNoFollow(m_root, logs) && ok;
             if (QFileInfo(legacy).exists() || QFileInfo(legacy).isSymLink())
                 ok = safeLocalPath(m_root, legacy) && QFile::remove(legacy) && ok;
-            showMessage(ok ? u8("Журналы очищены") : u8("Не удалось очистить журналы"));
+            showMessage(ok ? QCoreApplication::translate("Browser", "Журналы очищены") : QCoreApplication::translate("Browser", "Не удалось очистить журналы"));
             return;
         }
         if (action != 1 && action != 2) return;
         QStringList paths;
         if (action == 2) {
             if (!safeLocalPath(m_root, m_trash) || !QFileInfo(m_trash).isDir()) {
-                showMessage(u8("Корзина недоступна или пуста")); return;
+                showMessage(QCoreApplication::translate("Browser", "Корзина недоступна или пуста")); return;
             }
             QFileInfoList entries;
             if (!operationEntries(m_trash, entries)) {
                 errlog(u8("empty trash failed: unable to read %1").arg(m_trash));
-                showMessage(u8("Ошибка чтения корзины")); return;
+                showMessage(QCoreApplication::translate("Browser", "Ошибка чтения корзины")); return;
             }
             for (const QFileInfo &item : entries)
                 if (!isTrashMetadataPath(m_trash, item.absoluteFilePath())) paths << item.absoluteFilePath();
@@ -3020,17 +3021,17 @@ private:
                    .arg(action).arg(paths.size()).arg(failed.size()).arg(metadataClean ? 1 : 0));
         if (action == 1) clearSelection();
         load();
-        showMessage(!failed.isEmpty() ? u8("Не удалено: %1").arg(failed.size())
-                    : !metadataClean  ? u8("Корзина очищена (остались метаданные)")
-                                      : u8("Удалено: %1").arg(paths.size()));
+        showMessage(!failed.isEmpty() ? QCoreApplication::translate("Browser", "Не удалено: %1").arg(failed.size())
+                    : !metadataClean  ? QCoreApplication::translate("Browser", "Корзина очищена (остались метаданные)")
+                                      : QCoreApplication::translate("Browser", "Удалено: %1").arg(paths.size()));
     }
 
     // Удаление в корзину — отдельная операция, не обычное перемещение.
-    void moveToTrash() { startWork(u8("Удаление в корзину…"), [this]() { moveToTrashWork(); }); }
+    void moveToTrash() { startWork(QCoreApplication::translate("Browser", "Удаление в корзину…"), [this]() { moveToTrashWork(); }); }
     void moveToTrashWork() {
         if (!ensureTrashDirectory(m_root, m_trash)) {
             errlog(u8("trash move failed: trash unavailable (%1)").arg(m_trash));
-            clearSelection(); showMessage(u8("Корзина недоступна")); return;
+            clearSelection(); showMessage(QCoreApplication::translate("Browser", "Корзина недоступна")); return;
         }
         QSet<QString> remaining;
         QString warningSummary;
@@ -3064,9 +3065,9 @@ private:
         clearSelection();
         load();
         QString message = !remaining.isEmpty()
-            ? u8("Не удалено в корзину: %1 из %2").arg(remaining.size()).arg(total)
-            : wrappedCount ? u8("Удалено: %1 (Длинные имена в папках: %2)").arg(total).arg(wrappedCount)
-                           : u8("Удалено в корзину: %1").arg(total);
+            ? QCoreApplication::translate("Browser", "Не удалено в корзину: %1 из %2").arg(remaining.size()).arg(total)
+            : wrappedCount ? QCoreApplication::translate("Browser", "Удалено: %1 (Длинные имена в папках: %2)").arg(total).arg(wrappedCount)
+                           : QCoreApplication::translate("Browser", "Удалено в корзину: %1").arg(total);
         if (!warningSummary.isEmpty()) message += u8(". ") + warningSummary;
         showMessage(message);
     }
@@ -3232,7 +3233,7 @@ private:
         if (it->data(0, ROLE_PARENT).toBool()) { goUp(); return; }
         const QString path = it->data(0, ROLE_PATH).toString();
         if (path.isEmpty()) return;
-        if (!safeLocalPath(m_root, path)) { showMessage(u8("Ссылка или путь вне накопителя недоступен")); return; }
+        if (!safeLocalPath(m_root, path)) { showMessage(QCoreApplication::translate("Browser", "Ссылка или путь вне накопителя недоступен")); return; }
         if (it->data(0, ROLE_DIR).toBool()) {
             if (path == m_trash && !pathWithin(m_path, m_trash)) m_trashReturn = m_path;
             m_path = path;
@@ -3248,7 +3249,7 @@ private:
         // itself is always kept, whether extraction succeeds or fails.
         if (path.endsWith(u8(".zip"), Qt::CaseInsensitive)) {
             m_pendingZip = path; m_pendingDelete = 9;
-            showConfirmation(u8("Распаковать архив «%1»?").arg(QFileInfo(path).fileName()), u8("Распаковать"));
+            showConfirmation(QCoreApplication::translate("Browser", "Распаковать архив «%1»?").arg(QFileInfo(path).fileName()), QCoreApplication::translate("Browser", "Распаковать"));
             return;
         }
         if (isTextFileName(path)) {
@@ -3269,7 +3270,7 @@ private:
     void startZipExtract(const QString &path) {
         if (m_busy || m_paste || m_zip || m_zipExtract || path.isEmpty()) return;
         if (inTrashView() || pathWithin(path, m_trash) || trashSubtreePath(m_root, path)) {
-            showMessage(u8("Открытие и распаковка файлов в корзине недоступны"));
+            showMessage(QCoreApplication::translate("Browser", "Открытие и распаковка файлов в корзине недоступны"));
             return;
         }
         ensureStandbyHook();
@@ -3285,8 +3286,8 @@ private:
         m_operationInfo->hide();
         m_zipExtract = new ZipExtractRunner(req);
         connect(m_zipExtract, &QThread::finished, this, [this]() { zipExtractFinished(); }, Qt::QueuedConnection);
-        m_workText->setText(u8("Распаковка архива…"));
-        m_workCancel->setText(u8("Отменить"));
+        m_workText->setText(QCoreApplication::translate("Browser", "Распаковка архива…"));
+        m_workCancel->setText(QCoreApplication::translate("Browser", "Отменить"));
         m_workCancel->setEnabled(true); m_workCancel->setDown(false);
         m_workCancel->setVisible(true);
         m_workOverlay->setGeometry(rect());
@@ -3324,9 +3325,9 @@ private:
         load();
         if (!out.detail.isEmpty()) m_operationDetail = out.detail;
         if (out.suspended && (out.ok || out.publishedCount > 0)) {
-            const QString note = u8("Устройство уходило в сон во время работы. Проверьте распакованные файлы.");
+            const QString note = QCoreApplication::translate("Browser", "Устройство уходило в сон во время работы. Проверьте распакованные файлы.");
             m_operationDetail = m_operationDetail.isEmpty() ? note : note + u8("\n") + m_operationDetail;
-            showMessage(u8("Сон во время работы: проверьте файлы"));
+            showMessage(QCoreApplication::translate("Browser", "Сон во время работы: проверьте файлы"));
             return;
         }
         showMessage(out.summary);
@@ -3334,7 +3335,7 @@ private:
     // Синхронный вариант для изолированных проверок.
     void extractSelectedZipWork(const QString &path) {
         if (inTrashView() || pathWithin(path, m_trash) || trashSubtreePath(m_root, path)) {
-            showMessage(u8("Открытие и распаковка файлов в корзине недоступны"));
+            showMessage(QCoreApplication::translate("Browser", "Открытие и распаковка файлов в корзине недоступны"));
             return;
         }
         QString output, error;
@@ -3345,18 +3346,18 @@ private:
             klog(u8("zip extract failed"));
             errlog(u8("zip extract failed (%1): %2").arg(QFileInfo(path).fileName(), error));
             const QString shortErr = error.section(QLatin1Char(';'), 0, 0).trimmed();
-            load(); showMessage(u8("Ошибка распаковки: ") + (shortErr.isEmpty() ? u8("не удалось распаковать архив") : shortErr));
+            load(); showMessage(QCoreApplication::translate("Browser", "Ошибка распаковки: ") + (shortErr.isEmpty() ? QCoreApplication::translate("Browser", "не удалось распаковать архив") : shortErr));
         } else {
             if (affectedBooks) m_booksModified = true;
             ::sync(); klog(u8("zip extract complete"));
-            load(); showMessage(u8("Архив распакован в текущую папку"));
+            load(); showMessage(QCoreApplication::translate("Browser", "Архив распакован в текущую папку"));
         }
     }
 
     // Просмотр и редактирование текстовых файлов (.txt, .log, .md) во встроенном окне.
     void openTextFile(const QString &path, bool startInEditMode = false) {
         if (inTrashView() || pathWithin(path, m_trash) || trashSubtreePath(m_root, path)) {
-            showMessage(u8("Открытие и распаковка файлов в корзине недоступны"));
+            showMessage(QCoreApplication::translate("Browser", "Открытие и распаковка файлов в корзине недоступны"));
             return;
         }
         qint64 sizeBytes = 0;
@@ -3370,9 +3371,9 @@ private:
             m_pendingTextFile = path;
             m_pendingDelete = 10;
             const QString kb = QString::number((sizeBytes + 1023) / 1024);
-            showConfirmation(u8("Файл «%1» большой (%2 КБ).\nОткрытие может занять несколько секунд. Открыть?")
+            showConfirmation(QCoreApplication::translate("Browser", "Файл «%1» большой (%2 КБ).\nОткрытие может занять несколько секунд. Открыть?")
                              .arg(QFileInfo(path).fileName(), kb),
-                             u8("Открыть"), u8("Отмена"));
+                             QCoreApplication::translate("Browser", "Открыть"), QCoreApplication::translate("Browser", "Отмена"));
             return;
         }
         openTextEditorConfirmed(path, startInEditMode);
@@ -3388,19 +3389,19 @@ private:
         QPointer<KobrowseWindow> self(this);
         if (!ktext_open(this, m_root, m_trash, path, doc, ALLOW_ADDS, m_allowKobo, startInEditMode,
                         [self]() { if (self) self->load(); })) {
-            showMessage(u8("Не удалось открыть текстовый редактор"));
+            showMessage(QCoreApplication::translate("Browser", "Не удалось открыть текстовый редактор"));
         }
     }
 
     // Просмотр изображений стандартных форматов во встроенном полноэкранном окне.
     void openImageFile(const QString &path) {
         if (inTrashView() || pathWithin(path, m_trash) || trashSubtreePath(m_root, path)) {
-            showMessage(u8("Открытие и распаковка файлов в корзине недоступны"));
+            showMessage(QCoreApplication::translate("Browser", "Открытие и распаковка файлов в корзине недоступны"));
             return;
         }
         QString err;
         if (!kimage_open(this, m_root, m_trash, path, &err)) {
-            showMessage(err.isEmpty() ? u8("Не удалось открыть изображение") : err);
+            showMessage(err.isEmpty() ? QCoreApplication::translate("Browser", "Не удалось открыть изображение") : err);
         }
     }
 
@@ -3416,9 +3417,9 @@ private:
         } else if (kind == KobrowseTrashView::ImagePreview) {
             if (kimage_open(this, m_root, m_trash, path, &error, true)) return;
         } else {
-            error = u8("Открытие книг и распаковка архивов в корзине недоступны");
+            error = QCoreApplication::translate("Browser", "Открытие книг и распаковка архивов в корзине недоступны");
         }
-        showMessage(error.isEmpty() ? u8("Не удалось открыть файл") : error);
+        showMessage(error.isEmpty() ? QCoreApplication::translate("Browser", "Не удалось открыть файл") : error);
     }
 
     void openFile(const QString &path) {
@@ -3456,13 +3457,13 @@ private:
             if (missingInLibrary && isBookFileName(path)) {
                 m_pendingBookConfirmation = path;
                 m_pendingDelete = 13;
-                showConfirmation(err + u8("\nОбновить библиотеку и открыть книгу?"), u8("Обновить и открыть"));
+                showConfirmation(err + QCoreApplication::translate("Browser", "\nОбновить библиотеку и открыть книгу?"), QCoreApplication::translate("Browser", "Обновить и открыть"));
             }
         }
     }
     void rescanAndOpenBook(const QString &path) {
         if (inTrashView() || pathWithin(path, m_trash) || trashSubtreePath(m_root, path)) {
-            showMessage(u8("Открытие и распаковка файлов в корзине недоступны"));
+            showMessage(QCoreApplication::translate("Browser", "Открытие и распаковка файлов в корзине недоступны"));
             return;
         }
         const QString denial = bookOpenDenial();
@@ -3485,13 +3486,13 @@ private:
     }
 
     // ----- экран «Настройки» -----
-    QPushButton *makeButton(QHBoxLayout *row, const QFont &f, const char *text, int minH, int stretch) {
+    QPushButton *makeButton(QHBoxLayout *row, const QFont &f, const QString &text, int minH, int stretch) {
         auto *b = new QPushButton(this);
         b->setFocusPolicy(Qt::NoFocus);
         b->setMinimumHeight(minH);
         auto *bl = new QHBoxLayout(b);
         bl->setContentsMargins(0, 0, 0, 0);
-        auto *face = new ButtonFace(I_NONE, u8(text), b);
+        auto *face = new ButtonFace(I_NONE, text, b);
         face->setFont(f);
         connect(b, &QPushButton::pressed, face, [face]() { face->update(); });
         connect(b, &QPushButton::released, face, [face]() { face->update(); });
@@ -3524,7 +3525,7 @@ private:
         QVBoxLayout *v = new QVBoxLayout(m_settings);
         v->setContentsMargins(0, 0, 0, 0); v->setSpacing(GAP);
         QHBoxLayout *header = new QHBoxLayout();
-        QLabel *title = new QLabel(u8("Настройки"), m_settings);
+        QLabel *title = new QLabel(QCoreApplication::translate("KobrowseSettings", "Настройки"), m_settings);
         QFont titleFont = georgiaFont();
         titleFont.setPixelSize(fText.pixelSize());
         titleFont.setBold(true);
@@ -3533,14 +3534,14 @@ private:
         header->addWidget(title); header->addStretch(1);
         ChromeButton *closeSettings = new ChromeButton(I_CLOSE, QString(), m_settings);
         closeSettings->setIconScale(1.5);
-        closeSettings->setObjectName(u8("closeSettings")); closeSettings->setAccessibleName(u8("Закрыть настройки"));
+        closeSettings->setObjectName(u8("closeSettings")); closeSettings->setAccessibleName(QCoreApplication::translate("KobrowseSettings", "Закрыть настройки"));
         const int headSize = qMax(48, qRound(72 * SCREEN_DPI / 300.0));
         closeSettings->setFixedSize(headSize, headSize); header->addWidget(closeSettings);
         connect(closeSettings, &QPushButton::clicked, [this]() { showSettings(false); });
         v->addLayout(header);
         QHBoxLayout *tabs = new QHBoxLayout();
-        m_generalTab = makeButton(tabs, fBtn, "Общие", qMax(40, BTN_HEIGHT / 2), 1);
-        m_fontTab = makeButton(tabs, fBtn, "Шрифты", qMax(40, BTN_HEIGHT / 2), 1);
+        m_generalTab = makeButton(tabs, fBtn, QCoreApplication::translate("KobrowseSettings", "Общие"), qMax(40, BTN_HEIGHT / 2), 1);
+        m_fontTab = makeButton(tabs, fBtn, QCoreApplication::translate("KobrowseSettings", "Текст"), qMax(40, BTN_HEIGHT / 2), 1);
         v->addLayout(tabs);
         connect(m_generalTab, &QPushButton::clicked, [this]() { setSettingsTab(0); });
         connect(m_fontTab, &QPushButton::clicked, [this]() { setSettingsTab(1); });
@@ -3567,7 +3568,15 @@ private:
             m_minusBtns << static_cast<QPushButton *>(nullptr);
             m_plusBtns << static_cast<QPushButton *>(nullptr);
         }
-        const char *headings[] = { "Файлы", "Корзина", "Поведение", "Открытие книг", "Индексация Kobo", "Отладка", "Список и текст" };
+        const QString headings[] = {
+            QCoreApplication::translate("KobrowseSettings", "Файлы"),
+            QCoreApplication::translate("KobrowseSettings", "Корзина"),
+            QCoreApplication::translate("KobrowseSettings", "Поведение"),
+            QCoreApplication::translate("KobrowseSettings", "Открытие книг"),
+            QCoreApplication::translate("KobrowseSettings", "Индексация Kobo"),
+            QCoreApplication::translate("KobrowseSettings", "Отладка"),
+            QCoreApplication::translate("KobrowseSettings", "Список и текст")
+        };
         for (int g = 0; g < GroupCount; ++g) {
             const SettingGroup group = static_cast<SettingGroup>(g);
             QWidget *block = new QWidget(content);
@@ -3586,19 +3595,19 @@ private:
                 });
                 groupLayout->addLayout(headingRow);
             } else {
-                QLabel *heading = new QLabel(u8(headings[g]), block);
+                QLabel *heading = new QLabel(headings[g], block);
                 heading->setWordWrap(true); heading->setFont(titleFont);
                 heading->setMinimumHeight(rowH / 2);
                 groupLayout->addWidget(heading);
             }
-            for (int i = 0; i < SET_COUNT; ++i) {
+            for (int n = 0; n < SET_COUNT; ++n) {
+                const int i = group == GroupListFont ? (n + SET_COUNT - 1) % SET_COUNT : n;
                 if (settingGroup(u8(SET_ITEMS[i].key)) != group) continue;
                 QWidget *line = new QWidget(body);
                 line->setMinimumHeight(rowH);
                 QHBoxLayout *r = new QHBoxLayout(line);
                 r->setContentsMargins(0, 0, 0, 0); r->setSpacing(qMax(4, qRound(10 * sc)));
-                const QString settingLabel = u8(SET_ITEMS[i].key) == u8("archive_screenshots")
-                    ? KobrowseUi::screenshotLabel() : u8(SET_ITEMS[i].label);
+                const QString settingLabel = QCoreApplication::translate("KobrowseSettings", SET_ITEMS[i].label);
                 QLabel *name = new QLabel(settingLabel, line);
                 name->setFont(fText); name->setWordWrap(true); name->setMinimumWidth(0);
                 name->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
@@ -3609,19 +3618,20 @@ private:
                     QVBoxLayout *textColumn = new QVBoxLayout(); textColumn->setContentsMargins(0, 0, 0, 0); textColumn->setSpacing(2);
                     textColumn->addWidget(name);
                     const QString key = u8(SET_ITEMS[i].key);
-                    const QString hint = key == u8("allow_kobo_session") ? u8("Изменение системных файлов опасно; действует до выхода из Kobrowse.")
-                        : key == u8("allow_adds_edit") ? u8("Изменение файлов приложений может нарушить их работу.")
-                        : key == u8("show_hidden") ? u8("Показывать имена, начинающиеся с точки.")
-                        : key == u8("trash_enabled") ? u8("При выключенной корзине файлы удаляются безвозвратно после подтверждения.")
+                    const QString hint = key == u8("ui_language") ? QCoreApplication::translate("KobrowseSettings", "Авто использует язык Kobo.")
+                        : key == u8("allow_kobo_session") ? QCoreApplication::translate("KobrowseSettings", "Доступ действует до выхода из Kobrowse. Изменения могут повредить систему и библиотеку.")
+                        : key == u8("allow_adds_edit") ? QCoreApplication::translate("KobrowseSettings", "Изменения могут нарушить работу установленных приложений.")
+                        : key == u8("show_hidden") ? QCoreApplication::translate("KobrowseSettings", "Включает файлы и папки с точкой в начале имени.")
+                        : key == u8("trash_enabled") ? QCoreApplication::translate("KobrowseSettings", "Без корзины удаление необратимо и требует подтверждения.")
                         : key == u8("archive_screenshots") ? KobrowseUi::screenshotHint()
-                        : key == u8("use_native_keyboard") ? u8("Использовать клавиатуру Kobo в поиске и редакторе. Если выключено — клавиатура Kobrowse.")
-                        : key == u8("open_books") ? u8("Открывать книги по нажатию в списке файлов и поиске.")
-                        : key == u8("hide_kobo_images") ? u8("Не добавлять изображения (JPG, PNG, GIF, BMP, TIFF, WebP, SVG) в библиотеку Kobo; в Kobrowse они остаются видны.")
-                        : key == u8("hide_kobo_text") ? u8("Не добавлять файлы .txt, .log, .md, .json, .ini и .conf в библиотеку Kobo; в Kobrowse они открываются редактором.")
-                        : key == u8("hide_kobo_dotfiles") ? u8("Не сканировать скрытые папки и файлы .*, кроме .kobo, .kobo-* (включая .kobo-images) и .adobe-digital-editions; прямой доступ сохраняется.")
-                        : key == u8("logging_enabled") ? u8("Журнал операций; старые записи могут содержать личные данные.")
-                        : key == u8("screen_logging_enabled") ? u8("Записывает полные перерисовки областей Kobrowse и недавние действия в screen.log; системные окна не журналируются.")
-                        : key == u8("sleep_logging_enabled") ? u8("Отдельный журнал сна; может содержать имена модулей. Включается независимо.") : QString();
+                        : key == u8("use_native_keyboard") ? QCoreApplication::translate("KobrowseSettings", "При выключении используется встроенная клавиатура Kobrowse.")
+                        : key == u8("open_books") ? QCoreApplication::translate("KobrowseSettings", "Действует в списке файлов и в поиске.")
+                        : key == u8("hide_kobo_images") ? QCoreApplication::translate("KobrowseSettings", "Исключает изображения из библиотеки Kobo. В Kobrowse они остаются доступны.")
+                        : key == u8("hide_kobo_text") ? QCoreApplication::translate("KobrowseSettings", "Исключает .txt, .log, .md, .json, .ini и .conf из библиотеки Kobo. В Kobrowse они остаются доступны.")
+                        : key == u8("hide_kobo_dotfiles") ? QCoreApplication::translate("KobrowseSettings", "Сканер пропускает имена с точкой, кроме .kobo, .kobo-* и .adobe-digital-editions. Доступ по пути сохраняется.")
+                        : key == u8("logging_enabled") ? QCoreApplication::translate("KobrowseSettings", "В старых журналах могут быть имена файлов.")
+                        : key == u8("screen_logging_enabled") ? QCoreApplication::translate("KobrowseSettings", "В screen.log попадают полные перерисовки областей Kobrowse и недавние действия. Окна Nickel не учитываются.")
+                        : key == u8("sleep_logging_enabled") ? QCoreApplication::translate("KobrowseSettings", "В отдельном журнале отмечаются сон и пробуждение; возможны имена модулей.") : QString();
                     if (!hint.isEmpty()) {
                         QLabel *description = new QLabel(hint, line); description->setWordWrap(true);
                         description->setMinimumWidth(0); description->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
@@ -3638,6 +3648,22 @@ private:
                     toggle->setAccessibleName(settingLabel);
                     r->addWidget(toggle);
                     connect(toggle, &QPushButton::clicked, this, [this, i]() { stepSetting(i, 1); });
+                } else if (SET_ITEMS[i].type == S_LANGUAGE) {
+                    const char *labels[] = {QT_TRANSLATE_NOOP("KobrowseSettings", "Авто"),
+                        QT_TRANSLATE_NOOP("KobrowseSettings", "Русский"), QT_TRANSLATE_NOOP("KobrowseSettings", "Английский")};
+                    const char *values[] = {"auto", "ru", "en"};
+                    for (int option = 0; option < 3; ++option) {
+                        auto *button = new SettingChoiceButton(QCoreApplication::translate("KobrowseSettings", labels[option]), fBtn, false, line);
+                        const QString mode = QString::fromLatin1(values[option]);
+                        button->setObjectName(u8("languageChoice_") + mode);
+                        m_languageChoices << button;
+                        r->addWidget(button, 1);
+                        connect(button, &QPushButton::clicked, this, [this, i, mode]() {
+                            if (m_setVals[i] == mode) return;
+                            m_setVals[i] = mode;
+                            saveSettings();
+                        });
+                    }
                 } else if (isFontSizeSetting(u8(SET_ITEMS[i].key))) {
                     QHBoxLayout *controls = new QHBoxLayout();
                     controls->setContentsMargins(0, 0, 0, 0); controls->setSpacing(qMax(4, qRound(10 * sc)));
@@ -3645,7 +3671,7 @@ private:
                     const int bw = qMax(48, qRound(72 * sc));
                     m_minusBtns[i] = makeStepButton(controls, fBtn, "−", rowH, bw, i, -1);
                     SettingSlider *slider = new SettingSlider(SET_ITEMS[i].lo, SET_ITEMS[i].hi, SET_ITEMS[i].step, line, sc);
-                    slider->setAccessibleName(u8(SET_ITEMS[i].label)); m_sliders[i] = slider;
+                    slider->setAccessibleName(QCoreApplication::translate("KobrowseSettings", SET_ITEMS[i].label)); m_sliders[i] = slider;
                     slider->changed = [this, i](double value) {
                         m_setVals[i] = QString::number(value, 'f', SET_ITEMS[i].dec); refreshSettings();
                     };
@@ -3684,20 +3710,20 @@ private:
                 m_homeStatus->setTextFormat(Qt::PlainText); m_homeStatus->setMinimumWidth(0);
                 m_homeStatus->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
                 QHBoxLayout *actions = new QHBoxLayout(); actions->addWidget(m_homeStatus, 1);
-                m_resetHomeButton = makeButton(actions, fBtn, "Сбросить домашнюю папку", rowH, 0);
-                m_resetHomeButton->setMinimumWidth(QFontMetrics(fBtn).width(u8("Сбросить домашнюю папку")) + 2 * BTN_MARGIN + 8);
+                m_resetHomeButton = makeButton(actions, fBtn, QCoreApplication::translate("KobrowseSettings", "Сбросить домашнюю папку"), rowH, 0);
+                m_resetHomeButton->setMinimumWidth(QFontMetrics(fBtn).width(QCoreApplication::translate("KobrowseSettings", "Сбросить домашнюю папку")) + 2 * BTN_MARGIN + 8);
                 connect(m_resetHomeButton, &QPushButton::clicked, [this]() {
                     m_resetHomeDraft = true; saveSettings(); updateHomeDraft();
                 });
                 items->addLayout(actions);
             } else if (group == GroupLogging) {
                 QHBoxLayout *actions = new QHBoxLayout();
-                QPushButton *clearLogs = makeButton(actions, fBtn, "Очистить журнал", rowH, 0);
+                QPushButton *clearLogs = makeButton(actions, fBtn, QCoreApplication::translate("KobrowseSettings", "Очистить журнал"), rowH, 0);
                 clearLogs->setObjectName(u8("settingsClearLog"));
-                clearLogs->setFixedWidth(QFontMetrics(fBtn).width(u8("Очистить журнал")) + 2 * BTN_MARGIN + 8); actions->addStretch(1);
+                clearLogs->setFixedWidth(QFontMetrics(fBtn).width(QCoreApplication::translate("KobrowseSettings", "Очистить журнал")) + 2 * BTN_MARGIN + 8); actions->addStretch(1);
                 connect(clearLogs, &QPushButton::clicked, [this]() {
                     m_pendingDelete = 3;
-                    showConfirmation(u8("Очистить журналы Kobrowse? Это действие нельзя отменить."), u8("Очистить"));
+                    showConfirmation(QCoreApplication::translate("KobrowseSettings", "Очистить журналы Kobrowse? Это действие нельзя отменить."), QCoreApplication::translate("KobrowseSettings", "Очистить"));
                 });
                 items->addLayout(actions);
             }
@@ -3709,16 +3735,16 @@ private:
         rows->addStretch(1);
         QHBoxLayout *resets = new QHBoxLayout();
         resets->setContentsMargins(controlInset, 0, controlInset, 0);
-        m_resetTabButton = makeButton(resets, fBtn, "Сбросить общие настройки", rowH, 0);
+        m_resetTabButton = makeButton(resets, fBtn, QCoreApplication::translate("KobrowseSettings", "Сбросить общие настройки"), rowH, 0);
         m_resetTabButton->setObjectName(u8("resetTab"));
         m_resetTabButton->setProperty("baseRowHeight", rowH);
         resets->addStretch(1);
         connect(m_resetTabButton, &QPushButton::clicked, [this]() {
             m_pendingDelete = 7; m_resetTabPending = m_currentSettingsTab;
             showConfirmation(m_currentSettingsTab == 0
-                ? u8("Сбросить общие настройки? Редактирование .adds будет выключено.")
-                : u8("Сбросить настройки шрифтов?"),
-                u8("Сбросить"));
+                ? QCoreApplication::translate("KobrowseSettings", "Сбросить общие настройки? Редактирование .adds будет выключено.")
+                : QCoreApplication::translate("KobrowseSettings", "Сбросить настройки текста?"),
+                QCoreApplication::translate("KobrowseSettings", "Сбросить"));
         });
         m_settingsScroll->setWidget(content); v->addWidget(m_settingsScroll, 1);
         m_settingsNotice = new FooterNotice(m_settings); m_settingsNotice->setFont(fText);
@@ -3731,10 +3757,10 @@ private:
 
     void updateHomeDraft() {
         setButtonFace(m_resetHomeButton, I_NONE,
-            m_resetHomeDraft ? u8("Сброс домашней: да") : u8("Сбросить домашнюю папку"));
+            m_resetHomeDraft ? QCoreApplication::translate("KobrowseSettings", "Сброс домашней: да") : QCoreApplication::translate("KobrowseSettings", "Сбросить домашнюю папку"));
         if (m_homeStatus) {
             const QString path = m_resetHomeDraft ? m_root : readHomeFolder(m_root, u8(KOBROWSE_HOME));
-            m_homeStatus->setText((m_resetHomeDraft ? u8("После сохранения: ") : u8("Домашняя: ")) + path);
+            m_homeStatus->setText((m_resetHomeDraft ? QCoreApplication::translate("KobrowseSettings", "После сохранения: ") : QCoreApplication::translate("KobrowseSettings", "Домашняя: ")) + path);
         }
     }
 
@@ -3742,7 +3768,7 @@ private:
         const int g = int(group);
         if (!settingGroupAdvanced(group) || !m_advancedButtons[g] || !m_groupBodies[g]) return;
         m_groupBodies[g]->setVisible(m_groupExpanded[g]);
-        const QString title = u8("Дополнительно");
+        const QString title = QCoreApplication::translate("KobrowseSettings", "Дополнительно");
         setButtonFace(m_advancedButtons[g], I_NONE, (m_groupExpanded[g] ? u8("− ") : u8("+ ")) + title);
     }
 
@@ -3751,8 +3777,8 @@ private:
         ButtonFace *face = m_resetTabButton->findChild<ButtonFace *>();
         if (!face) return;
         const QFontMetrics fm(face->font());
-        const int desired = qMax(fm.width(u8("Сбросить общие настройки")),
-                                 fm.width(u8("Сбросить настройки шрифтов"))) + 2 * BTN_MARGIN + 8;
+        const int desired = qMax(fm.width(QCoreApplication::translate("KobrowseSettings", "Сбросить общие настройки")),
+                                 fm.width(QCoreApplication::translate("KobrowseSettings", "Сбросить настройки текста"))) + 2 * BTN_MARGIN + 8;
         const QMargins margins = m_settingsScroll->widget() && m_settingsScroll->widget()->layout()
             ? m_settingsScroll->widget()->layout()->contentsMargins() : QMargins();
         const int available = qMax(1, m_settingsScroll->viewport()->width() - margins.left() - margins.right());
@@ -3766,7 +3792,7 @@ private:
     void setSettingsTab(int tab) {
         m_currentSettingsTab = tab;
         if (m_resetTabButton) setButtonFace(m_resetTabButton, I_NONE, tab == 0
-            ? u8("Сбросить общие настройки") : u8("Сбросить настройки шрифтов"));
+            ? QCoreApplication::translate("KobrowseSettings", "Сбросить общие настройки") : QCoreApplication::translate("KobrowseSettings", "Сбросить настройки текста"));
         updateResetGeometry();
         for (int g = 0; g < GroupCount; ++g)
             m_groupBlocks[g]->setVisible(settingGroupTab(static_cast<SettingGroup>(g)) == tab);
@@ -3802,6 +3828,7 @@ private:
                         if (c != x) v = QString::number(c, 'f', SET_ITEMS[i].dec);
                     }
                 }
+                if (SET_ITEMS[i].type == S_LANGUAGE) v = KobrowseUi::languageMode(v);
                 m_setVals << v;
             }
             m_initialSetVals = m_setVals;
@@ -3860,18 +3887,18 @@ private:
                 const bool enabled = v.toDouble() != 0;
                 const QString key = QString::fromLatin1(SET_ITEMS[i].key);
                 shown = key == u8("trash_enabled")
-                    ? (enabled ? u8("включена") : u8("отключена"))
+                    ? (enabled ? QCoreApplication::translate("KobrowseSettings", "включена") : QCoreApplication::translate("KobrowseSettings", "отключена"))
                     : (key == u8("logging_enabled") || key == u8("sleep_logging_enabled") || key == u8("screen_logging_enabled"))
-                        ? (enabled ? u8("включён") : u8("выключен"))
+                        ? (enabled ? QCoreApplication::translate("KobrowseSettings", "включён") : QCoreApplication::translate("KobrowseSettings", "выключен"))
                         : key == u8("archive_screenshots")
                         ? KobrowseUi::screenshotState(enabled)
                     : key == u8("use_native_keyboard")
-                            ? (enabled ? u8("системная") : u8("собственная"))
+                            ? (enabled ? QCoreApplication::translate("KobrowseSettings", "системная") : QCoreApplication::translate("KobrowseSettings", "собственная"))
                         : key == u8("open_books")
-                            ? (enabled ? u8("открывать") : u8("не открывать"))
+                            ? (enabled ? QCoreApplication::translate("KobrowseSettings", "открывать") : QCoreApplication::translate("KobrowseSettings", "не открывать"))
                             : (key == u8("hide_kobo_images") || key == u8("hide_kobo_text") || key == u8("hide_kobo_dotfiles"))
-                                ? (enabled ? u8("скрывать") : u8("не скрывать"))
-                                : (enabled ? u8("показывать") : u8("скрывать"));
+                                ? (enabled ? QCoreApplication::translate("KobrowseSettings", "скрывать") : QCoreApplication::translate("KobrowseSettings", "не скрывать"))
+                                : (enabled ? QCoreApplication::translate("KobrowseSettings", "показывать") : QCoreApplication::translate("KobrowseSettings", "скрывать"));
             }
             if (SET_ITEMS[i].type == S_FONT && v.isEmpty()) shown = u8("Kobo");
             if (SET_ITEMS[i].type == S_NUM) {
@@ -3879,7 +3906,7 @@ private:
                 const bool autoZero = key == u8("key_font_pt") || key == u8("func_pt");
                 const bool ptSetting = key == u8("list_pt") || key == u8("text_pt");
                 shown = settingNumberDisplay(v, SET_ITEMS[i].lo, SET_ITEMS[i].hi, autoZero,
-                                             ptSetting ? u8(" пт") : QString());
+                                             ptSetting ? QCoreApplication::translate("KobrowseSettings", " пт") : QString());
                 bool valid = false;
                 const double number = QString(v).replace(QLatin1Char(','), QLatin1Char('.')).toDouble(&valid);
                 if (m_sliders[i]) m_sliders[i]->setValue(valid ? number : SET_ITEMS[i].lo);
@@ -3889,8 +3916,8 @@ private:
             if (m_setLabels[i]) {
                 if (SET_ITEMS[i].type == S_NUM) {
                     const QString key = QString::fromLatin1(SET_ITEMS[i].key);
-                    const QString suffix = (key == u8("list_pt") || key == u8("text_pt")) ? u8(" пт") : u8(" мс");
-                    m_setLabels[i]->setText(u8(SET_ITEMS[i].label) + u8(": ") + v + suffix);
+                    const QString suffix = (key == u8("list_pt") || key == u8("text_pt")) ? QCoreApplication::translate("KobrowseSettings", " пт") : QCoreApplication::translate("KobrowseSettings", " мс");
+                    m_setLabels[i]->setText(QCoreApplication::translate("KobrowseSettings", SET_ITEMS[i].label) + u8(": ") + v + suffix);
                 } else m_setLabels[i]->setText(shown);
 
             }
@@ -3919,6 +3946,11 @@ private:
                     if (!anySelected) m_fontChoices[0]->setSelected(true);
                 }
             }
+            if (SET_ITEMS[i].type == S_LANGUAGE) {
+                const QStringList modes = QStringList() << "auto" << "ru" << "en";
+                for (int j = 0; j < m_languageChoices.size(); ++j)
+                    m_languageChoices[j]->setSelected(v == modes.at(j));
+            }
             if (m_switches[i]) m_switches[i]->setChecked(v.toDouble() != 0);
         }
     }
@@ -3934,9 +3966,9 @@ private:
                 m_confirmSetting = i; m_pendingDelete = 8;
                 refreshSettings(); // кнопка уже переключилась до сигнала clicked
                 showConfirmation(QString::fromLatin1(it.key) == u8("allow_kobo_session")
-                    ? u8("Разрешить изменение содержимого .kobo до выхода из Kobrowse? Это может повредить систему и библиотеку. Сначала создайте резервную копию.")
-                    : u8("Разрешить изменение содержимого .adds? Это может повредить установленные приложения. Настройка применится сразу."),
-                    u8("Разрешить"));
+                    ? QCoreApplication::translate("KobrowseSettings", "Разрешить изменение содержимого .kobo до выхода из Kobrowse? Это может повредить систему и библиотеку. Сначала создайте резервную копию.")
+                    : QCoreApplication::translate("KobrowseSettings", "Разрешить изменение содержимого .adds? Это может повредить установленные приложения. Настройка применится сразу."),
+                    QCoreApplication::translate("KobrowseSettings", "Разрешить"));
                 return;
             }
             v = v.toDouble() != 0 ? u8("0") : u8("1");
@@ -3962,11 +3994,12 @@ private:
                 }
             }
         }
+        const bool languageChanged = keys.contains(u8("ui_language"));
         const int screenshotChange = keys.indexOf(u8("archive_screenshots"));
         if (!keys.isEmpty() && !saveConfig(keys, values)) {
             errlog(u8("settings save failed"));
             m_setVals = m_initialSetVals; m_resetHomeDraft = false;
-            refreshSettings(); updateHomeDraft(); showMessage(u8("Не удалось сохранить настройки")); return;
+            refreshSettings(); updateHomeDraft(); showMessage(QCoreApplication::translate("KobrowseSettings", "Не удалось сохранить настройки")); return;
         }
         for (int i = 0; i < SET_COUNT; ++i)
             if (u8(SET_ITEMS[i].key) == u8("allow_kobo_session")) m_allowKobo = m_setVals[i] == u8("1");
@@ -3995,11 +4028,15 @@ private:
         m_resetHomeDraft = false; updateHomeDraft();
         clearSelection(); load();
         klog(u8("settings applied"));
+        if (languageChanged) {
+            refreshSettings();
+            showMessage(QCoreApplication::translate("KobrowseSettings", "Перезапустите Kobo для смены языка"));
+        }
         if (screenshotChange >= 0 && g_screenshotRestore.pending())
             showMessage(KobrowseUi::screenshotUnavailable());
         if (homeResetFailed) {
             errlog(u8("settings home reset failed"));
-            showMessage(u8("Настройки сохранены, но домашнюю папку сбросить не удалось"));
+            showMessage(QCoreApplication::translate("KobrowseSettings", "Настройки сохранены, но домашнюю папку сбросить не удалось"));
         }
     }
 
@@ -4082,7 +4119,7 @@ private:
     QList<QPushButton *> m_stepBtns;    // кнопки «−»/«+» по строкам: 0,1 — строка 0; 2,3 — строка 1 …
     QStringList   m_setVals, m_initialSetVals; // черновик и значения при открытии
     QStringList   m_fonts;              // гарнитуры для выбора
-    QVector<SettingChoiceButton *> m_fontChoices;
+    QVector<SettingChoiceButton *> m_fontChoices, m_languageChoices;
     QTreeWidget  *m_actions = nullptr;
     QWidget      *m_confirm = nullptr;
     ConfirmationText *m_confirmText = nullptr;
@@ -4562,8 +4599,12 @@ static int kobrowse_init() {
         nh_log("uninstall requested; waiting for library failsafe");
         return 0;
     }
-    if (!usbPluggedInViewVisible())
-        KobrowseUi::installEnglish(u8(KOBROWSE_ROOT), *QCoreApplication::instance());
+    if (!usbPluggedInViewVisible()) {
+        QJsonObject config;
+        configRead(config, false);
+        KobrowseUi::installEnglish(u8(KOBROWSE_ROOT), configValue(config, u8("ui_language")).toString(),
+                                   *QCoreApplication::instance());
+    }
     ensureStandbyHook();
     ensureNickelIndexFilterHooks();
     initSleepLifecycle();
@@ -4668,8 +4709,8 @@ static QString standbyState() {
                        : fromKind == 1 ? QString::fromLatin1("kobalt") : QString::fromLatin1("other");
     return u8("canSuspend: вызовов %1, последний %2 мс назад (вызвал %3): %4 (дальше по цепочке %5, держателей %6)")
         .arg(calls).arg(age).arg(from)
-        .arg(canSuspendDecision.load() > 0 ? u8("разрешено") : u8("запрещено"))
-        .arg(canSuspendAnswer.load() > 0 ? u8("разрешено") : u8("запрещено"))
+        .arg(canSuspendDecision.load() > 0 ? QCoreApplication::translate("Browser", "разрешено") : QCoreApplication::translate("Browser", "запрещено"))
+        .arg(canSuspendAnswer.load() > 0 ? QCoreApplication::translate("Browser", "разрешено") : QCoreApplication::translate("Browser", "запрещено"))
         .arg(StandbyGuard::holders());
 }
 

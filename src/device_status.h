@@ -1,5 +1,6 @@
 #ifndef KOBROWSE_DEVICE_STATUS_H
 #define KOBROWSE_DEVICE_STATUS_H
+#include <QCoreApplication>
 #include <QDir>
 #include <QFile>
 #include <QLabel>
@@ -170,12 +171,12 @@ public:
         if (m_battery->text() != text) m_battery->setText(text);
         m_icon->setBattery(battery);
         struct statvfs fs;
-        QString freeText = QString::fromUtf8("Своб.: --");
+        QString freeText = QCoreApplication::translate("DeviceStatus", "Своб.: --");
         if (::statvfs(QFile::encodeName(storageDirectory).constData(), &fs) == 0) {
             const double bytes = double(fs.f_bavail) * double(fs.f_frsize ? fs.f_frsize : fs.f_bsize);
             freeText = bytes >= 1024.0 * 1024 * 1024
-                ? QString::fromUtf8("Своб.: %1 ГБ").arg(bytes / (1024.0 * 1024 * 1024), 0, 'f', 1)
-                : QString::fromUtf8("Своб.: %1 МБ").arg(bytes / (1024.0 * 1024), 0, 'f', 0);
+                ? QCoreApplication::translate("DeviceStatus", "Своб.: %1 ГБ").arg(bytes / (1024.0 * 1024 * 1024), 0, 'f', 1)
+                : QCoreApplication::translate("DeviceStatus", "Своб.: %1 МБ").arg(bytes / (1024.0 * 1024), 0, 'f', 0);
         }
         if (m_free->text() != freeText) m_free->setText(freeText);
     }
@@ -188,8 +189,8 @@ protected:
     }
 private:
     void updateCenter() {
-        const QString text = brightnessActive ? QString::fromUtf8("Яркость: %1%").arg(brightnessPercent)
-            : selectionCount ? QString::fromUtf8("Выделено: %1").arg(selectionCount)
+        const QString text = brightnessActive ? QCoreApplication::translate("DeviceStatus", "Яркость: %1%").arg(brightnessPercent)
+            : selectionCount ? QCoreApplication::translate("DeviceStatus", "Выделено: %1").arg(selectionCount)
             : !statusOverride.isEmpty() ? statusOverride
             : QString::fromLatin1("#%1 %2").arg(QLatin1String(KOBROWSE_BUILD_NUMBER), QLatin1String(KOBROWSE_BUILD_COMMIT));
         if (m_build->text() != text) m_build->setText(text);

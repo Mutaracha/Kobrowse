@@ -6,6 +6,7 @@
 // Отмена проверяется только в безопасных точках: перед элементом, во время
 // чтения/записи и до публикации. Уже опубликованный элемент не откатывается.
 
+#include <QCoreApplication>
 #include "file_mutations.h"
 #include "operation_cancel.h"
 #include <QStringList>
@@ -43,7 +44,7 @@ namespace PasteBatch {
 inline QString sourceLabel(const QString &path) { return QFileInfo(path).fileName(); }
 inline QString conciseError(const QString &raw) {
     const QString head = raw.section(QLatin1Char(';'), 0, 0).trimmed();
-    return head.isEmpty() ? QString::fromUtf8("ошибка операции") : head;
+    return head.isEmpty() ? QCoreApplication::translate("Paste", "ошибка операции") : head;
 }
 
 inline QString uniqueName(const QString &dir, const QString &name, bool isDir) {
@@ -65,8 +66,8 @@ inline PasteOutcome runPaste(const PasteRequest &request, OperationCancel *cance
     PasteOutcome out;
     QStringList completedNames, uiFailed, logErrors;
     bool warned = false;
-    const QString prefix = request.cut ? QString::fromUtf8("Перемещено")
-                                       : QString::fromUtf8("Скопировано");
+    const QString prefix = request.cut ? QCoreApplication::translate("Paste", "Перемещено")
+                                       : QCoreApplication::translate("Paste", "Скопировано");
     const QString opTag = request.cut ? QString::fromUtf8("move") : QString::fromUtf8("copy");
     const QString cleanTrash = request.trash.isEmpty()
         ? QString()
@@ -94,9 +95,9 @@ inline PasteOutcome runPaste(const PasteRequest &request, OperationCancel *cance
             ++out.failed;
             warned = true;
             out.remaining << source;
-            uiFailed << name + QString::fromUtf8(directoryInTrash || sourceInTrash
-                                                 ? " — операция с корзиной недоступна"
-                                                 : " — нет доступа или защищён");
+            uiFailed << name + (directoryInTrash || sourceInTrash
+                                                 ? QCoreApplication::translate("Paste", " — операция с корзиной недоступна")
+                                                 : QCoreApplication::translate("Paste", " — нет доступа или защищён"));
             logErrors << QString::fromUtf8("paste %1 denied: %2 -> %3").arg(opTag, source, request.directory);
             continue;
         }
@@ -105,7 +106,7 @@ inline PasteOutcome runPaste(const PasteRequest &request, OperationCancel *cance
             ++out.failed;
             warned = true;
             out.remaining << source;
-            uiFailed << name + QString::fromUtf8(" — нельзя вставить папку в себя");
+            uiFailed << name + QCoreApplication::translate("Paste", " — нельзя вставить папку в себя");
             logErrors << QString::fromUtf8("paste %1 into self: %2 -> %3").arg(opTag, source, request.directory);
             continue;
         }
@@ -119,7 +120,7 @@ inline PasteOutcome runPaste(const PasteRequest &request, OperationCancel *cance
             ++out.failed;
             warned = true;
             out.remaining << source;
-            uiFailed << name + QString::fromUtf8(" — содержит ссылку или недоступный файл");
+            uiFailed << name + QCoreApplication::translate("Paste", " — содержит ссылку или недоступный файл");
             logErrors << QString::fromUtf8("paste copy unsafe/unreadable tree: %1").arg(source);
             continue;
         }
@@ -163,7 +164,7 @@ inline PasteOutcome runPaste(const PasteRequest &request, OperationCancel *cance
             } else {
                 out.remaining << request.sources.mid(i);
             }
-            if (error.contains(QString::fromUtf8("временная папка")))
+            if (error.contains(QCoreApplication::translate("Paste", "временная папка")))
                 logErrors << QString::fromUtf8("paste %1 cancel cleanup (%2): %3").arg(opTag, source, error);
             break;
         } else {
@@ -176,27 +177,27 @@ inline PasteOutcome runPaste(const PasteRequest &request, OperationCancel *cance
     ::sync();
     if (!logErrors.isEmpty()) out.errorLog = logErrors.join(QString::fromUtf8(" | "));
     if (!uiFailed.isEmpty()) {
-        out.detail = QString::fromUtf8("Ошибки:\n") + uiFailed.join(QString::fromUtf8("\n"));
+        out.detail = QCoreApplication::translate("Paste", "Ошибки:\n") + uiFailed.join(QString::fromUtf8("\n"));
         if (!completedNames.isEmpty())
-            out.detail += QString::fromUtf8("\nВыполнено: ") + completedNames.join(QString::fromUtf8(", "));
+            out.detail += QCoreApplication::translate("Paste", "\nВыполнено: ") + completedNames.join(QString::fromUtf8(", "));
     }
     if (out.cancelled) {
         if (out.done == 0 && out.failed == 0) {
-            out.summary = QString::fromUtf8("Отменено пользователем");
+            out.summary = QCoreApplication::translate("Paste", "Отменено пользователем");
         } else {
-            out.summary = QString::fromUtf8("Отменено пользователем. %1: %2%3").arg(prefix).arg(out.done)
-                              .arg(out.failed ? QString::fromUtf8("; ошибок: %1").arg(out.failed)
+            out.summary = QCoreApplication::translate("Paste", "Отменено пользователем. %1: %2%3").arg(prefix).arg(out.done)
+                              .arg(out.failed ? QCoreApplication::translate("Paste", "; ошибок: %1").arg(out.failed)
                                               : QString());
         }
     } else if (!out.remaining.isEmpty()) {
-        out.summary = QString::fromUtf8("Не выполнено: %1 из %2")
+        out.summary = QCoreApplication::translate("Paste", "Не выполнено: %1 из %2")
                           .arg(out.remaining.size()).arg(out.done + out.alreadyHere + out.remaining.size());
     } else if (warned) {
-        out.summary = QString::fromUtf8("Выполнено с предупреждением");
+        out.summary = QCoreApplication::translate("Paste", "Выполнено с предупреждением");
     } else if (out.alreadyHere) {
         out.summary = out.done
-            ? QString::fromUtf8("Перемещено: %1; уже здесь: %2").arg(out.done).arg(out.alreadyHere)
-            : QString::fromUtf8("Уже в этой папке: %1").arg(out.alreadyHere);
+            ? QCoreApplication::translate("Paste", "Перемещено: %1; уже здесь: %2").arg(out.done).arg(out.alreadyHere)
+            : QCoreApplication::translate("Paste", "Уже в этой папке: %1").arg(out.alreadyHere);
     } else {
         out.summary = QString::fromUtf8("%1: %2").arg(prefix).arg(out.done);
     }

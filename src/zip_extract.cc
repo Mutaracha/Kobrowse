@@ -1,3 +1,4 @@
+#include <QCoreApplication>
 #include "zip_extract.h"
 #include "zip_validator.h"
 #include "file_mutations.h"
@@ -21,22 +22,22 @@ public:
         : base(path), hooks(testHooks), cancel(cancelToken), chunkHook(hook) { dirs.insert(QString()); }
     ~StageSink() { if (fd >= 0) ::close(fd); }
     bool beginArchive(quint64 total, int count, QString &error) override {
-        if (cancel && cancel->requested()) return fail(error, "Распаковка архива остановлена");
+        if (cancel && cancel->requested()) return fail(error, QCoreApplication::translate("Zip", "Распаковка архива остановлена"));
         struct statvfs info;
         if (::statvfs(QFile::encodeName(base).constData(), &info) != 0)
-            return fail(error, "Не удалось определить свободное место");
+            return fail(error, QCoreApplication::translate("Zip", "Не удалось определить свободное место"));
         const quint64 unit = info.f_frsize ? info.f_frsize : info.f_bsize;
-        if (!unit || unit > 4 * 1024 * 1024) return fail(error, "Не удалось определить свободное место");
+        if (!unit || unit > 4 * 1024 * 1024) return fail(error, QCoreApplication::translate("Zip", "Не удалось определить свободное место"));
         const quint64 avail = quint64(info.f_bavail) > std::numeric_limits<quint64>::max() / unit
             ? std::numeric_limits<quint64>::max() : quint64(info.f_bavail) * unit;
         // Old kernels need a second copy during safe no-overwrite publication.
         const quint64 needed = 2 * total + 2 * quint64(count) * unit + 1024 * 1024;
-        if (avail < needed) return fail(error, "Недостаточно свободного места для распаковки");
+        if (avail < needed) return fail(error, QCoreApplication::translate("Zip", "Недостаточно свободного места для распаковки"));
         return true;
     }
     bool begin(const QString &name, bool directory, QString &error) override {
-        if (cancel && cancel->requested()) return fail(error, "Распаковка архива остановлена");
-        if (fd >= 0) return fail(error, "Не закрыт предыдущий файл");
+        if (cancel && cancel->requested()) return fail(error, QCoreApplication::translate("Zip", "Распаковка архива остановлена"));
+        if (fd >= 0) return fail(error, QCoreApplication::translate("Zip", "Не закрыт предыдущий файл"));
         QString path = name;
         if (directory) path.chop(1);
         const QStringList parts = path.split(QLatin1Char('/'));
@@ -48,35 +49,35 @@ public:
             if (dirs.contains(relative)) continue;
             if (QFile::decodeName(QFile::encodeName(parts.at(i))) != parts.at(i)
                 || ::mkdir(QFile::encodeName(base + QLatin1Char('/') + relative).constData(), 0700) != 0)
-                return fail(error, "Не удалось создать папку или обнаружен конфликт имён");
+                return fail(error, QCoreApplication::translate("Zip", "Не удалось создать папку или обнаружен конфликт имён"));
             dirs.insert(relative);
         }
         if (directory) return true;
         const QString leaf = parts.last();
         if (QFile::decodeName(QFile::encodeName(leaf)) != leaf)
-            return fail(error, "Имя файла невозможно сохранить без потерь");
+            return fail(error, QCoreApplication::translate("Zip", "Имя файла невозможно сохранить без потерь"));
         fd = ::open(QFile::encodeName(base + QLatin1Char('/') + path).constData(),
                     O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
-        return fd >= 0 || fail(error, "Не удалось создать файл или обнаружен конфликт имён");
+        return fd >= 0 || fail(error, QCoreApplication::translate("Zip", "Не удалось создать файл или обнаружен конфликт имён"));
     }
     bool write(const char *data, int size, QString &error) override {
-        if (cancel && cancel->requested()) return fail(error, "Распаковка архива остановлена");
-        if (fd < 0) return fail(error, "Неожиданные данные папки ZIP");
+        if (cancel && cancel->requested()) return fail(error, QCoreApplication::translate("Zip", "Распаковка архива остановлена"));
+        if (fd < 0) return fail(error, QCoreApplication::translate("Zip", "Неожиданные данные папки ZIP"));
         if (hooks && hooks->write) {
-            if (!hooks->write(fd, data, size)) return fail(error, "Ошибка записи файла");
+            if (!hooks->write(fd, data, size)) return fail(error, QCoreApplication::translate("Zip", "Ошибка записи файла"));
             if (chunkHook) chunkHook(size, cancel);
-            if (cancel && cancel->requested()) return fail(error, "Распаковка архива остановлена");
+            if (cancel && cancel->requested()) return fail(error, QCoreApplication::translate("Zip", "Распаковка архива остановлена"));
             return true;
         }
         int done = 0;
         while (done < size) {
-            if (cancel && cancel->requested()) return fail(error, "Распаковка архива остановлена");
+            if (cancel && cancel->requested()) return fail(error, QCoreApplication::translate("Zip", "Распаковка архива остановлена"));
             const ssize_t n = ::write(fd, data + done, size - done);
             if (n < 0 && errno == EINTR) continue;
-            if (n <= 0) return fail(error, "Ошибка записи файла");
+            if (n <= 0) return fail(error, QCoreApplication::translate("Zip", "Ошибка записи файла"));
             done += int(n);
             if (chunkHook) chunkHook(int(n), cancel);
-            if (cancel && cancel->requested()) return fail(error, "Распаковка архива остановлена");
+            if (cancel && cancel->requested()) return fail(error, QCoreApplication::translate("Zip", "Распаковка архива остановлена"));
         }
         return true;
     }
@@ -85,11 +86,11 @@ public:
         const bool flushed = ::fsync(fd) == 0;
         const bool closed = ::close(fd) == 0;
         fd = -1;
-        if (cancel && cancel->requested()) return fail(error, "Распаковка архива остановлена");
-        return (flushed && closed) || fail(error, "Не удалось завершить запись файла");
+        if (cancel && cancel->requested()) return fail(error, QCoreApplication::translate("Zip", "Распаковка архива остановлена"));
+        return (flushed && closed) || fail(error, QCoreApplication::translate("Zip", "Не удалось завершить запись файла"));
     }
 private:
-    static bool fail(QString &error, const char *text) { error = QString::fromUtf8(text); return false; }
+    static bool fail(QString &error, const QString &text) { error = text; return false; }
     QString base;
     const ZipExtractHooks *hooks;
     OperationCancel *cancel;
@@ -100,7 +101,7 @@ private:
 
 bool cleanupStage(const QString &root, const QString &path, QString &error, const ZipExtractHooks *hooks) {
     const bool ok = hooks && hooks->cleanup ? hooks->cleanup(root, path) : removeTreeNoFollow(root, path);
-    if (!ok) error += QString::fromUtf8("; временная папка сохранена: ") + path;
+    if (!ok) error += QCoreApplication::translate("Zip", "; временная папка сохранена: ") + path;
     return ok;
 }
 
@@ -112,20 +113,20 @@ bool copyReserved(const QString &root, const QString &from, const QString &to,
                   bool &created, QString &error, const ZipExtractHooks *hooks,
                   OperationCancel *cancel, const ZipExtractChunkHook &chunkHook) {
     if (cancel && cancel->requested()) {
-        error = QString::fromUtf8("Распаковка архива остановлена");
+        error = QCoreApplication::translate("Zip", "Распаковка архива остановлена");
         return false;
     }
     if (!safeLocalPath(root, from) || !safeLocalPath(root, QFileInfo(to).absolutePath())) {
-        error = QString::fromUtf8("Небезопасный путь публикации"); return false;
+        error = QCoreApplication::translate("Zip", "Небезопасный путь публикации"); return false;
     }
     const QFileInfo src(from);
     if (src.isDir()) {
         if (::mkdir(QFile::encodeName(to).constData(), 0700) != 0) {
-            error = QString::fromUtf8("Не удалось создать папку назначения"); return false;
+            error = QCoreApplication::translate("Zip", "Не удалось создать папку назначения"); return false;
         }
         created = true;
         QFileInfoList children;
-        if (!operationEntries(from, children)) { error = QString::fromUtf8("Не удалось прочитать временную папку"); return false; }
+        if (!operationEntries(from, children)) { error = QCoreApplication::translate("Zip", "Не удалось прочитать временную папку"); return false; }
         for (const QFileInfo &child : children) {
             bool childCreated = false;
             if (!copyReserved(root, child.absoluteFilePath(), to + QLatin1Char('/') + child.fileName(),
@@ -134,11 +135,11 @@ bool copyReserved(const QString &root, const QString &from, const QString &to,
         }
         return true;
     }
-    if (!src.isFile() || src.isSymLink()) { error = QString::fromUtf8("Недопустимый временный файл"); return false; }
+    if (!src.isFile() || src.isSymLink()) { error = QCoreApplication::translate("Zip", "Недопустимый временный файл"); return false; }
     int input = ::open(QFile::encodeName(from).constData(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
-    if (input < 0) { error = QString::fromUtf8("Не удалось открыть временный файл"); return false; }
+    if (input < 0) { error = QCoreApplication::translate("Zip", "Не удалось открыть временный файл"); return false; }
     int output = ::open(QFile::encodeName(to).constData(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
-    if (output < 0) { ::close(input); error = QString::fromUtf8("Не удалось создать файл назначения"); return false; }
+    if (output < 0) { ::close(input); error = QCoreApplication::translate("Zip", "Не удалось создать файл назначения"); return false; }
     created = true;
     bool ok = true, cancelled = false;
     char buffer[32768];
@@ -173,9 +174,9 @@ bool copyReserved(const QString &root, const QString &from, const QString &to,
         if (cancelled) {
             ::unlink(QFile::encodeName(to).constData());
             created = false;
-            error = QString::fromUtf8("Распаковка архива остановлена");
+            error = QCoreApplication::translate("Zip", "Распаковка архива остановлена");
         } else {
-            error = QString::fromUtf8("Ошибка записи при публикации");
+            error = QCoreApplication::translate("Zip", "Ошибка записи при публикации");
         }
     }
     return ok;
@@ -203,24 +204,24 @@ bool extractZipArchive(const QString &root, const QString &archive, QString &pub
     if (publishedCount) *publishedCount = 0;
     if (affectedBooks) *affectedBooks = false;
     if (cancel && cancel->requested()) {
-        error = QString::fromUtf8("Распаковка архива остановлена");
+        error = QCoreApplication::translate("Zip", "Распаковка архива остановлена");
         return false;
     }
     const QFileInfo info(archive);
     const QString parent = info.absolutePath();
     if (!safeLocalPath(root, archive) || !info.isFile() || protectedLocalPath(root, archive, allowAdds, allowKobo)
         || !safeLocalPath(root, parent) || !writableLocalDirectory(root, parent, allowAdds, allowKobo)) {
-        error = QString::fromUtf8("Архив или папка защищены или недоступны"); return false;
+        error = QCoreApplication::translate("Zip", "Архив или папка защищены или недоступны"); return false;
     }
     const int raw = ::open(QFile::encodeName(archive).constData(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
-    if (raw < 0) { error = QString::fromUtf8("Не удалось открыть архив"); return false; }
+    if (raw < 0) { error = QCoreApplication::translate("Zip", "Не удалось открыть архив"); return false; }
     QFile source;
     if (!source.open(raw, QIODevice::ReadOnly, QFile::AutoCloseHandle)) {
-        ::close(raw); error = QString::fromUtf8("Не удалось открыть архив"); return false;
+        ::close(raw); error = QCoreApplication::translate("Zip", "Не удалось открыть архив"); return false;
     }
     QTemporaryDir temporary(parent + QLatin1String("/.kobrowse-extract-XXXXXX"));
     if (!temporary.isValid() || !safeLocalPath(root, temporary.path())) {
-        error = QString::fromUtf8("Не удалось создать временную папку"); return false;
+        error = QCoreApplication::translate("Zip", "Не удалось создать временную папку"); return false;
     }
     temporary.setAutoRemove(false);
     const QString stage = temporary.path();
@@ -233,25 +234,25 @@ bool extractZipArchive(const QString &root, const QString &archive, QString &pub
     if (!extracted) {
         if (error.isEmpty())
             error = (cancel && cancel->requested())
-                ? QString::fromUtf8("Распаковка архива остановлена")
-                : QString::fromUtf8("Не удалось проверить архив");
+                ? QCoreApplication::translate("Zip", "Распаковка архива остановлена")
+                : QCoreApplication::translate("Zip", "Не удалось проверить архив");
         cleanupStage(root, stage, error, hooks); return false;
     }
     if (cancel && cancel->requested()) {
-        error = QString::fromUtf8("Распаковка архива остановлена");
+        error = QCoreApplication::translate("Zip", "Распаковка архива остановлена");
         cleanupStage(root, stage, error, hooks);
         return false;
     }
     QFileInfoList entries;
     if (!operationEntries(stage, entries)) {
-        error = QString::fromUtf8("Не удалось прочитать временную папку");
+        error = QCoreApplication::translate("Zip", "Не удалось прочитать временную папку");
         cleanupStage(root, stage, error, hooks); return false;
     }
     std::stable_sort(entries.begin(), entries.end(), browserEntryLess);
     QStringList completed;
     for (const QFileInfo &entry : entries) {
         if (cancel && cancel->requested()) {
-            error = QString::fromUtf8("Распаковка архива остановлена");
+            error = QCoreApplication::translate("Zip", "Распаковка архива остановлена");
             cleanupStage(root, stage, error, hooks);
             if (publishedCount) *publishedCount = completed.size();
             return false;
@@ -266,7 +267,7 @@ bool extractZipArchive(const QString &root, const QString &archive, QString &pub
         QString target;
         for (int n = 0; n < 10000; ++n) {
             if (cancel && cancel->requested()) {
-                error = QString::fromUtf8("Распаковка архива остановлена");
+                error = QCoreApplication::translate("Zip", "Распаковка архива остановлена");
                 break;
             }
             const QString name = n == 0 ? original : base + QLatin1Char('_') + QString::number(n) + ext;
@@ -274,7 +275,7 @@ bool extractZipArchive(const QString &root, const QString &archive, QString &pub
             bool occupied = false;
             if (!safeLocalPath(root, parent) || !writableLocalDirectory(root, parent, allowAdds, allowKobo)
                 || protectedLocalPath(root, target, allowAdds, allowKobo) || !nameOccupied(parent, name, occupied)) {
-                error = QString::fromUtf8("Место назначения недоступно"); break;
+                error = QCoreApplication::translate("Zip", "Место назначения недоступно"); break;
             }
             if (occupied) continue;
             const int result = hooks && hooks->publish ? hooks->publish(entry.absoluteFilePath(), target)
@@ -289,25 +290,25 @@ bool extractZipArchive(const QString &root, const QString &archive, QString &pub
                 break;
             }
             if (result == EUCLEAN) { partial = true; error = atomicRenameError(result, target); }
-            else error = QString::fromUtf8("Не удалось опубликовать файл");
+            else error = QCoreApplication::translate("Zip", "Не удалось опубликовать файл");
             break;
         }
         if (!success) {
             if (publishedCount) *publishedCount = completed.size();
             if (cancel && cancel->requested() && !partial) {
-                if (error.isEmpty()) error = QString::fromUtf8("Распаковка архива остановлена");
+                if (error.isEmpty()) error = QCoreApplication::translate("Zip", "Распаковка архива остановлена");
                 cleanupStage(root, stage, error, hooks);
                 return false;
             }
-            if (error.isEmpty()) error = QString::fromUtf8("Не удалось выбрать свободное имя");
+            if (error.isEmpty()) error = QCoreApplication::translate("Zip", "Не удалось выбрать свободное имя");
             if (partial) {
-                completed.prepend(target + QString::fromUtf8(" (не полностью)"));
+                completed.prepend(target + QCoreApplication::translate("Zip", " (не полностью)"));
                 if (affectedBooks && !*affectedBooks && pathContainsBookFiles(root, target))
                     *affectedBooks = true;
             }
             if (!completed.isEmpty()) {
-                error += QString::fromUtf8("; временная папка: ") + stage
-                    + QString::fromUtf8("; опубликовано или начато: ") + completed.join(QString::fromUtf8(", "));
+                error += QCoreApplication::translate("Zip", "; временная папка: ") + stage
+                    + QCoreApplication::translate("Zip", "; опубликовано или начато: ") + completed.join(QString::fromUtf8(", "));
             } else cleanupStage(root, stage, error, hooks);
             return false;
         }
@@ -317,7 +318,7 @@ bool extractZipArchive(const QString &root, const QString &archive, QString &pub
     }
     if (publishedCount) *publishedCount = completed.size();
     if (!cleanupStage(root, stage, error, hooks)) {
-        error = QString::fromUtf8("Файлы извлечены, но не удалось удалить временную папку: ") + stage;
+        error = QCoreApplication::translate("Zip", "Файлы извлечены, но не удалось удалить временную папку: ") + stage;
         return false;
     }
     published = parent;

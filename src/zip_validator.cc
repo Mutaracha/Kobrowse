@@ -1,3 +1,4 @@
+#include <QCoreApplication>
 #include "zip_validator.h"
 #include "operation_cancel.h"
 #include "zip_path_manifest.h"
@@ -34,8 +35,8 @@ quint32 number32(const QByteArray &bytes, int offset) {
     return qFromLittleEndian<quint32>(reinterpret_cast<const uchar *>(bytes.constData() + offset));
 }
 
-bool reject(QString &error, const char *message) {
-    error = QString::fromUtf8(message);
+bool reject(QString &error, const QString &message) {
+    error = message;
     return false;
 }
 
@@ -112,18 +113,18 @@ public:
 
 private:
     bool cancelled() {
-        return cancel_ && cancel_->requested() && !reject(error_, "Операция остановлена");
+        return cancel_ && cancel_->requested() && !reject(error_, QCoreApplication::translate("Zip", "Операция остановлена"));
     }
 
     bool prepareSource() {
         if (!source_.isOpen() || !source_.isReadable() || source_.isSequential())
-            return reject(error_, "Архив недоступен для чтения");
+            return reject(error_, QCoreApplication::translate("Zip", "Архив недоступен для чтения"));
         if (!captureStamp(source_, initialStamp_))
-            return reject(error_, "Архив должен быть обычным файлом");
+            return reject(error_, QCoreApplication::translate("Zip", "Архив должен быть обычным файлом"));
         fileLength_ = source_.size();
         if (fileLength_ != initialStamp_.size || fileLength_ < kEndRecordBytes
             || quint64(fileLength_) >= 0xffffffffULL)
-            return reject(error_, "Недопустимый размер ZIP32");
+            return reject(error_, QCoreApplication::translate("Zip", "Недопустимый размер ZIP32"));
         return true;
     }
 
@@ -146,7 +147,7 @@ private:
         const qint64 tailLength = fileLength_ - tailOffset;
         QByteArray tail;
         if (!readRange(tailOffset, tailLength, tail))
-            return reject(error_, "Не удалось прочитать ZIP");
+            return reject(error_, QCoreApplication::translate("Zip", "Не удалось прочитать ZIP"));
 
         int endOffset = -1;
         for (int cursor = tail.size() - int(kEndRecordBytes); cursor >= 0; --cursor) {
@@ -157,12 +158,12 @@ private:
             }
         }
         if (endOffset < 0)
-            return reject(error_, "Повреждённый или отсутствующий конец ZIP");
+            return reject(error_, QCoreApplication::translate("Zip", "Повреждённый или отсутствующий конец ZIP"));
 
         const QByteArray record = tail.mid(endOffset, int(kEndRecordBytes));
         if (number16(record, 4) != 0 || number16(record, 6) != 0
             || number16(record, 8) != number16(record, 10))
-            return reject(error_, "Повреждённый или многотомный ZIP");
+            return reject(error_, QCoreApplication::translate("Zip", "Повреждённый или многотомный ZIP"));
 
         entryCount_ = number16(record, 10);
         directoryBytes_ = number32(record, 12);
@@ -170,7 +171,7 @@ private:
         endRecordOffset_ = tailOffset + endOffset;
         if (entryCount_ > ZipLimits::maxEntries || directoryBytes_ > ZipLimits::maxDirectory
             || quint64(directoryOffset_) + directoryBytes_ != quint64(endRecordOffset_))
-            return reject(error_, "ZIP превышает ограничения или повреждён");
+            return reject(error_, QCoreApplication::translate("Zip", "ZIP превышает ограничения или повреждён"));
         return true;
     }
 
@@ -190,7 +191,7 @@ private:
         QByteArray rawDirectory;
         if (!readRange(directoryOffset_, directoryBytes_, rawDirectory)
             || rawDirectory.size() != int(directoryBytes_))
-            return reject(error_, "Не удалось прочитать каталог ZIP");
+            return reject(error_, QCoreApplication::translate("Zip", "Не удалось прочитать каталог ZIP"));
 
         ZipPathManifest names;
         quint64 totalPlainBytes = 0;
@@ -199,7 +200,7 @@ private:
             if (cancelled()) return false;
             if (rawDirectory.size() - cursor < 46
                 || number32(rawDirectory, cursor) != kDirectoryEntry)
-                return reject(error_, "Повреждён каталог ZIP");
+                return reject(error_, QCoreApplication::translate("Zip", "Повреждён каталог ZIP"));
 
             const int nameBytes = number16(rawDirectory, cursor + 28);
             const int extraBytes = number16(rawDirectory, cursor + 30);
@@ -207,11 +208,11 @@ private:
             const int next = cursor + 46 + nameBytes + extraBytes + commentBytes;
             if (nameBytes == 0 || next > rawDirectory.size()
                 || number16(rawDirectory, cursor + 34) != 0)
-                return reject(error_, "Повреждён каталог ZIP");
+                return reject(error_, QCoreApplication::translate("Zip", "Повреждён каталог ZIP"));
 
             const QByteArray extra = rawDirectory.mid(cursor + 46 + nameBytes, extraBytes);
             if (!validExtraFields(extra))
-                return reject(error_, "Повреждены дополнительные поля ZIP");
+                return reject(error_, QCoreApplication::translate("Zip", "Повреждены дополнительные поля ZIP"));
 
             ZipEntry entry = {};
             entry.rawName = rawDirectory.mid(cursor + 46, nameBytes);
@@ -225,24 +226,24 @@ private:
 
             if (!validEntryAttributes(rawDirectory, cursor, entry)
                 || !validEntryEncodingAndMethod(entry))
-                return reject(error_, "Неподдерживаемый тип или параметры записи ZIP");
+                return reject(error_, QCoreApplication::translate("Zip", "Неподдерживаемый тип или параметры записи ZIP"));
             if (entry.plainBytes > ZipLimits::maxFile || entry.packedBytes > ZipLimits::maxFile
                 || (entry.directory && entry.plainBytes != 0))
-                return reject(error_, "Неподдерживаемый или слишком большой элемент ZIP");
+                return reject(error_, QCoreApplication::translate("Zip", "Неподдерживаемый или слишком большой элемент ZIP"));
             if (entry.plainBytes > ZipLimits::maxTotal - totalPlainBytes)
-                return reject(error_, "ZIP превышает общий предел распаковки");
+                return reject(error_, QCoreApplication::translate("Zip", "ZIP превышает общий предел распаковки"));
             totalPlainBytes += entry.plainBytes;
 
             QString pathError;
             if (!names.add(entry.rawName, (entry.flags & kUtf8Flag) != 0,
                            entry.directory, pathError))
-                return reject(error_, "Недопустимые имена или размер ZIP");
+                return reject(error_, QCoreApplication::translate("Zip", "Недопустимые имена или размер ZIP"));
 
             entries_.append(entry);
             cursor = next;
         }
         if (cursor != rawDirectory.size())
-            return reject(error_, "Некорректный размер каталога ZIP");
+            return reject(error_, QCoreApplication::translate("Zip", "Некорректный размер каталога ZIP"));
         expandedBytes_ = totalPlainBytes;
         return true;
     }
@@ -269,7 +270,7 @@ private:
             ZipEntry &entry = entries_[index];
             const quint64 headerOffset = entry.headerOffset;
             if (headerOffset > directoryOffset_ || directoryOffset_ - headerOffset < 30)
-                return reject(error_, "Повреждён локальный заголовок ZIP");
+                return reject(error_, QCoreApplication::translate("Zip", "Повреждён локальный заголовок ZIP"));
 
             const qint64 localOffset = qint64(headerOffset);
             QByteArray header;
@@ -278,17 +279,17 @@ private:
                 || number16(header, 6) != entry.flags
                 || number16(header, 8) != entry.method
                 || number16(header, 26) != entry.rawName.size())
-                return reject(error_, "Несовпадение заголовков ZIP");
+                return reject(error_, QCoreApplication::translate("Zip", "Несовпадение заголовков ZIP"));
 
             const bool descriptorFollows = (entry.flags & kDescriptorFlag) != 0;
             if (!localSizesAgree(header, entry, descriptorFollows))
-                return reject(error_, "Несовпадение размеров или CRC ZIP");
+                return reject(error_, QCoreApplication::translate("Zip", "Несовпадение размеров или CRC ZIP"));
 
             const int localNameBytes = number16(header, 26);
             const int localExtraBytes = number16(header, 28);
             const qint64 dataOffset = localOffset + 30 + localNameBytes + localExtraBytes;
             if (quint64(dataOffset) > directoryOffset_)
-                return reject(error_, "Повреждены границы локальной записи ZIP");
+                return reject(error_, QCoreApplication::translate("Zip", "Повреждены границы локальной записи ZIP"));
 
             QByteArray localName;
             QByteArray localExtra;
@@ -296,11 +297,11 @@ private:
                 || localName != entry.rawName
                 || !readRange(localOffset + 30 + localNameBytes, localExtraBytes, localExtra)
                 || localExtra.size() != localExtraBytes || !validExtraFields(localExtra))
-                return reject(error_, "Несовпадение имени или дополнительных полей ZIP");
+                return reject(error_, QCoreApplication::translate("Zip", "Несовпадение имени или дополнительных полей ZIP"));
 
             const quint64 available = directoryOffset_ - quint64(dataOffset);
             if (entry.packedBytes > available)
-                return reject(error_, "Данные записи ZIP выходят за границы каталога");
+                return reject(error_, QCoreApplication::translate("Zip", "Данные записи ZIP выходят за границы каталога"));
             entry.dataOffset = dataOffset;
             entry.recordEnd = dataOffset + entry.packedBytes;
             if (descriptorFollows && !includeDataDescriptor(entry)) return false;
@@ -311,7 +312,7 @@ private:
         });
         for (int index = 1; index < entries_.size(); ++index) {
             if (quint64(entries_[index - 1].recordEnd) > entries_[index].headerOffset)
-                return reject(error_, "Перекрывающиеся записи ZIP");
+                return reject(error_, QCoreApplication::translate("Zip", "Перекрывающиеся записи ZIP"));
         }
         return true;
     }
@@ -333,7 +334,7 @@ private:
         const qint64 inspectBytes = qMin<qint64>(16, remaining);
         QByteArray descriptor;
         if (!readRange(entry.recordEnd, inspectBytes, descriptor))
-            return reject(error_, "Повреждён дескриптор ZIP");
+            return reject(error_, QCoreApplication::translate("Zip", "Повреждён дескриптор ZIP"));
 
         qint64 descriptorBytes = 0;
         if (descriptor.size() >= 16 && number32(descriptor, 0) == kDescriptorMark
@@ -346,7 +347,7 @@ private:
                    && number32(descriptor, 8) == entry.plainBytes) {
             descriptorBytes = 12;
         } else {
-            return reject(error_, "Повреждён дескриптор ZIP");
+            return reject(error_, QCoreApplication::translate("Zip", "Повреждён дескриптор ZIP"));
         }
         entry.recordEnd += descriptorBytes;
         return true;
@@ -360,7 +361,7 @@ private:
             const QString name = QString::fromUtf8(entry.rawName.constData(), entry.rawName.size());
             if (sink_ && !sink_->begin(name, entry.directory, error_)) return false;
             if (!streamAndCheck(entry)) {
-                if (error_.isEmpty()) error_ = QString::fromUtf8("Повреждённые данные или CRC ZIP");
+                if (error_.isEmpty()) error_ = QCoreApplication::translate("Zip", "Повреждённые данные или CRC ZIP");
                 return false;
             }
             if (sink_ && !sink_->end(error_)) return false;
@@ -441,7 +442,7 @@ private:
     bool verifySourceUnchanged() {
         FileStamp finalStamp;
         if (!captureStamp(source_, finalStamp) || !stampsMatch(initialStamp_, finalStamp))
-            return reject(error_, "Архив изменился во время проверки");
+            return reject(error_, QCoreApplication::translate("Zip", "Архив изменился во время проверки"));
         return true;
     }
 

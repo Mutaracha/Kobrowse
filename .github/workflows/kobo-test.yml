@@ -24,7 +24,9 @@ jobs:
           sudo apt-get "${apt_options[@]}" -o APT::Update::Error-Mode=any update
           sudo apt-get "${apt_options[@]}" install -y qtbase5-dev qttools5-dev-tools pkg-config zlib1g-dev dosfstools
       - name: Test English catalogue and Russian fallback
-        run: bash tests/run-localization-tests.sh
+        run: |
+          python3 tests/check-localization.py
+          bash tests/run-localization-tests.sh
       - name: Test filesystem policies
         run: |
           mkdir -p build

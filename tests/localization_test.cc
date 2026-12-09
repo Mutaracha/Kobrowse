@@ -16,22 +16,32 @@ int main(int argc, char **argv) {
     require(work.isValid(), "scratch root");
     const QString dir = work.path() + "/.adds/kobrowse";
     require(QDir().mkpath(dir), "create app folder");
-    const QString preference = dir + "/ui-language";
     const QString qm = dir + "/kobrowse_en.qm";
-    const auto writePreference = [&](const QByteArray &value) {
-        QFile file(preference);
-        require(file.open(QIODevice::WriteOnly) && file.write(value) == value.size(), "write language preference");
+    const QString nativeDir = work.path() + "/.kobo/Kobo";
+    require(QDir().mkpath(nativeDir), "create Nickel config folder");
+    const auto writeLocale = [&](const QByteArray &value) {
+        QFile file(nativeDir + "/Kobo eReader.conf");
+        const QByteArray text = "[OtherSection]\nCurrentLocale=ru\n[ApplicationPreferences]\nCurrentLocale=" + value + "\n";
+        require(file.open(QIODevice::WriteOnly) && file.write(text) == text.size(), "write Nickel locale");
     };
-    require(!KobrowseUi::installEnglish(work.path(), app) && KobrowseUi::pageGo() == QString::fromUtf8("Перейти"),
-            "Russian is the default with no preference");
+    for (const auto &value : {"ru", "ru_RU", "ru-RU"}) {
+        writeLocale(value);
+        require(!KobrowseUi::wantsEnglish(work.path(), "auto"), "auto recognizes Russian locales");
+    }
+    for (const auto &value : {"en", "fr_CA", "uk-UA", ""}) {
+        writeLocale(value);
+        require(KobrowseUi::wantsEnglish(work.path(), "auto"), "other locales select English");
+    }
+    require(!KobrowseUi::installEnglish(work.path(), "auto", app) && KobrowseUi::pageGo() == QString::fromUtf8("Перейти"),
+            "missing catalogue falls back to Russian");
     require(QFile::copy(QString::fromLocal8Bit(argv[1]), qm), "stage compiled catalogue");
-    writePreference("ru\n");
-    require(!KobrowseUi::installEnglish(work.path(), app), "Russian does not install translator");
+    require(!KobrowseUi::installEnglish(work.path(), "ru", app), "Russian overrides Kobo locale");
+    writeLocale("ru-RU");
+    require(!KobrowseUi::installEnglish(work.path(), "auto", app), "auto uses Nickel config, not another group");
     const KobrowseConfig::Store store{work.path(), dir + "/settings.json", []() { return QString(); }};
     QJsonObject settings;
     require(store.save(QStringList() << "show_hidden", QStringList() << "0", settings), "save in Russian");
-    writePreference("en\n");
-    require(KobrowseUi::installEnglish(work.path(), app), "English catalogue loads");
+    require(KobrowseUi::installEnglish(work.path(), "en", app), "English catalogue loads");
     require(KobrowseUi::pagePrompt().arg(12) == QStringLiteral("Page (1–12):")
             && KobrowseUi::screenshotHint().contains(QStringLiteral(".kobrowse_scr")), "placeholder and path survive translation");
     for (int n : {0, 1, 2}) {
@@ -39,7 +49,8 @@ int main(int argc, char **argv) {
         require(text == QString::number(n) + (n == 1 ? " result found" : " results found"), "English plural forms");
     }
     require(store.read(settings, false) && !KobrowseConfig::configOptionEnabled(settings, "show_hidden"), "Russian setting loads in English");
-    require(store.save(QStringList() << "show_hidden", QStringList() << "1", settings), "save in English");
+    require(store.save(QStringList() << "show_hidden" << "ui_language", QStringList() << "1" << "en", settings), "save in English");
+    require(store.read(settings, false) && KobrowseConfig::configValue(settings, "ui_language").toString() == "en", "language mode persists in JSON");
     const auto translators = app.findChildren<QTranslator *>();
     require(translators.size() == 1 && app.removeTranslator(translators.first()), "remove English catalogue");
     require(KobrowseUi::pageGo() == QString::fromUtf8("Перейти") && store.read(settings, false)

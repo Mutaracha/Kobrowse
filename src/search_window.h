@@ -1,6 +1,7 @@
 #ifndef KOBROWSE_SEARCH_WINDOW_H
 #define KOBROWSE_SEARCH_WINDOW_H
 
+#include <QCoreApplication>
 #include "builtin_keyboard_view.h"
 #include "confirmation_card.h"
 #include "device_status.h"
@@ -876,7 +877,7 @@ private:
     }
     void showMissingBookMenu(const QString &path) {
         m_pendingRescanBook = path;
-        m_rescanCard.text->setText(m_host.missingBookMessage() + QString::fromUtf8("\nОбновить библиотеку и открыть книгу?"));
+        m_rescanCard.text->setText(m_host.missingBookMessage() + QCoreApplication::translate("SearchWindow", "\nОбновить библиотеку и открыть книгу?"));
         m_rescanShade->show(); m_rescanShade->raise();
         m_rescanCard.card->show();
         placeRescanMenu();

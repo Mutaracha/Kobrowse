@@ -1,5 +1,6 @@
 #ifndef KOBROWSE_FILE_MUTATIONS_H
 #define KOBROWSE_FILE_MUTATIONS_H
+#include <QCoreApplication>
 #include "file_policy.h"
 #include "firmware_version.h"
 #include "atomic_file_ops.h"
@@ -172,19 +173,19 @@ inline bool trashDestination(const QString &trash, const QString &name, bool isD
     QFile random(QLatin1String("/dev/urandom"));
     if (!entropy) {
         if (!random.open(QIODevice::ReadOnly | QIODevice::Unbuffered)) {
-            error = QString::fromUtf8("Недоступен источник случайных данных"); return false;
+            error = QCoreApplication::translate("FileOperations", "Недоступен источник случайных данных"); return false;
         }
         entropy = &random;
     }
     for (int attempt = 0; attempt < 64; ++attempt) {
         const QByteArray bytes = entropy->read(3);
-        if (bytes.size() != 3) { error = QString::fromUtf8("Не удалось получить случайные данные"); return false; }
+        if (bytes.size() != 3) { error = QCoreApplication::translate("FileOperations", "Не удалось получить случайные данные"); return false; }
         const QString tail = QString::fromLatin1(bytes.toHex().left(5));
         const QString candidate = QDir(trash).filePath(base + QLatin1Char('_') + tail + extension);
         const QFileInfo info(candidate);
         if (!info.exists() && !info.isSymLink()) { dest = candidate; return true; }
     }
-    error = QString::fromUtf8("Не удалось подобрать свободное имя в корзине"); return false;
+    error = QCoreApplication::translate("FileOperations", "Не удалось подобрать свободное имя в корзине"); return false;
 }
 
 // Moves may target the normal user area, or the trash root for a trash action.
@@ -205,7 +206,7 @@ inline bool moveLocalEntry(const QString &root, const QString &source, const QSt
         || (!trashTarget && protectedLocalPath(base, dst, allowAdds, allowKobo))
         || !safeLocalPath(base, dst, true) || QFileInfo(dst).exists() || QFileInfo(dst).isSymLink()
         || (QFileInfo(src).isDir() && pathWithin(parent, src))) {
-        error = QString::fromUtf8("Источник или место назначения защищены или недоступны"); return false;
+        error = QCoreApplication::translate("FileOperations", "Источник или место назначения защищены или недоступны"); return false;
     }
     const int result = renameNoReplaceInRoot(base, src, dst, renameCall);
     if (result) { error = atomicRenameError(result, dst); return false; }
@@ -221,7 +222,7 @@ inline bool moveEntryToTrash(const QString &root, const QString &trash, const QS
                              QString *warning = nullptr) {
     if (usedWrapper) *usedWrapper = false;
     if (warning) warning->clear();
-    if (!ensureTrashDirectory(root, trash)) { error = QString::fromUtf8("Корзина недоступна"); return false; }
+    if (!ensureTrashDirectory(root, trash)) { error = QCoreApplication::translate("FileOperations", "Корзина недоступна"); return false; }
     const QFileInfo fi(src);
     QString target; bool wrapped = false;
     if (!trashDestination(trash, fi.fileName(), fi.isDir(), target, error, entropy, &wrapped)) return false;
@@ -232,13 +233,13 @@ inline bool moveEntryToTrash(const QString &root, const QString &trash, const QS
             return false;
         }
         if (!setTrashModificationTimeToNow(target) && warning)
-            *warning = QString::fromUtf8("Элемент перемещён, но дату удаления не удалось записать");
+            *warning = QCoreApplication::translate("FileOperations", "Элемент перемещён, но дату удаления не удалось записать");
         return true;
     }
     const int trashFd = openLocalDirectoryFd(root, trash);
     if (trashFd < 0) {
         removeTrashEntryMetadata(root, trash, target);
-        error = QString::fromUtf8("Корзина недоступна"); return false;
+        error = QCoreApplication::translate("FileOperations", "Корзина недоступна"); return false;
     }
     const QByteArray wrapperName = QFile::encodeName(QFileInfo(target).fileName());
     if (::mkdirat(trashFd, wrapperName.constData(), 0700) != 0) {
@@ -255,15 +256,15 @@ inline bool moveEntryToTrash(const QString &root, const QString &trash, const QS
         ::close(trashFd);
         if (usedWrapper) *usedWrapper = true;
         if ((!setTrashModificationTimeToNow(target) || !setTrashModificationTimeToNow(inside)) && warning)
-            *warning = QString::fromUtf8("Элемент перемещён, но дату удаления не удалось записать");
+            *warning = QCoreApplication::translate("FileOperations", "Элемент перемещён, но дату удаления не удалось записать");
         return true;
     }
-    if (error.isEmpty()) error = QString::fromUtf8("Не удалось открыть папку в корзине");
+    if (error.isEmpty()) error = QCoreApplication::translate("FileOperations", "Не удалось открыть папку в корзине");
     struct stat current;
     if (!identified || ::fstatat(trashFd, wrapperName.constData(), &current, AT_SYMLINK_NOFOLLOW) != 0
         || current.st_dev != made.st_dev || current.st_ino != made.st_ino || !S_ISDIR(current.st_mode)
         || ::unlinkat(trashFd, wrapperName.constData(), AT_REMOVEDIR) != 0)
-        error += QString::fromUtf8("; проверьте папку в корзине: ") + target;
+        error += QCoreApplication::translate("FileOperations", "; проверьте папку в корзине: ") + target;
     ::close(trashFd);
     removeTrashEntryMetadata(root, trash, target);
     return false;
@@ -319,7 +320,7 @@ inline bool restoreTrashEntry(const QString &root, const QString &trash, const Q
     QString entryName;
     if (!directTrashEntryName(trash, entryPath, entryName) || !safeLocalPath(root, entryPath)
         || isTrashMetadataPath(trash, entryPath)) {
-        error = QString::fromUtf8("Выберите элемент верхнего уровня корзины"); return false;
+        error = QCoreApplication::translate("FileOperations", "Выберите элемент верхнего уровня корзины"); return false;
     }
     TrashEntryMetadata metadata; bool hasMetadata = false;
     if (!loadTrashEntryMetadata(root, trash, entryPath, metadata, hasMetadata, error)) return false;
@@ -349,23 +350,23 @@ inline bool restoreTrashEntry(const QString &root, const QString &trash, const Q
             targetDirectory = fallback;
     }
     if (targetDirectory.isEmpty()) {
-        error = QString::fromUtf8("Исходная папка недоступна. Перейдите в нужную папку, откройте корзину снова и повторите восстановление");
+        error = QCoreApplication::translate("FileOperations", "Исходная папка недоступна. Перейдите в нужную папку, откройте корзину снова и повторите восстановление");
         return false;
     }
     if (!safeLocalPath(root, payloadPath) || !QFileInfo(payloadPath).exists() || QFileInfo(payloadPath).isSymLink()
         || originalName.isEmpty() || originalName == QLatin1String(".") || originalName == QLatin1String("..")) {
-        error = QString::fromUtf8("Элемент корзины отсутствует или повреждён"); return false;
+        error = QCoreApplication::translate("FileOperations", "Элемент корзины отсутствует или повреждён"); return false;
     }
     if (wrapped) {
         QFileInfoList children;
         if (!operationEntries(entryPath, children) || children.size() != 1
             || children.first().absoluteFilePath() != payloadPath) {
-            error = QString::fromUtf8("Папка длинного имени изменилась; восстановление остановлено"); return false;
+            error = QCoreApplication::translate("FileOperations", "Папка длинного имени изменилась; восстановление остановлено"); return false;
         }
     }
     QFileInfoList existing;
     if (!operationEntries(targetDirectory, existing)) {
-        error = QString::fromUtf8("Не удалось прочитать папку восстановления"); return false;
+        error = QCoreApplication::translate("FileOperations", "Не удалось прочитать папку восстановления"); return false;
     }
     QSet<QString> occupied;
     for (const QFileInfo &item : existing)
@@ -375,23 +376,23 @@ inline bool restoreTrashEntry(const QString &root, const QString &trash, const Q
         const QString candidateName = restoreTrashCandidateName(originalName, isDir, suffix);
         if (candidateName.isEmpty() || QFile::encodeName(candidateName).isEmpty()
             || QFile::decodeName(QFile::encodeName(candidateName)) != candidateName) {
-            error = QString::fromUtf8("Исходное имя слишком длинное для выбранной папки"); return false;
+            error = QCoreApplication::translate("FileOperations", "Исходное имя слишком длинное для выбранной папки"); return false;
         }
         const QString folded = candidateName.normalized(QString::NormalizationForm_C).toCaseFolded();
         const QString destination = QDir(targetDirectory).filePath(candidateName);
         if (occupied.contains(folded) || QFileInfo(destination).exists() || QFileInfo(destination).isSymLink()) continue;
         if (!moveLocalEntry(root, payloadPath, destination, error, false, allowAdds, allowKobo)) {
-            if (error == QString::fromUtf8("Имя уже занято")) { error.clear(); continue; }
+            if (error == QCoreApplication::translate("FileOperations", "Имя уже занято")) { error.clear(); continue; }
             return false;
         }
         restoredPath = destination;
         if (wrapped && !removeTreeNoFollow(root, entryPath) && warning)
-            *warning = QString::fromUtf8("Файл восстановлен, но пустую папку-обёртку не удалось убрать");
+            *warning = QCoreApplication::translate("FileOperations", "Файл восстановлен, но пустую папку-обёртку не удалось убрать");
         if (hasMetadata && !removeTrashEntryMetadata(root, trash, entryPath) && warning)
-            *warning = QString::fromUtf8("Файл восстановлен, но запись о его исходном месте осталась в корзине");
+            *warning = QCoreApplication::translate("FileOperations", "Файл восстановлен, но запись о его исходном месте осталась в корзине");
         return true;
     }
-    error = QString::fromUtf8("Не удалось подобрать свободное имя для восстановления");
+    error = QCoreApplication::translate("FileOperations", "Не удалось подобрать свободное имя для восстановления");
     return false;
 }
 
@@ -458,11 +459,11 @@ inline bool cleanupAppInstall(const QString &root, const QString &plugin, QStrin
     if (!uninstallRequested(root) || !safeLocalPath(root, trash, true)
         || (!QFileInfo(trash).exists() && !QDir().mkdir(trash))
         || !safeLocalPath(root, trash) || !QFileInfo(trash).isDir()) {
-        error = QString::fromUtf8("Каталог приложения или корзина недоступны"); return false;
+        error = QCoreApplication::translate("FileOperations", "Каталог приложения или корзина недоступны"); return false;
     }
     const QFileInfo pluginInfo(plugin);
     if (!pluginInfo.exists() || !pluginInfo.isFile() || pluginInfo.isSymLink()) {
-        error = QString::fromUtf8("Библиотека приложения недоступна"); return false;
+        error = QCoreApplication::translate("FileOperations", "Библиотека приложения недоступна"); return false;
     }
     const QString prefix = trash + QLatin1String("/kobrowse-uninstall-")
         + QDateTime::currentDateTime().toString(QLatin1String("yyyyMMdd-hhmmss"));
@@ -470,17 +471,17 @@ inline bool cleanupAppInstall(const QString &root, const QString &plugin, QStrin
     for (int n = 1; QFileInfo(backup).exists() || QFileInfo(backup).isSymLink(); ++n)
         backup = prefix + QLatin1Char('-') + QString::number(n);
     if (!uninstallRequested(root) || !safeLocalPath(root, backup, true) || renameNoReplaceInRoot(root, app, backup) != 0) {
-        error = QString::fromUtf8("Не удалось сохранить настройки и журнал в корзине"); return false;
+        error = QCoreApplication::translate("FileOperations", "Не удалось сохранить настройки и журнал в корзине"); return false;
     }
     if (!QFile::remove(plugin)) {
-        error = QString::fromUtf8("Не удалось удалить библиотеку");
+        error = QCoreApplication::translate("FileOperations", "Не удалось удалить библиотеку");
         if (!safeLocalPath(root, app, true) || renameNoReplaceInRoot(root, backup, app) != 0)
-            error += QString::fromUtf8("; данные остались в корзине: ") + backup;
+            error += QCoreApplication::translate("FileOperations", "; данные остались в корзине: ") + backup;
         return false;
     }
     const QFileInfo menuInfo(menu);
     if ((menuInfo.exists() || menuInfo.isSymLink()) && !removeTreeNoFollow(root, menu)) {
-        error = QString::fromUtf8("Библиотека удалена, пункт меню остался; данные в корзине: ") + backup;
+        error = QCoreApplication::translate("FileOperations", "Библиотека удалена, пункт меню остался; данные в корзине: ") + backup;
         return false;
     }
     return true;
@@ -492,7 +493,7 @@ typedef bool (*CopyFileOperation)(const QString &, const QString &);
 typedef void (*CopyChunkHook)(OperationCancel *, qint64);
 inline bool copyCancelled(OperationCancel *cancel, QString &error) {
     if (!cancel || !cancel->requested()) return false;
-    error = QString::fromUtf8("Копирование отменено"); return true;
+    error = QCoreApplication::translate("FileOperations", "Копирование отменено"); return true;
 }
 // Режим исходника переносим по пути: у QFile, открытого готовым дескриптором,
 // нет имени, и Qt в этом случае применяет chmod к пустому пути — на прошивке
@@ -512,31 +513,31 @@ inline void carryFilePermissions(const QString &src, const QString &dst, QString
     // Отказ chmod ещё не означает потерю: проверяем, что получилось на диске.
     if (::stat(dstPath.constData(), &target) == 0
         && ((source.st_mode ^ target.st_mode) & 0111) == 0) return;
-    const QString note = QString::fromUtf8("Права на запуск не перенесены (%1); файл скопирован")
+    const QString note = QCoreApplication::translate("FileOperations", "Права на запуск не перенесены (%1); файл скопирован")
                              .arg(QString::fromLocal8Bit(std::strerror(code)));
     warning = warning.isEmpty() ? note : warning + QString::fromUtf8("; ") + note;
 }
 inline bool copyFileInChunks(const QString &src, const QString &dst, OperationCancel *cancel,
                              QString &error, CopyChunkHook hook) {
     QFile input(src);
-    if (!input.open(QIODevice::ReadOnly)) { error = QString::fromUtf8("Не удалось прочитать файл"); return false; }
+    if (!input.open(QIODevice::ReadOnly)) { error = QCoreApplication::translate("FileOperations", "Не удалось прочитать файл"); return false; }
     const int fd = ::open(QFile::encodeName(dst).constData(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
-    if (fd < 0) { error = QString::fromUtf8("Не удалось создать временный файл"); return false; }
+    if (fd < 0) { error = QCoreApplication::translate("FileOperations", "Не удалось создать временный файл"); return false; }
     QFile output;
     if (!output.open(fd, QIODevice::WriteOnly, QFile::AutoCloseHandle)) {
-        ::close(fd); error = QString::fromUtf8("Не удалось открыть временный файл"); return false;
+        ::close(fd); error = QCoreApplication::translate("FileOperations", "Не удалось открыть временный файл"); return false;
     }
     char bytes[32768]; qint64 total = 0;
     for (;;) {
         if (copyCancelled(cancel, error)) return false;
         const qint64 size = input.read(bytes, sizeof(bytes));
-        if (size < 0) { error = QString::fromUtf8("Ошибка чтения файла"); return false; }
+        if (size < 0) { error = QCoreApplication::translate("FileOperations", "Ошибка чтения файла"); return false; }
         if (!size) break;
         qint64 written = 0;
         while (written < size) {
             if (copyCancelled(cancel, error)) return false;
             const qint64 n = output.write(bytes + written, size - written);
-            if (n <= 0) { error = QString::fromUtf8("Ошибка записи файла"); return false; }
+            if (n <= 0) { error = QCoreApplication::translate("FileOperations", "Ошибка записи файла"); return false; }
             written += n;
         }
         total += size;
@@ -551,11 +552,11 @@ inline bool copyFileInChunks(const QString &src, const QString &dst, OperationCa
     if (!output.flush()) {
         const int syncError = errno;
         if (syncError == ENOSPC) {
-            error = QString::fromUtf8("На карте закончилось место (%1)")
+            error = QCoreApplication::translate("FileOperations", "На карте закончилось место (%1)")
                     .arg(QString::fromLocal8Bit(std::strerror(syncError)));
             return false;
         }
-        error = QString::fromUtf8("Карта не подтвердила запись (%1); файл скопирован")
+        error = QCoreApplication::translate("FileOperations", "Карта не подтвердила запись (%1); файл скопирован")
                 .arg(QString::fromLocal8Bit(std::strerror(syncError)));
     }
     // На FAT права синтезируются из опций монтирования, и смена режима там может
@@ -568,22 +569,22 @@ inline bool copyStagedContents(const QString &root, const QString &src, const QS
                                QString &error, CopyFileOperation copyFile, OperationCancel *cancel = nullptr,
                                CopyChunkHook hook = nullptr) {
     if (copyCancelled(cancel, error)) return false;
-    if (!safeLocalPath(root, src)) { error = QString::fromUtf8("Источник недоступен"); return false; }
+    if (!safeLocalPath(root, src)) { error = QCoreApplication::translate("FileOperations", "Источник недоступен"); return false; }
     const QFileInfo fi(src);
     if (fi.isDir()) {
-        if (!QDir().mkdir(dst)) { error = QString::fromUtf8("Не удалось создать временную папку"); return false; }
-        if (!QDir(src).isReadable()) { error = QString::fromUtf8("Не удалось прочитать папку"); return false; }
+        if (!QDir().mkdir(dst)) { error = QCoreApplication::translate("FileOperations", "Не удалось создать временную папку"); return false; }
+        if (!QDir(src).isReadable()) { error = QCoreApplication::translate("FileOperations", "Не удалось прочитать папку"); return false; }
         QFileInfoList children;
-        if (!operationEntries(src, children)) { error = QString::fromUtf8("Не удалось прочитать содержимое папки"); return false; }
+        if (!operationEntries(src, children)) { error = QCoreApplication::translate("FileOperations", "Не удалось прочитать содержимое папки"); return false; }
         for (const QFileInfo &child : children)
             if (!copyStagedContents(root, child.absoluteFilePath(), dst + QLatin1Char('/') + child.fileName(), error, copyFile, cancel, hook))
                 return false;
         return !copyCancelled(cancel, error);
     }
-    if (!fi.isFile()) { error = QString::fromUtf8("Не удалось скопировать: ") + fi.fileName(); return false; }
+    if (!fi.isFile()) { error = QCoreApplication::translate("FileOperations", "Не удалось скопировать: ") + fi.fileName(); return false; }
     if (cancel && !copyFile) return copyFileInChunks(src, dst, cancel, error, hook);
     if (!(copyFile ? copyFile(src, dst) : QFile::copy(src, dst))) {
-        error = QString::fromUtf8("Не удалось скопировать: ") + fi.fileName(); return false;
+        error = QCoreApplication::translate("FileOperations", "Не удалось скопировать: ") + fi.fileName(); return false;
     }
     return !copyCancelled(cancel, error);
 }
@@ -608,29 +609,29 @@ inline bool copyStagedTree(const QString &root, const QString &src, const QStrin
         || protectedLocalPath(root, dst, allowAdds, allowKobo)
         || !safeLocalPath(root, dst, true) || target.exists() || target.isSymLink()
         || (source.isDir() && pathWithin(parent, source.absoluteFilePath()))) {
-        if (!copyCancelled(cancel, error)) error = QString::fromUtf8("Источник или место назначения недоступны");
+        if (!copyCancelled(cancel, error)) error = QCoreApplication::translate("FileOperations", "Источник или место назначения недоступны");
         return false;
     }
     QTemporaryDir temporary(parent + QLatin1String("/.kobrowse-copy-XXXXXX"));
     if (!temporary.isValid() || !safeLocalPath(root, temporary.path())) {
-        error = QString::fromUtf8("Не удалось создать временную папку"); return false;
+        error = QCoreApplication::translate("FileOperations", "Не удалось создать временную папку"); return false;
     }
     temporary.setAutoRemove(false);
     const auto cleanup = [&temporary, &error]() {
-        if (!temporary.remove()) error += QString::fromUtf8("; временную папку не удалось удалить: ") + temporary.path();
+        if (!temporary.remove()) error += QCoreApplication::translate("FileOperations", "; временную папку не удалось удалить: ") + temporary.path();
     };
     const QString staged = temporary.path() + QLatin1String("/entry");
     if (!copyStagedContents(root, src, staged, error, copyFile, cancel, hook)) {
         cleanup(); return false;
     }
     if (!safeLocalPath(root, dst, true) || QFileInfo(dst).exists() || QFileInfo(dst).isSymLink()) {
-        error = QString::fromUtf8("Не удалось сохранить копию");
+        error = QCoreApplication::translate("FileOperations", "Не удалось сохранить копию");
         cleanup(); return false;
     }
     // A cancellation can win until publication starts. After this atomic
     // hand-off a late request cannot relabel a published file as cancelled.
     if (cancel && !cancel->beginPublication()) {
-        error = QString::fromUtf8("Копирование отменено"); cleanup(); return false;
+        error = QCoreApplication::translate("FileOperations", "Копирование отменено"); cleanup(); return false;
     }
     publication.active = cancel != nullptr;
     const int result = renameNoReplaceInRoot(root, staged, dst);
@@ -639,7 +640,7 @@ inline bool copyStagedTree(const QString &root, const QString &src, const QStrin
         cleanup(); return false;
     }
     if (!temporary.remove()) {
-        error = QString::fromUtf8("Копия создана, но временную папку не удалось удалить: ") + temporary.path();
+        error = QCoreApplication::translate("FileOperations", "Копия создана, но временную папку не удалось удалить: ") + temporary.path();
     }
     return true;
 }
@@ -650,45 +651,45 @@ inline bool createLocalDirectory(const QString &root, const QString &parent, con
     if (name.isEmpty() || name == QLatin1String(".") || name == QLatin1String("..")
         || name.contains(QLatin1Char('/')) || name.contains(QLatin1Char('\\'))
         || name.contains(QChar(0)) || name.contains(QLatin1Char('\n')) || name.contains(QLatin1Char('\r'))) {
-        error = QString::fromUtf8("Недопустимое имя"); return false;
+        error = QCoreApplication::translate("FileOperations", "Недопустимое имя"); return false;
     }
     if (name.size() > 255 || name.endsWith(QLatin1Char('.')) || name.endsWith(QLatin1Char(' '))) {
-        error = QString::fromUtf8("Недопустимое имя"); return false;
+        error = QCoreApplication::translate("FileOperations", "Недопустимое имя"); return false;
     }
     for (int i = 0; i < name.size(); ++i) {
         if (name.at(i).unicode() < 32 || name.at(i).unicode() == 127
             || QString::fromLatin1(":*?\"<>|").contains(name.at(i))) {
-            error = QString::fromUtf8("Недопустимое имя"); return false;
+            error = QCoreApplication::translate("FileOperations", "Недопустимое имя"); return false;
         }
     }
     const QString stem = name.section(QLatin1Char('.'), 0, 0).toUpper();
     if (stem == QLatin1String("CON") || stem == QLatin1String("PRN") || stem == QLatin1String("AUX") || stem == QLatin1String("NUL")
         || (stem.size() == 4 && (stem.startsWith(QLatin1String("COM")) || stem.startsWith(QLatin1String("LPT")))
             && stem.at(3) >= QLatin1Char('1') && stem.at(3) <= QLatin1Char('9'))) {
-        error = QString::fromUtf8("Недопустимое имя"); return false;
+        error = QCoreApplication::translate("FileOperations", "Недопустимое имя"); return false;
     }
     if (!safeLocalPath(root, parent) || !QFileInfo(parent).isDir() || !writableLocalDirectory(root, parent, allowAdds, allowKobo)) {
-        error = QString::fromUtf8("Папка недоступна для изменений"); return false;
+        error = QCoreApplication::translate("FileOperations", "Папка недоступна для изменений"); return false;
     }
     QFileInfoList existing;
-    if (!operationEntries(parent, existing)) { error = QString::fromUtf8("Не удалось прочитать папку"); return false; }
+    if (!operationEntries(parent, existing)) { error = QCoreApplication::translate("FileOperations", "Не удалось прочитать папку"); return false; }
     const QString folded = name.normalized(QString::NormalizationForm_C).toCaseFolded();
     for (const QFileInfo &item : existing) {
         if (item.fileName().normalized(QString::NormalizationForm_C).toCaseFolded() == folded) {
-            error = QString::fromUtf8("Имя уже занято или недоступно"); return false;
+            error = QCoreApplication::translate("FileOperations", "Имя уже занято или недоступно"); return false;
         }
     }
     const QString dest = QDir(parent).filePath(name);
     if (protectedLocalPath(root, dest, allowAdds, allowKobo) || !safeLocalPath(root, dest, true)
         || QFileInfo(dest).exists() || QFileInfo(dest).isSymLink()) {
-        error = QString::fromUtf8("Имя уже занято или недоступно"); return false;
+        error = QCoreApplication::translate("FileOperations", "Имя уже занято или недоступно"); return false;
     }
     // Reserve the name atomically in the opened parent, without following links.
     const int fd = openLocalDirectoryFd(root, parent);
-    if (fd < 0) { error = QString::fromUtf8("Папка недоступна для изменений"); return false; }
+    if (fd < 0) { error = QCoreApplication::translate("FileOperations", "Папка недоступна для изменений"); return false; }
     const int result = ::mkdirat(fd, QFile::encodeName(name).constData(), 0777);
     ::close(fd);
-    if (result != 0) { error = QString::fromUtf8("Не удалось создать папку"); return false; }
+    if (result != 0) { error = QCoreApplication::translate("FileOperations", "Не удалось создать папку"); return false; }
     return true;
 }
 
@@ -704,16 +705,16 @@ inline bool renameLocalEntry(const QString &root, const QString &source, const Q
     if (name.isEmpty() || name == QLatin1String(".") || name == QLatin1String("..")
         || name.contains(QLatin1Char('/')) || name.contains(QLatin1Char('\\'))
         || name.contains(QChar(0)) || name.contains(QLatin1Char('\n')) || name.contains(QLatin1Char('\r'))) {
-        error = QString::fromUtf8("Недопустимое имя"); return false;
+        error = QCoreApplication::translate("FileOperations", "Недопустимое имя"); return false;
     }
     if (!safeLocalPath(root, source) || protectedLocalPath(root, source, allowAdds, allowKobo)) {
-        error = QString::fromUtf8("Ссылка или защищённый путь недоступны"); return false;
+        error = QCoreApplication::translate("FileOperations", "Ссылка или защищённый путь недоступны"); return false;
     }
     const QFileInfo fi(source);
     const QString dest = fi.absolutePath() + QLatin1Char('/') + name;
     if (dest == source) return true;
     if (protectedLocalPath(root, dest, allowAdds, allowKobo) || !safeLocalPath(root, dest, true)) {
-        error = QString::fromUtf8("Имя уже занято или недоступно"); return false;
+        error = QCoreApplication::translate("FileOperations", "Имя уже занято или недоступно"); return false;
     }
     if (QFileInfo(dest).exists() || QFileInfo(dest).isSymLink()) {
         // On VFAT a case-only spelling resolves to the source itself. Never
@@ -728,20 +729,20 @@ inline bool renameLocalEntry(const QString &root, const QString &source, const Q
             || ::lstat(QFile::encodeName(dest).constData(), &target) != 0
             || (!S_ISREG(before.st_mode) && !S_ISDIR(before.st_mode))
             || before.st_dev != target.st_dev || before.st_ino != target.st_ino) {
-            error = QString::fromUtf8("Имя уже занято или недоступно"); return false;
+            error = QCoreApplication::translate("FileOperations", "Имя уже занято или недоступно"); return false;
         }
         for (const QFileInfo &entry : entries) {
             if (entry.fileName() == name) exactDestination = true;
             if (entry.fileName() == oldName) exactSource = true;
         }
         if (exactDestination || !exactSource) {
-            error = QString::fromUtf8("Имя уже занято или недоступно"); return false;
+            error = QCoreApplication::translate("FileOperations", "Имя уже занято или недоступно"); return false;
         }
         // Rename via a private directory: a direct case-only rename can be a
         // no-op on VFAT. Preserve the staged entry if final rename and rollback
         // both fail; never recursively remove it.
         QTemporaryDir temporary(fi.absolutePath() + QLatin1String("/.kobrowse-rename-XXXXXX"));
-        if (!temporary.isValid()) { error = QString::fromUtf8("Не удалось создать временную папку"); return false; }
+        if (!temporary.isValid()) { error = QCoreApplication::translate("FileOperations", "Не удалось создать временную папку"); return false; }
         temporary.setAutoRemove(false);
         // Preserve the original leaf name inside the staging directory, so it
         // remains identifiable after an interruption before the final rename.
@@ -749,18 +750,18 @@ inline bool renameLocalEntry(const QString &root, const QString &source, const Q
         int result = caseRenameMove(root, source, staged, caseMove);
         if (result) {
             error = atomicRenameError(result, staged);
-            if (::rmdir(QFile::encodeName(temporary.path()).constData()) != 0) error += QString::fromUtf8("; временная папка: ") + temporary.path();
+            if (::rmdir(QFile::encodeName(temporary.path()).constData()) != 0) error += QCoreApplication::translate("FileOperations", "; временная папка: ") + temporary.path();
             return false;
         }
         result = caseRenameMove(root, staged, dest, caseMove);
         if (result) {
             error = atomicRenameError(result, dest);
             const int rollback = caseRenameMove(root, staged, source, caseMove);
-            if (rollback) error += QString::fromUtf8("; возврат не выполнен, проверьте: ") + staged;
-            else if (::rmdir(QFile::encodeName(temporary.path()).constData()) != 0) error += QString::fromUtf8("; временная папка: ") + temporary.path();
+            if (rollback) error += QCoreApplication::translate("FileOperations", "; возврат не выполнен, проверьте: ") + staged;
+            else if (::rmdir(QFile::encodeName(temporary.path()).constData()) != 0) error += QCoreApplication::translate("FileOperations", "; временная папка: ") + temporary.path();
             return false;
         }
-        if (::rmdir(QFile::encodeName(temporary.path()).constData()) != 0) error = QString::fromUtf8("Переименовано, но осталась временная папка: ") + temporary.path();
+        if (::rmdir(QFile::encodeName(temporary.path()).constData()) != 0) error = QCoreApplication::translate("FileOperations", "Переименовано, но осталась временная папка: ") + temporary.path();
         return true;
     }
     const int result = renameNoReplaceInRoot(root, source, dest);

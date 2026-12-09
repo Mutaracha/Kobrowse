@@ -1,6 +1,7 @@
 #ifndef KOBROWSE_ATOMIC_FILE_OPS_H
 #define KOBROWSE_ATOMIC_FILE_OPS_H
 
+#include <QCoreApplication>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -101,9 +102,9 @@ inline int renameNoReplaceInRoot(const QString &root, const QString &source, con
     return result;
 }
 inline QString atomicRenameError(int result, const QString &destination = QString()) {
-    if (result == EEXIST || result == ENOTEMPTY) return QString::fromUtf8("Имя уже занято");
-    if (result == EUCLEAN) return QString::fromUtf8("Операция не завершена; проверьте элемент: ") + destination;
-    if (result == ESTALE) return QString::fromUtf8("Место назначения изменилось во время операции");
-    return QString::fromUtf8("Не удалось безопасно переместить или сохранить файл (ошибка %1)").arg(result);
+    if (result == EEXIST || result == ENOTEMPTY) return QCoreApplication::translate("FileOperations", "Имя уже занято");
+    if (result == EUCLEAN) return QCoreApplication::translate("FileOperations", "Операция не завершена; проверьте элемент: ") + destination;
+    if (result == ESTALE) return QCoreApplication::translate("FileOperations", "Место назначения изменилось во время операции");
+    return QCoreApplication::translate("FileOperations", "Не удалось безопасно переместить или сохранить файл (ошибка %1)").arg(result);
 }
 #endif

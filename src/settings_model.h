@@ -1,5 +1,6 @@
 #ifndef KOBROWSE_SETTINGS_MODEL_H
 #define KOBROWSE_SETTINGS_MODEL_H
+#include <QCoreApplication>
 #include <QString>
 #include <QStringList>
 #include <QtGlobal>
@@ -29,7 +30,7 @@ inline SettingGroup settingGroup(const QString &key) {
         {"hide_kobo_images", GroupIndexing}, {"hide_kobo_text", GroupIndexing}, {"hide_kobo_dotfiles", GroupIndexing},
         {"logging_enabled", GroupLogging},
         {"sleep_logging_enabled", GroupLogging}, {"screen_logging_enabled", GroupLogging},
-        {"list_pt", GroupListFont}, {"text_pt", GroupListFont}, {"list_font", GroupListFont}
+        {"ui_language", GroupListFont}, {"list_pt", GroupListFont}, {"text_pt", GroupListFont}, {"list_font", GroupListFont}
     };
     for (const Mapping &m : map) if (key == QLatin1String(m.key)) return m.group;
     return GroupUnknown;
@@ -43,7 +44,7 @@ inline bool settingGroupAdvanced(SettingGroup) { return false; }
 inline QString settingNumberDisplay(const QString &value, double lo, double hi, bool autoZero, const QString &suffix = QString()) {
     bool ok = false;
     const double number = QString(value).replace(QLatin1Char(','), QLatin1Char('.')).toDouble(&ok);
-    const QString shown = autoZero && ok && number == 0 ? QString::fromUtf8("Авто") : value;
+    const QString shown = autoZero && ok && number == 0 ? QCoreApplication::translate("KobrowseSettings", "Авто") : value;
     return shown + suffix + QLatin1Char('\n') + QString::number(lo, 'g', 6)
         + QChar(0x2013) + QString::number(hi, 'g', 6);
 }

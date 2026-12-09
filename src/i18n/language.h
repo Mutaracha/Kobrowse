@@ -3,23 +3,30 @@
 
 #include "../file_policy.h"
 #include <QCoreApplication>
-#include <QFile>
+#include <QSettings>
 #include <QTranslator>
 
 namespace KobrowseUi {
-// Separate, opt-in preference. Do not change the application's or Nickel's locale.
-inline bool installEnglish(const QString &root, QCoreApplication &app) {
-    const QString dir = root + QStringLiteral("/.adds/kobrowse");
-    const QString preference = dir + QStringLiteral("/ui-language");
-    const QString catalogue = dir + QStringLiteral("/kobrowse_en.qm");
-    if (!safeLocalPath(root, preference) || !QFileInfo(preference).isFile()) return false;
-    QByteArray language;
-    {
-        QFile file(preference);
-        if (!file.open(QIODevice::ReadOnly) || file.size() > 16) return false;
-        language = file.read(16).trimmed();
-    }
-    if (language != "en" || !safeLocalPath(root, catalogue) || !QFileInfo(catalogue).isFile()) return false;
+inline QString languageMode(const QString &value) {
+    const QString mode = value.trimmed().toLower();
+    return mode == QLatin1String("ru") || mode == QLatin1String("en") ? mode : QStringLiteral("auto");
+}
+
+inline bool wantsEnglish(const QString &root, const QString &value) {
+    const QString mode = languageMode(value);
+    if (mode != QLatin1String("auto")) return mode == QLatin1String("en");
+    const QString path = root + QStringLiteral("/.kobo/Kobo/Kobo eReader.conf");
+    if (!safeLocalPath(root, path) || !QFileInfo(path).isFile()) return true;
+    const QSettings preferences(path, QSettings::IniFormat);
+    const QString locale = preferences.value(QStringLiteral("ApplicationPreferences/CurrentLocale"))
+        .toString().trimmed().toLower();
+    return locale != QLatin1String("ru") && locale != QLatin1String("ru_ru") && locale != QLatin1String("ru-ru");
+}
+
+inline bool installEnglish(const QString &root, const QString &mode, QCoreApplication &app) {
+    if (!wantsEnglish(root, mode)) return false;
+    const QString catalogue = root + QStringLiteral("/.adds/kobrowse/kobrowse_en.qm");
+    if (!safeLocalPath(root, catalogue) || !QFileInfo(catalogue).isFile()) return false;
     auto *translator = new QTranslator(&app);
     if (translator->load(catalogue) && app.installTranslator(translator)) return true;
     delete translator;

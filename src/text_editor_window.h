@@ -1,6 +1,7 @@
 #ifndef KOBROWSE_TEXT_EDITOR_WINDOW_H
 #define KOBROWSE_TEXT_EDITOR_WINDOW_H
 
+#include <QCoreApplication>
 #include "builtin_keyboard_view.h"
 #include "code_text_edit.h"
 #include "confirmation_card.h"
@@ -142,7 +143,7 @@ public:
         });
         head->addWidget(m_editBtn);
 
-        m_saveBtn = new QPushButton(QString::fromUtf8("Сохранить"), m_header);
+        m_saveBtn = new QPushButton(QCoreApplication::translate("TextEditor", "Сохранить"), m_header);
         m_saveBtn->setObjectName(QString::fromUtf8("textEditorSave"));
         m_saveBtn->setFont(pillFont);
         m_saveBtn->setFocusPolicy(Qt::NoFocus);
@@ -153,7 +154,7 @@ public:
 
         m_closeBtn = new ChromeControl(I_CLOSE, QString(), m_header, m_host.chromeStyle);
         m_closeBtn->setObjectName(QString::fromUtf8("closeTextEditor"));
-        m_closeBtn->setAccessibleName(QString::fromUtf8("Закрыть текстовый файл"));
+        m_closeBtn->setAccessibleName(QCoreApplication::translate("TextEditor", "Закрыть текстовый файл"));
         m_closeBtn->setIconScale(1.45);
         m_closeBtn->setFixedSize(headSize, headSize);
         connect(m_closeBtn, &QPushButton::clicked, this, [this]() { requestClose(); });
@@ -206,7 +207,7 @@ public:
         const int navBtnSize = qMax(44, qRound(m_host.settings().buttonHeight * 0.85));
         m_prevPage = new ChromeControl(I_CHEV_UP, QString(), m_footer, m_host.chromeStyle);
         m_prevPage->setObjectName(QString::fromUtf8("textEditorPrevPage"));
-        m_prevPage->setAccessibleName(QString::fromUtf8("Предыдущая страница"));
+        m_prevPage->setAccessibleName(QCoreApplication::translate("TextEditor", "Предыдущая страница"));
         m_prevPage->setFixedSize(navBtnSize, navBtnSize);
         connect(m_prevPage, &QPushButton::clicked, this, [this]() { turnPage(-1); });
         foot->addWidget(m_prevPage);
@@ -223,7 +224,7 @@ public:
 
         m_nextPage = new ChromeControl(I_CHEV_DOWN, QString(), m_footer, m_host.chromeStyle);
         m_nextPage->setObjectName(QString::fromUtf8("textEditorNextPage"));
-        m_nextPage->setAccessibleName(QString::fromUtf8("Следующая страница"));
+        m_nextPage->setAccessibleName(QCoreApplication::translate("TextEditor", "Следующая страница"));
         m_nextPage->setFixedSize(navBtnSize, navBtnSize);
         connect(m_nextPage, &QPushButton::clicked, this, [this]() { turnPage(1); });
         foot->addWidget(m_nextPage);
@@ -245,7 +246,7 @@ public:
         lay->addWidget(m_nativeSpace);
 
         m_nativeKeyboard = new NativeKeyboard(this, m_editor);
-        m_nativeKeyboard->setActionText(QString::fromUtf8("Готово"));
+        m_nativeKeyboard->setActionText(QCoreApplication::translate("TextEditor", "Готово"));
         m_nativeKeyboard->setLogger(m_host.keyboardLogger());
         m_nativeKeyboard->heightChanged = [this](int height) {
             m_nativeSpace->setFixedHeight(qMax(0, height));
@@ -352,10 +353,10 @@ public:
             m_pageJumpOpen = false;
             if (m_pagePad) m_pagePad->hide();
             m_confirmYes->setEnabled(true);
-            m_confirmText->setText(QString::fromUtf8("В файле «%1» есть несохранённые изменения.\nЗакрыть без сохранения?")
+            m_confirmText->setText(QCoreApplication::translate("TextEditor", "В файле «%1» есть несохранённые изменения.\nЗакрыть без сохранения?")
                                    .arg(QFileInfo(m_path).fileName()));
-            m_confirmNo->setText(QString::fromUtf8("Отмена"));
-            m_confirmYes->setText(QString::fromUtf8("Закрыть"));
+            m_confirmNo->setText(QCoreApplication::translate("TextEditor", "Отмена"));
+            m_confirmYes->setText(QCoreApplication::translate("TextEditor", "Закрыть"));
             m_confirmShade->setGeometry(rect());
             m_confirmShade->show();
             m_confirmShade->raise();
@@ -369,7 +370,7 @@ public:
 
     bool saveDocument() {
         if (m_readOnly) {
-            showNotice(QString::fromUtf8("Файл открыт только для чтения"));
+            showNotice(QCoreApplication::translate("TextEditor", "Файл открыт только для чтения"));
             return false;
         }
         if (m_editMode && m_editor) m_rawText = m_editor->toPlainText();
@@ -378,7 +379,7 @@ public:
         if (!saveTextDocument(m_root, m_trash, m_path, m_rawText, usedEncoding, m_crlf,
                               m_allowAdds, m_allowKobo, error)) {
             m_host.error(QString::fromUtf8("text save failed (%1): %2").arg(m_path, error));
-            showNotice(error.isEmpty() ? QString::fromUtf8("Не удалось сохранить файл") : error);
+            showNotice(error.isEmpty() ? QCoreApplication::translate("TextEditor", "Не удалось сохранить файл") : error);
             return false;
         }
         ::sync();
@@ -386,7 +387,7 @@ public:
         m_encoding = usedEncoding;
         m_dirty = false;
         updateHeaderAndFooter();
-        showNotice(QString::fromUtf8("Сохранено"));
+        showNotice(QCoreApplication::translate("TextEditor", "Сохранено"));
         if (m_onSaved) m_onSaved();
         return true;
     }
@@ -619,20 +620,20 @@ private:
             : (m_rawText.count(QLatin1Char('\n')) + (m_rawText.endsWith(QLatin1Char('\n')) ? 0 : 1));
         QString enc = textEncodingLabel(m_encoding);
         if (m_crlf) enc += QString::fromUtf8(" (CRLF)");
-        m_encodingLabel->setText(QString::fromUtf8("симв.: %1 · строк: %2 · %3")
+        m_encodingLabel->setText(QCoreApplication::translate("TextEditor", "симв.: %1 · строк: %2 · %3")
                                  .arg(charCount).arg(lineCount).arg(enc));
     }
 
     void updateHeaderAndFooter() {
         QString baseTitle = QFileInfo(m_path).fileName();
         if (m_dirty) baseTitle.prepend(QString::fromUtf8("* "));
-        if (m_readOnly) baseTitle += QString::fromUtf8(" [чтение]");
+        if (m_readOnly) baseTitle += QCoreApplication::translate("TextEditor", " [чтение]");
         m_mdToggleBtn->setVisible(m_isMarkdown && !m_editMode);
         if (m_isMarkdown)
-            m_mdToggleBtn->setText(m_renderMarkdown ? QString::fromUtf8("Исходник") : QString::fromUtf8("Чтение MD"));
+            m_mdToggleBtn->setText(m_renderMarkdown ? QCoreApplication::translate("TextEditor", "Исходник") : QCoreApplication::translate("TextEditor", "Чтение MD"));
 
         m_editBtn->setVisible(!m_readOnly);
-        m_editBtn->setText(m_editMode ? QString::fromUtf8("Просмотр") : QString::fromUtf8("Править"));
+        m_editBtn->setText(m_editMode ? QCoreApplication::translate("TextEditor", "Просмотр") : QCoreApplication::translate("TextEditor", "Править"));
 
         m_saveBtn->setVisible(!m_readOnly);
         m_saveBtn->setEnabled(m_dirty);

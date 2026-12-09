@@ -1,3 +1,4 @@
+#include <QCoreApplication>
 #include "native_keyboard.h"
 #include "brightness.h" // shared minimum-firmware policy
 #include <QApplication>
@@ -101,7 +102,7 @@ NativeKeyboard::NativeKeyboard(QWidget *host, QLineEdit *editor)
       frameStorageBytes_(28), receiverStorageBytes_(36),
       multiLine_(false), injected_(false), ready_(false), script_(0),
       callbackDepth_(0), deferredResetPending_(false),
-      actionText_(QString::fromUtf8("Поиск")) {
+      actionText_(QCoreApplication::translate("NativeKeyboard", "Поиск")) {
     initTimers();
 }
 
@@ -111,7 +112,7 @@ NativeKeyboard::NativeKeyboard(QWidget *host, QTextEdit *textEditor)
       frameStorageBytes_(28), receiverStorageBytes_(36),
       multiLine_(true), injected_(false), ready_(false), script_(0),
       callbackDepth_(0), deferredResetPending_(false),
-      actionText_(QString::fromUtf8("Готово")) {
+      actionText_(QCoreApplication::translate("NativeKeyboard", "Готово")) {
     initTimers();
 }
 
@@ -121,7 +122,7 @@ NativeKeyboard::NativeKeyboard(QWidget *host, QLineEdit *editor, const Api &api,
       controller_(), receiver_(), api_(api), frameStorageBytes_(frameStorageBytes),
       receiverStorageBytes_(receiverStorageBytes), multiLine_(false),
       injected_(true), ready_(false), script_(0), callbackDepth_(0),
-      deferredResetPending_(false), actionText_(QString::fromUtf8("Поиск")) {
+      deferredResetPending_(false), actionText_(QCoreApplication::translate("NativeKeyboard", "Поиск")) {
     initTimers();
 }
 
@@ -131,7 +132,7 @@ NativeKeyboard::NativeKeyboard(QWidget *host, QTextEdit *textEditor, const Api &
       controller_(), receiver_(), api_(api), frameStorageBytes_(frameStorageBytes),
       receiverStorageBytes_(receiverStorageBytes), multiLine_(true),
       injected_(true), ready_(false), script_(0), callbackDepth_(0),
-      deferredResetPending_(false), actionText_(QString::fromUtf8("Готово")) {
+      deferredResetPending_(false), actionText_(QCoreApplication::translate("NativeKeyboard", "Готово")) {
     initTimers();
 }
 

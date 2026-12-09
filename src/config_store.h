@@ -14,7 +14,7 @@ struct KeyDefault { const char *key, *def; };
 
 inline const KeyDefault *knownKeys(int &count) {
     static const KeyDefault keys[] = {
-        {"list_pt", "8.5"},
+        {"ui_language", "auto"}, {"list_pt", "8.5"},
         {"text_pt", "10.0"},
         {"list_font", "Avenir"},
         {"long_tap_ms", "450"},

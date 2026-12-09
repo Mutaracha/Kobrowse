@@ -1,6 +1,7 @@
 #ifndef KOBROWSE_TRASH_METADATA_H
 #define KOBROWSE_TRASH_METADATA_H
 
+#include <QCoreApplication>
 #include "file_policy.h"
 #include "atomic_file_ops.h"
 #include <QCryptographicHash>
@@ -87,7 +88,7 @@ inline bool writeTrashEntryMetadataRecord(const QString &root, const QString &tr
     const QString base = QDir::cleanPath(QFileInfo(root).absoluteFilePath());
     const QString bin = QDir::cleanPath(QFileInfo(trash).absoluteFilePath());
     const QString metadataName = trashMetadataFileName(entryName);
-    if (metadataName.isEmpty()) { error = QString::fromUtf8("Не удалось определить запись корзины"); return false; }
+    if (metadataName.isEmpty()) { error = QCoreApplication::translate("TrashMetadata", "Не удалось определить запись корзины"); return false; }
     QJsonObject object;
     object.insert(QLatin1String("version"), 1);
     object.insert(QLatin1String("entry"), entryName);
@@ -96,12 +97,12 @@ inline bool writeTrashEntryMetadataRecord(const QString &root, const QString &tr
     object.insert(QLatin1String("wrapped"), wrapped);
     const QByteArray data = QJsonDocument(object).toJson(QJsonDocument::Compact);
     const int directory = openTrashMetadataDirectory(base, bin, true);
-    if (directory < 0) { error = QString::fromUtf8("Не удалось открыть метаданные корзины"); return false; }
+    if (directory < 0) { error = QCoreApplication::translate("TrashMetadata", "Не удалось открыть метаданные корзины"); return false; }
     const QByteArray fileName = QFile::encodeName(metadataName);
     const int fd = ::openat(directory, fileName.constData(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
     if (fd < 0) {
         const int failure = errno; ::close(directory);
-        error = QString::fromUtf8("Не удалось сохранить сведения о месте удаления (ошибка %1)").arg(failure);
+        error = QCoreApplication::translate("TrashMetadata", "Не удалось сохранить сведения о месте удаления (ошибка %1)").arg(failure);
         return false;
     }
     bool ok = trashMetadataWriteAll(fd, data) && ::fsync(fd) == 0;
@@ -109,7 +110,7 @@ inline bool writeTrashEntryMetadataRecord(const QString &root, const QString &tr
     if (::close(fd) != 0) ok = false;
     if (!ok) {
         ::unlinkat(directory, fileName.constData(), 0);
-        error = QString::fromUtf8("Не удалось полностью сохранить сведения о месте удаления (ошибка %1)")
+        error = QCoreApplication::translate("TrashMetadata", "Не удалось полностью сохранить сведения о месте удаления (ошибка %1)")
                     .arg(writeError ? writeError : EIO);
     }
     ::close(directory);
@@ -126,11 +127,11 @@ inline bool saveTrashEntryMetadata(const QString &root, const QString &trash, co
     if (!directTrashEntryName(bin, entry, entryName) || !safeLocalPath(base, source)
         || source == base || pathWithin(source, bin) || isTrashMetadataPath(bin, source)
         || QFileInfo(source).fileName() != originalName) {
-        error = QString::fromUtf8("Не удалось подготовить сведения для восстановления"); return false;
+        error = QCoreApplication::translate("TrashMetadata", "Не удалось подготовить сведения для восстановления"); return false;
     }
     const QByteArray sourceBytes = QFile::encodeName(source);
     if (sourceBytes.isEmpty() || QFile::decodeName(sourceBytes) != source) {
-        error = QString::fromUtf8("Путь источника нельзя сохранить без потерь"); return false;
+        error = QCoreApplication::translate("TrashMetadata", "Путь источника нельзя сохранить без потерь"); return false;
     }
     return writeTrashEntryMetadataRecord(base, bin, entryName, source.mid(base.size() + 1),
                                          originalName, wrapped, error);
@@ -144,16 +145,16 @@ inline bool loadTrashEntryMetadata(const QString &root, const QString &trash, co
     found = false; metadata = TrashEntryMetadata();
     QString entryName;
     if (!directTrashEntryName(trash, entryPath, entryName)) {
-        error = QString::fromUtf8("Элемент не является записью верхнего уровня корзины"); return false;
+        error = QCoreApplication::translate("TrashMetadata", "Элемент не является записью верхнего уровня корзины"); return false;
     }
     const QString fileName = trashMetadataFileName(entryName);
-    if (fileName.isEmpty()) { error = QString::fromUtf8("Не удалось определить запись корзины"); return false; }
+    if (fileName.isEmpty()) { error = QCoreApplication::translate("TrashMetadata", "Не удалось определить запись корзины"); return false; }
     const QString base = QDir::cleanPath(QFileInfo(root).absoluteFilePath());
     const QString bin = QDir::cleanPath(QFileInfo(trash).absoluteFilePath());
     const int directory = openTrashMetadataDirectory(base, bin, false);
     if (directory < 0) {
         if (errno == ENOENT) return true;
-        error = QString::fromUtf8("Не удалось прочитать метаданные корзины"); return false;
+        error = QCoreApplication::translate("TrashMetadata", "Не удалось прочитать метаданные корзины"); return false;
     }
     const QByteArray encoded = QFile::encodeName(fileName);
     const int fd = ::openat(directory, encoded.constData(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
@@ -161,26 +162,26 @@ inline bool loadTrashEntryMetadata(const QString &root, const QString &trash, co
     ::close(directory);
     if (fd < 0) {
         if (openError == ENOENT) return true;
-        error = QString::fromUtf8("Не удалось открыть сведения о записи корзины"); return false;
+        error = QCoreApplication::translate("TrashMetadata", "Не удалось открыть сведения о записи корзины"); return false;
     }
     found = true;
     struct stat info;
     if (::fstat(fd, &info) != 0 || !S_ISREG(info.st_mode) || info.st_size <= 0 || info.st_size > 16384) {
-        ::close(fd); error = QString::fromUtf8("Повреждены сведения о записи корзины"); return false;
+        ::close(fd); error = QCoreApplication::translate("TrashMetadata", "Повреждены сведения о записи корзины"); return false;
     }
     QByteArray data; data.resize(int(info.st_size));
     qint64 offset = 0;
     while (offset < data.size()) {
         const ssize_t n = ::read(fd, data.data() + offset, size_t(data.size() - offset));
         if (n < 0 && errno == EINTR) continue;
-        if (n <= 0) { ::close(fd); error = QString::fromUtf8("Не удалось полностью прочитать сведения корзины"); return false; }
+        if (n <= 0) { ::close(fd); error = QCoreApplication::translate("TrashMetadata", "Не удалось полностью прочитать сведения корзины"); return false; }
         offset += n;
     }
     ::close(fd);
     QJsonParseError parseError;
     const QJsonDocument doc = QJsonDocument::fromJson(data, &parseError);
     if (parseError.error != QJsonParseError::NoError || !doc.isObject()) {
-        error = QString::fromUtf8("Повреждён формат сведений о записи корзины"); return false;
+        error = QCoreApplication::translate("TrashMetadata", "Повреждён формат сведений о записи корзины"); return false;
     }
     const QJsonObject object = doc.object();
     const QString relative = object.value(QLatin1String("source")).toString();
@@ -193,12 +194,12 @@ inline bool loadTrashEntryMetadata(const QString &root, const QString &trash, co
         || name.isEmpty() || name == QLatin1String(".") || name == QLatin1String("..")
         || QFile::encodeName(name).isEmpty() || QFile::decodeName(QFile::encodeName(name)) != name
         || !object.value(QLatin1String("wrapped")).isBool()) {
-        error = QString::fromUtf8("Некорректные сведения о пути записи корзины"); return false;
+        error = QCoreApplication::translate("TrashMetadata", "Некорректные сведения о пути записи корзины"); return false;
     }
     const QString source = QDir(base).filePath(relative);
     if (!pathWithin(QDir::cleanPath(source), base) || pathWithin(QDir::cleanPath(source), bin)
         || QFileInfo(source).fileName() != name) {
-        error = QString::fromUtf8("Путь восстановления выходит за допустимую область"); return false;
+        error = QCoreApplication::translate("TrashMetadata", "Путь восстановления выходит за допустимую область"); return false;
     }
     metadata.entryName = entryName;
     metadata.originalPath = QDir::cleanPath(source);

@@ -1,5 +1,6 @@
 #ifndef KOBROWSE_FOOTER_NOTICE_H
 #define KOBROWSE_FOOTER_NOTICE_H
+#include <QCoreApplication>
 #include <QWidget>
 #include <QPainter>
 #include <QTextLayout>
@@ -14,7 +15,7 @@ public:
     void setCounterFont(const QFont &value) {
         setFont(value);
         const QFontMetrics fm(value);
-        labelWidth = qMax(fm.width(QString::fromUtf8("файлов:")), fm.width(QString::fromUtf8("папок:")));
+        labelWidth = qMax(fm.width(QCoreApplication::translate("DeviceStatus", "файлов:")), fm.width(QCoreApplication::translate("DeviceStatus", "папок:")));
         int digitWidth = 0;
         for (char digit = '0'; digit <= '9'; ++digit) digitWidth = qMax(digitWidth, fm.width(QLatin1Char(digit)));
         digitColumnWidth = digitWidth;
@@ -33,8 +34,8 @@ protected:
         p.setPen(isDown() ? Qt::white : Qt::black);
         const int line = QFontMetrics(font()).lineSpacing();
         const int top = (height() - 2 * line) / 2;
-        p.drawText(QRect(0, top, labelWidth, line), Qt::AlignRight | Qt::AlignVCenter, QString::fromUtf8("файлов:"));
-        p.drawText(QRect(0, top + line, labelWidth, line), Qt::AlignRight | Qt::AlignVCenter, QString::fromUtf8("папок:"));
+        p.drawText(QRect(0, top, labelWidth, line), Qt::AlignRight | Qt::AlignVCenter, QCoreApplication::translate("DeviceStatus", "файлов:"));
+        p.drawText(QRect(0, top + line, labelWidth, line), Qt::AlignRight | Qt::AlignVCenter, QCoreApplication::translate("DeviceStatus", "папок:"));
         const int space = QFontMetrics(font()).width(QLatin1Char(' '));
         p.drawText(QRect(labelWidth + space, top, width() - labelWidth - space, line), Qt::AlignLeft | Qt::AlignVCenter, QString::number(fileCount));
         p.drawText(QRect(labelWidth + space, top + line, width() - labelWidth - space, line), Qt::AlignLeft | Qt::AlignVCenter, QString::number(folderCount));

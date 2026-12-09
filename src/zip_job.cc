@@ -1,3 +1,4 @@
+#include <QCoreApplication>
 #include "zip_job.h"
 
 #include <QFileInfo>
@@ -15,9 +16,9 @@ QMutex &zipRunnersMutex() { static QMutex mutex; return mutex; }
 QList<ZipCreateRunner *> &zipRunners() { static QList<ZipCreateRunner *> list; return list; }
 QList<ZipExtractRunner *> &zipExtractRunners() { static QList<ZipExtractRunner *> list; return list; }
 
-QString conciseReason(const QString &raw, const char *fallback) {
+QString conciseReason(const QString &raw, const QString &fallback) {
     const QString head = raw.section(QLatin1Char(';'), 0, 0).trimmed();
-    return head.isEmpty() ? QString::fromUtf8(fallback) : head;
+    return head.isEmpty() ? fallback : head;
 }
 }
 
@@ -34,22 +35,22 @@ ZipCreateOutcome runZipCreate(const ZipCreateRequest &request, OperationCancel *
         out.published = true;
         out.cancelled = cancel && cancel->requested();
         out.summary = out.cancelled
-            ? (QString::fromUtf8("Отменено пользователем. Создан архив: ") + archiveName)
-            : (QString::fromUtf8("Создан архив: ") + archiveName);
+            ? (QCoreApplication::translate("Zip", "Отменено пользователем. Создан архив: ") + archiveName)
+            : (QCoreApplication::translate("Zip", "Создан архив: ") + archiveName);
     } else if (cancel && cancel->requested()) {
         out.cancelled = true;
         out.published = false;
-        if (error.contains(QString::fromUtf8("временный архив не удалось удалить"))) {
-            out.summary = QString::fromUtf8("Отменено с ошибкой очистки");
+        if (error.contains(QCoreApplication::translate("Zip", "временный архив не удалось удалить"))) {
+            out.summary = QCoreApplication::translate("Zip", "Отменено с ошибкой очистки");
             out.errorLog = QString::fromUtf8("zip create cancel cleanup failed (%1): %2")
                                .arg(archiveName, error);
         } else {
-            out.summary = QString::fromUtf8("Отменено пользователем");
+            out.summary = QCoreApplication::translate("Zip", "Отменено пользователем");
         }
     } else {
         out.published = false;
         out.cancelled = false;
-        const QString shortErr = conciseReason(error, "Не удалось создать архив");
+        const QString shortErr = conciseReason(error, QCoreApplication::translate("Zip", "Не удалось создать архив"));
         out.summary = shortErr;
         out.errorLog = QString::fromUtf8("zip create failed (%1): %2")
                            .arg(archiveName, error.isEmpty() ? shortErr : error);
@@ -123,21 +124,21 @@ ZipExtractOutcome runZipExtract(const ZipExtractRequest &request, OperationCance
         out.publishedDir = published;
         out.cancelled = cancel && cancel->requested();
         out.summary = out.cancelled
-            ? QString::fromUtf8("Отменено пользователем. Архив распакован")
-            : QString::fromUtf8("Архив распакован в текущую папку");
+            ? QCoreApplication::translate("Zip", "Отменено пользователем. Архив распакован")
+            : QCoreApplication::translate("Zip", "Архив распакован в текущую папку");
     } else if (cancel && cancel->requested()
-               && !error.contains(QString::fromUtf8("временная папка сохранена"))
-               && !error.contains(QString::fromUtf8("не полностью"))) {
+               && !error.contains(QCoreApplication::translate("Zip", "временная папка сохранена"))
+               && !error.contains(QCoreApplication::translate("Zip", "не полностью"))) {
         out.cancelled = true;
         out.ok = false;
         out.summary = publishedCount > 0
-            ? QString::fromUtf8("Отменено пользователем. Извлечено: %1").arg(publishedCount)
-            : QString::fromUtf8("Отменено пользователем");
+            ? QCoreApplication::translate("Zip", "Отменено пользователем. Извлечено: %1").arg(publishedCount)
+            : QCoreApplication::translate("Zip", "Отменено пользователем");
     } else {
         out.ok = false;
         out.cancelled = cancel && cancel->requested();
-        const QString shortErr = conciseReason(error, "Не удалось распаковать архив");
-        out.summary = QString::fromUtf8("Ошибка распаковки: ") + shortErr;
+        const QString shortErr = conciseReason(error, QCoreApplication::translate("Zip", "Не удалось распаковать архив"));
+        out.summary = QCoreApplication::translate("Zip", "Ошибка распаковки: ") + shortErr;
         out.errorLog = QString::fromUtf8("zip extract failed (%1): %2")
                            .arg(archiveName, error.isEmpty() ? shortErr : error);
     }

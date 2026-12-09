@@ -3701,6 +3701,15 @@ public:
             if (lbl->text() == QString::fromUtf8("Список и текст")) foundFontsHeading = true;
         }
         require(foundFontsHeading, "GroupListFont heading renamed to Список и текст");
+        const int language = row("ui_language");
+        require(language >= 0 && w.m_languageChoices.size() == 3
+                && w.m_settingRows[language]->y() < w.m_settingRows[font]->y(), "language is first in the Text tab");
+        w.m_languageChoices[2]->click();
+        QJsonObject savedLanguage;
+        require(configRead(savedLanguage, false) && configValue(savedLanguage, "ui_language").toString() == "en"
+                && w.m_languageChoices[2]->isSelected(), "English selection saves to settings and highlights immediately");
+        w.m_languageChoices[0]->click();
+        require(w.m_languageChoices[0]->isSelected(), "Auto can be restored without affecting font settings");
         require(w.m_setLabels[font]->text().contains(QString::fromUtf8(" пт")), "font size includes points");
         w.m_settingsScroll->ensureWidgetVisible(first); QApplication::processEvents();
         first->click(); require(w.m_setVals[family] == w.m_fonts[0] && first->isSelected(), "first filtered font applies immediately");

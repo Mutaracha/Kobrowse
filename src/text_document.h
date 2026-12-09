@@ -1,6 +1,7 @@
 #ifndef KOBROWSE_TEXT_DOCUMENT_H
 #define KOBROWSE_TEXT_DOCUMENT_H
 
+#include <QCoreApplication>
 #include "atomic_file_ops.h"
 #include <QRegExp>
 #include "file_kind.h"
@@ -291,7 +292,7 @@ inline bool decodeTextBytes(const QByteArray &raw, TextDocumentData &out, QStrin
     const unsigned char *bytes = reinterpret_cast<const unsigned char *>(raw.constData());
     if (raw.size() >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF) {
         if (!KobrowseTextDetail::isValidStrictUtf8(raw, 3)) {
-            error = QString::fromUtf8("Бинарный или повреждённый UTF-8 файл нельзя открыть");
+            error = QCoreApplication::translate("TextDocument", "Бинарный или повреждённый UTF-8 файл нельзя открыть");
             return false;
         }
         const QString decoded = QString::fromUtf8(raw.constData() + 3, raw.size() - 3);
@@ -325,7 +326,7 @@ inline bool decodeTextBytes(const QByteArray &raw, TextDocumentData &out, QStrin
         }
     }
     if (KobrowseTextDetail::containsBinaryByte(raw, 0)) {
-        error = QString::fromUtf8("Бинарный файл нельзя открыть как текст");
+        error = QCoreApplication::translate("TextDocument", "Бинарный файл нельзя открыть как текст");
         return false;
     }
     if (KobrowseTextDetail::isValidStrictUtf8(raw, 0)) {
@@ -344,7 +345,7 @@ inline bool decodeTextBytes(const QByteArray &raw, TextDocumentData &out, QStrin
         } else {
             const uint16_t u = cp1251[b - 0x80];
             if (u == 0xFFFD) {
-                error = QString::fromUtf8("Бинарный файл нельзя открыть как текст");
+                error = QCoreApplication::translate("TextDocument", "Бинарный файл нельзя открыть как текст");
                 return false;
             }
             decoded.append(QChar(u));
@@ -417,34 +418,34 @@ inline TextInspectStatus inspectTextDocument(const QString &root, const QString 
     const QString cleanTrash = trash.isEmpty() ? QString() : QDir::cleanPath(QFileInfo(trash).absoluteFilePath());
     if (((!cleanTrash.isEmpty() && pathWithin(cleanPath, cleanTrash)) || trashSubtreePath(root, path))
         && !(trashPreview && pathWithin(cleanPath, cleanTrash) && !isTrashMetadataPath(cleanTrash, cleanPath))) {
-        errorOut = QString::fromUtf8("Открытие и правка файлов в корзине недоступны");
+        errorOut = QCoreApplication::translate("TextDocument", "Открытие и правка файлов в корзине недоступны");
         return TextInspectError;
     }
     if (!safeLocalPath(root, path)) {
-        errorOut = QString::fromUtf8("Ссылка или путь вне накопителя недоступен");
+        errorOut = QCoreApplication::translate("TextDocument", "Ссылка или путь вне накопителя недоступен");
         return TextInspectError;
     }
     const QFileInfo fi(cleanPath);
     const QByteArray name = QFile::encodeName(fi.fileName());
     if (name.isEmpty() || QFile::decodeName(name) != fi.fileName()) {
-        errorOut = QString::fromUtf8("Недопустимое имя файла");
+        errorOut = QCoreApplication::translate("TextDocument", "Недопустимое имя файла");
         return TextInspectError;
     }
     const int dirFd = openLocalDirectoryFd(root, fi.absolutePath());
     if (dirFd < 0) {
-        errorOut = QString::fromUtf8("Нет доступа к папке файла");
+        errorOut = QCoreApplication::translate("TextDocument", "Нет доступа к папке файла");
         return TextInspectError;
     }
     struct stat st;
     const int rc = ::fstatat(dirFd, name.constData(), &st, AT_SYMLINK_NOFOLLOW);
     ::close(dirFd);
     if (rc != 0 || !S_ISREG(st.st_mode)) {
-        errorOut = QString::fromUtf8("Файл недоступен или не является обычным файлом");
+        errorOut = QCoreApplication::translate("TextDocument", "Файл недоступен или не является обычным файлом");
         return TextInspectError;
     }
     sizeOut = static_cast<qint64>(st.st_size);
     if (sizeOut > kTextEditorMaxBytes) {
-        errorOut = QString::fromUtf8("Файл слишком велик для просмотра и правки (макс. 1 МБ)");
+        errorOut = QCoreApplication::translate("TextDocument", "Файл слишком велик для просмотра и правки (макс. 1 МБ)");
         return TextInspectTooLarge;
     }
     if (sizeOut > kTextEditorWarnBytes) return TextInspectWarnLarge;
@@ -462,24 +463,24 @@ inline bool loadTextDocument(const QString &root, const QString &trash, const QS
     const QByteArray name = QFile::encodeName(fi.fileName());
     const int dirFd = openLocalDirectoryFd(root, fi.absolutePath());
     if (dirFd < 0) {
-        errorOut = QString::fromUtf8("Нет доступа к папке файла");
+        errorOut = QCoreApplication::translate("TextDocument", "Нет доступа к папке файла");
         return false;
     }
     const int fd = ::openat(dirFd, name.constData(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
     ::close(dirFd);
     if (fd < 0) {
-        errorOut = QString::fromUtf8("Не удалось открыть файл для чтения");
+        errorOut = QCoreApplication::translate("TextDocument", "Не удалось открыть файл для чтения");
         return false;
     }
     struct stat st;
     if (::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
         ::close(fd);
-        errorOut = QString::fromUtf8("Файл недоступен или изменился");
+        errorOut = QCoreApplication::translate("TextDocument", "Файл недоступен или изменился");
         return false;
     }
     if (static_cast<qint64>(st.st_size) > kTextEditorMaxBytes) {
         ::close(fd);
-        errorOut = QString::fromUtf8("Файл слишком велик для просмотра и правки (макс. 1 МБ)");
+        errorOut = QCoreApplication::translate("TextDocument", "Файл слишком велик для просмотра и правки (макс. 1 МБ)");
         return false;
     }
     QByteArray raw;
@@ -496,14 +497,14 @@ inline bool loadTextDocument(const QString &root, const QString &trash, const QS
         if (got == 0) break;
         if (raw.size() + got > kTextEditorMaxBytes) {
             ::close(fd);
-            errorOut = QString::fromUtf8("Файл слишком велик для просмотра и правки (макс. 1 МБ)");
+            errorOut = QCoreApplication::translate("TextDocument", "Файл слишком велик для просмотра и правки (макс. 1 МБ)");
             return false;
         }
         raw.append(buf, int(got));
     }
     ::close(fd);
     if (!readOk) {
-        errorOut = QString::fromUtf8("Ошибка чтения файла");
+        errorOut = QCoreApplication::translate("TextDocument", "Ошибка чтения файла");
         return false;
     }
     if (!decodeTextBytes(raw, out, errorOut)) return false;
@@ -522,7 +523,7 @@ inline bool saveTextDocument(const QString &root, const QString &trash, const QS
     const QString cleanPath = QDir::cleanPath(QFileInfo(path).absoluteFilePath());
     const QString cleanTrash = trash.isEmpty() ? QString() : QDir::cleanPath(QFileInfo(trash).absoluteFilePath());
     if ((!cleanTrash.isEmpty() && pathWithin(cleanPath, cleanTrash)) || trashSubtreePath(root, path)) {
-        errorOut = QString::fromUtf8("Сохранение файлов в корзине недоступно");
+        errorOut = QCoreApplication::translate("TextDocument", "Сохранение файлов в корзине недоступно");
         return false;
     }
     const QFileInfo fi(cleanPath);
@@ -530,35 +531,35 @@ inline bool saveTextDocument(const QString &root, const QString &trash, const QS
     if (!safeLocalPath(root, cleanPath, true)
         || !writableLocalDirectory(root, parent, allowAdds, allowKobo)
         || protectedLocalPath(root, cleanPath, allowAdds, allowKobo)) {
-        errorOut = QString::fromUtf8("Файл или папка защищены от записи");
+        errorOut = QCoreApplication::translate("TextDocument", "Файл или папка защищены от записи");
         return false;
     }
     const QByteArray targetName = QFile::encodeName(fi.fileName());
     if (targetName.isEmpty() || QFile::decodeName(targetName) != fi.fileName()) {
-        errorOut = QString::fromUtf8("Недопустимое имя файла");
+        errorOut = QCoreApplication::translate("TextDocument", "Недопустимое имя файла");
         return false;
     }
     TextDocumentEncoding chosenEncoding = encodingInOut;
     const QByteArray payload = encodeTextBytes(text, chosenEncoding, crlf);
     if (payload.size() > kTextEditorMaxBytes) {
-        errorOut = QString::fromUtf8("Размер текста превышает допустимый предел (1 МБ)");
+        errorOut = QCoreApplication::translate("TextDocument", "Размер текста превышает допустимый предел (1 МБ)");
         return false;
     }
     const int dirFd = openLocalDirectoryFd(root, parent);
     if (dirFd < 0) {
-        errorOut = QString::fromUtf8("Папка недоступна для записи");
+        errorOut = QCoreApplication::translate("TextDocument", "Папка недоступна для записи");
         return false;
     }
     struct stat existing;
     if (::fstatat(dirFd, targetName.constData(), &existing, AT_SYMLINK_NOFOLLOW) == 0) {
         if (!S_ISREG(existing.st_mode)) {
             ::close(dirFd);
-            errorOut = QString::fromUtf8("Нельзя перезаписать ссылку или папку");
+            errorOut = QCoreApplication::translate("TextDocument", "Нельзя перезаписать ссылку или папку");
             return false;
         }
     } else if (errno != ENOENT) {
         ::close(dirFd);
-        errorOut = QString::fromUtf8("Не удалось проверить целевой файл");
+        errorOut = QCoreApplication::translate("TextDocument", "Не удалось проверить целевой файл");
         return false;
     }
 
@@ -576,7 +577,7 @@ inline bool saveTextDocument(const QString &root, const QString &trash, const QS
     }
     if (tmpFd < 0) {
         ::close(dirFd);
-        errorOut = QString::fromUtf8("Не удалось создать временный файл для сохранения");
+        errorOut = QCoreApplication::translate("TextDocument", "Не удалось создать временный файл для сохранения");
         return false;
     }
 
@@ -597,7 +598,7 @@ inline bool saveTextDocument(const QString &root, const QString &trash, const QS
     if (!writeOk) {
         ::unlinkat(dirFd, tmpName.constData(), 0);
         ::close(dirFd);
-        errorOut = QString::fromUtf8("Ошибка записи файла (проверьте свободное место)");
+        errorOut = QCoreApplication::translate("TextDocument", "Ошибка записи файла (проверьте свободное место)");
         return false;
     }
 
@@ -605,13 +606,13 @@ inline bool saveTextDocument(const QString &root, const QString &trash, const QS
     if (::fstatat(dirFd, targetName.constData(), &existing, AT_SYMLINK_NOFOLLOW) == 0 && !S_ISREG(existing.st_mode)) {
         ::unlinkat(dirFd, tmpName.constData(), 0);
         ::close(dirFd);
-        errorOut = QString::fromUtf8("Целевой путь изменился во время сохранения");
+        errorOut = QCoreApplication::translate("TextDocument", "Целевой путь изменился во время сохранения");
         return false;
     }
     if (::renameat(dirFd, tmpName.constData(), dirFd, targetName.constData()) != 0) {
         ::unlinkat(dirFd, tmpName.constData(), 0);
         ::close(dirFd);
-        errorOut = QString::fromUtf8("Не удалось атомарно сохранить файл");
+        errorOut = QCoreApplication::translate("TextDocument", "Не удалось атомарно сохранить файл");
         return false;
     }
     ::close(dirFd);
@@ -630,27 +631,27 @@ inline bool createLocalTextFile(const QString &root, const QString &parent, cons
         finalName += QLatin1String(".txt");
 
     if (!KobrowseTextDetail::validNewLocalFileName(finalName)) {
-        errorOut = QString::fromUtf8("Недопустимое имя");
+        errorOut = QCoreApplication::translate("TextDocument", "Недопустимое имя");
         return false;
     }
     if (!isTextFileName(finalName)) {
-        errorOut = QString::fromUtf8("Разрешены только расширения .txt, .log, .md, .json, .ini, .conf");
+        errorOut = QCoreApplication::translate("TextDocument", "Разрешены только расширения .txt, .log, .md, .json, .ini, .conf");
         return false;
     }
     if (!safeLocalPath(root, parent) || !QFileInfo(parent).isDir()
         || !writableLocalDirectory(root, parent, allowAdds, allowKobo)) {
-        errorOut = QString::fromUtf8("Папка недоступна для изменений");
+        errorOut = QCoreApplication::translate("TextDocument", "Папка недоступна для изменений");
         return false;
     }
     QFileInfoList existing;
     if (!operationEntries(parent, existing)) {
-        errorOut = QString::fromUtf8("Не удалось прочитать папку");
+        errorOut = QCoreApplication::translate("TextDocument", "Не удалось прочитать папку");
         return false;
     }
     const QString folded = finalName.normalized(QString::NormalizationForm_C).toCaseFolded();
     for (const QFileInfo &item : existing) {
         if (item.fileName().normalized(QString::NormalizationForm_C).toCaseFolded() == folded) {
-            errorOut = QString::fromUtf8("Имя уже занято или недоступно");
+            errorOut = QCoreApplication::translate("TextDocument", "Имя уже занято или недоступно");
             return false;
         }
     }
@@ -658,12 +659,12 @@ inline bool createLocalTextFile(const QString &root, const QString &parent, cons
     if (protectedLocalPath(root, dest, allowAdds, allowKobo)
         || !safeLocalPath(root, dest, true)
         || QFileInfo(dest).exists() || QFileInfo(dest).isSymLink()) {
-        errorOut = QString::fromUtf8("Имя уже занято или недоступно");
+        errorOut = QCoreApplication::translate("TextDocument", "Имя уже занято или недоступно");
         return false;
     }
     const int dirFd = openLocalDirectoryFd(root, parent);
     if (dirFd < 0) {
-        errorOut = QString::fromUtf8("Папка недоступна для изменений");
+        errorOut = QCoreApplication::translate("TextDocument", "Папка недоступна для изменений");
         return false;
     }
     const QByteArray encodedName = QFile::encodeName(finalName);
@@ -671,7 +672,7 @@ inline bool createLocalTextFile(const QString &root, const QString &parent, cons
                             O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0666);
     if (fd < 0) {
         ::close(dirFd);
-        errorOut = QString::fromUtf8("Не удалось создать файл");
+        errorOut = QCoreApplication::translate("TextDocument", "Не удалось создать файл");
         return false;
     }
     ::fsync(fd);

@@ -1,6 +1,7 @@
 #ifndef KOBROWSE_ZIP_PATH_MANIFEST_H
 #define KOBROWSE_ZIP_PATH_MANIFEST_H
 
+#include <QCoreApplication>
 #include <QByteArray>
 #include <QHash>
 #include <QString>
@@ -61,7 +62,7 @@ private:
     struct Node { QString original; bool file; bool explicitEntry; };
     QHash<QString, Node> nodes;
     int entries = 0;
-    static bool fail(QString &error) { error = QString::fromUtf8("Недопустимое или конфликтующее имя в ZIP"); return false; }
+    static bool fail(QString &error) { error = QCoreApplication::translate("Zip", "Недопустимое или конфликтующее имя в ZIP"); return false; }
     static bool validPart(const QString &part) {
         if (part.isEmpty() || part == QLatin1String(".") || part == QLatin1String("..")
             || part.size() > 255 || part.endsWith(QLatin1Char('.')) || part.endsWith(QLatin1Char(' '))) return false;
