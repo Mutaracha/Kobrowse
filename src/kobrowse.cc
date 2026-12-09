@@ -112,6 +112,7 @@
 #include "file_kind.h"
 #include "settings_model.h"
 #include "settings_panel.h"
+#include "settings_draft.h"
 #include "config_store.h"
 #include "footer_notice.h"
 #include "device_status.h"
@@ -3370,27 +3371,27 @@ private:
 
     // Apply the saved draft in place, keeping navigation and clipboard.
     void saveSettings() {
-        QStringList keys, values;
-        for (int i = 0; i < SET_COUNT; ++i) {
-            if (i >= m_initialSetVals.size() || m_setVals[i] != m_initialSetVals[i]) {
-                if (u8(SET_ITEMS[i].key) != u8("allow_kobo_session")) {
-                    keys << u8(SET_ITEMS[i].key); values << m_setVals[i];
-                }
-            }
-        }
-        const bool languageChanged = keys.contains(u8("ui_language"));
-        const int screenshotChange = keys.indexOf(u8("archive_screenshots"));
-        if (!keys.isEmpty() && !saveConfig(keys, values)) {
+        QStringList keys;
+        for (const auto &item : SET_ITEMS) keys << u8(item.key);
+        const auto changes = settingsChanges(keys, m_initialSetVals, m_setVals);
+        if (changes.keys.isEmpty() && !changes.sessionChanged && !m_resetHomeDraft) return;
+        const bool languageChanged = changes.keys.contains(u8("ui_language"));
+        const bool screenshotChanged = changes.keys.contains(u8("archive_screenshots"));
+        if (!changes.persist(saveConfig)) {
             errlog(u8("settings save failed"));
             m_setVals = m_initialSetVals; m_resetHomeDraft = false;
             refreshSettings(); updateHomeDraft(); showMessage(QCoreApplication::translate("KobrowseSettings", "Не удалось сохранить настройки")); return;
         }
+        applySavedSettings(languageChanged, screenshotChanged);
+    }
+
+    void applySavedSettings(bool languageChanged, bool screenshotChanged) {
         for (int i = 0; i < SET_COUNT; ++i)
             if (u8(SET_ITEMS[i].key) == u8("allow_kobo_session")) m_allowKobo = m_setVals[i] == u8("1");
         m_initialSetVals = m_setVals;
         const bool homeResetFailed = m_resetHomeDraft && !resetHomeFolder(m_root, u8(KOBROWSE_HOME));
         loadConfig();
-        if (screenshotChange >= 0) {
+        if (screenshotChanged) {
             const bool enabled = g_screenshotRestore.requested();
             const bool applied = !usbPluggedInViewVisible() && (!enabled || g_originalScreenshotPath)
                 && setNativeScreenshotsEnabled(enabled);
@@ -3419,7 +3420,7 @@ private:
                              QCoreApplication::translate("KobrowseSettings", "Перезапустить"),
                              QCoreApplication::translate("KobrowseSettings", "Позже"));
         }
-        if (screenshotChange >= 0 && g_screenshotRestore.pending())
+        if (screenshotChanged && g_screenshotRestore.pending())
             showMessage(KobrowseUi::screenshotUnavailable());
         if (homeResetFailed) {
             errlog(u8("settings home reset failed"));

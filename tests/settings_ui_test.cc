@@ -1782,6 +1782,23 @@ class SettingsUiTest {
         require(!guard, "book event filter is released with its timer");
     }
 
+    static void testSettingsChanges() {
+        const QStringList keys = QStringList() << "ui_language" << "allow_kobo_session";
+        const QStringList before = QStringList() << "auto" << "0";
+        int calls = 0;
+        const auto write = [&calls](const QStringList &names, const QStringList &values) {
+            ++calls;
+            require(names == (QStringList() << "ui_language") && values == (QStringList() << "en"),
+                    "only persistent changes reach the writer");
+            return false;
+        };
+        require(settingsChanges(keys, before, before).persist(write) && calls == 0, "unchanged draft skips writer");
+        const auto session = settingsChanges(keys, before, QStringList() << "auto" << "1");
+        require(session.sessionChanged && session.persist(write) && calls == 0, "session change skips writer");
+        require(!settingsChanges(keys, before, QStringList() << "en" << "1").persist(write) && calls == 1,
+                "failed durable change is reported before application");
+    }
+
     static void testTriggerShutdown() {
         g_poll = new QTimer(qApp);
         g_diagTimer = new QTimer(qApp);
@@ -3834,7 +3851,7 @@ public:
         require(!fresh.m_allowKobo, "new browser starts without kobo permission");
         testScreenshotPath(); testSuccessfulBookHandoff(); testLibraryRescanAndOpenBook(); testMinimumFirmwareEnforcement();
         testTextEditorAndCreateTextFile(); testCloseBrowserLibraryRescanPrompt();
-        testExitCleanup(); testRepeatedWindowCleanup(); testBookSurfaceTrace(); testTriggerShutdown(); testPendingWorkLifecycle(); testRunningWorkLifecycleOrdering();
+        testExitCleanup(); testRepeatedWindowCleanup(); testBookSurfaceTrace(); testSettingsChanges(); testTriggerShutdown(); testPendingWorkLifecycle(); testRunningWorkLifecycleOrdering();
     }
 };
 
