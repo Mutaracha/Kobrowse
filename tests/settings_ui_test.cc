@@ -339,21 +339,28 @@ class SettingsUiTest {
     }
     static void testBrowserIoBudget(KobrowseWindow &w) {
         const QString path = w.m_path;
-        const bool hidden = w.m_showHidden, diagnosed = w.m_rootDiagLogged;
+        const bool hidden = w.m_showHidden;
         const bool general = g_loggingEnabled.exchange(false);
         const bool screen = g_screenLoggingEnabled.exchange(false);
         auto &io = KobrowseIoTest::counts();
         w.m_path = w.m_root;
-        w.m_rootDiagLogged = false;
         for (const bool showHidden : {false, true}) {
             w.m_showHidden = showHidden;
             io = KobrowseIoTest::Counts();
             w.load();
             require(io.qtListings == 1 && io.rawFallbacks == unsigned(showHidden),
                     "directory load uses one Qt read and only the required hidden fallback");
-            require(io.rootDiagnostics == 0 && io.configReads == 0 && io.configWrites == 0 && io.logAppends == 0,
+            require(io.configReads == 0 && io.configWrites == 0 && io.logAppends == 0,
                     "directory load with logging disabled skips diagnostic scan and writes");
         }
+        g_loggingEnabled.store(true);
+        io = KobrowseIoTest::Counts();
+        w.load();
+        require(io.qtListings == 1 && io.rawFallbacks == unsigned(w.m_showHidden) && io.logAppends == 0,
+                "general logging does not add a directory diagnostics pass or a log line");
+        w.tapAt(QPoint(-1, -1), false);
+        require(io.logAppends == 0, "a tap without a window launch does not append a log line");
+        g_loggingEnabled.store(false);
         const BrowserSort sort = w.m_sort;
         const bool ascending = w.m_sortAscending;
         io = KobrowseIoTest::Counts();
@@ -367,7 +374,7 @@ class SettingsUiTest {
         require(io.configReads == 0 && io.configWrites == 0 && io.qtListings == 0 && io.logAppends == 0,
                 "unchanged draft does not save, reload the directory or append a log");
         w.showSettings(false);
-        w.m_path = path; w.m_showHidden = hidden; w.m_rootDiagLogged = diagnosed;
+        w.m_path = path; w.m_showHidden = hidden;
         g_loggingEnabled.store(general); g_screenLoggingEnabled.store(screen);
         w.load();
     }
@@ -773,6 +780,37 @@ class SettingsUiTest {
         QFile::remove(versionPath);
         QFile::remove(markerPath);
     }
+    static void testEditorProfile() {
+        static QStringList records;
+        records.clear();
+        TextEditorHost services = textEditorHost();
+        services.profile = [](const QString &line) { records << line; };
+        QWidget host;
+        host.resize(768, 1024); host.show();
+        TextDocumentData doc; doc.text = QStringLiteral("profile\nfixture");
+        const QString root = QString::fromUtf8(KOBROWSE_ROOT);
+        QElapsedTimer open; open.start();
+        TextEditorWindow editor(&host, root, QString(), root + "/profile.txt", doc, false, false, false, services, {}, open);
+        editor.resize(host.size()); editor.show();
+        QApplication::processEvents();
+        QPaintEvent paint(editor.m_editor->viewport()->rect());
+        editor.eventFilter(editor.m_editor->viewport(), &paint);
+        editor.eventFilter(editor.m_editor->viewport(), &paint);
+        editor.setEditMode(true);
+        editor.eventFilter(editor.m_editor->viewport(), &paint);
+        editor.eventFilter(editor.m_editor->viewport(), &paint);
+        const auto count = [](const QString &part) { return records.filter(part).size(); };
+        for (int i = 0; i < 3; ++i) QApplication::processEvents();
+        require(editor.profileId() != 0 && count(QStringLiteral("view document:")) == 1
+                && count(QStringLiteral("deferred paginate:")) == 1
+                && count(QStringLiteral("first viewport paint:")) == 1
+                && count(QStringLiteral("first edit viewport paint:")) == 1
+                && count(QStringLiteral("edit transition:")) == 1 && count(QStringLiteral("keyboard_ms=")) == 1,
+                "editor profile records the open and edit phases and only the first paint of each");
+        require(count(QStringLiteral(" id=%1 ").arg(editor.profileId())) == records.size(),
+                "editor profile groups all phases under one id");
+    }
+
     static void testTextEditorAndCreateTextFile() {
         QWidget host; host.resize(768, 1024); host.show();
         const QString root = QString::fromUtf8(KOBROWSE_ROOT);
@@ -4068,7 +4106,7 @@ public:
         KobrowseWindow fresh(nullptr);
         require(!fresh.m_allowKobo, "new browser starts without kobo permission");
         testAlignedKeyboardRows(); testShiftPaint(); testScreenshotPath(); testSuccessfulBookHandoff(); testLibraryRescanAndOpenBook(); testMinimumFirmwareEnforcement();
-        testTextEditorAndCreateTextFile(); testCloseBrowserLibraryRescanPrompt();
+        testEditorProfile(); testTextEditorAndCreateTextFile(); testCloseBrowserLibraryRescanPrompt();
         testExitCleanup(); testRepeatedWindowCleanup(); testBookSurfaceTrace(); testSettingsChanges(); testTriggerShutdown(); testPendingWorkLifecycle(); testRunningWorkLifecycleOrdering();
     }
 };

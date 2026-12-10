@@ -137,14 +137,12 @@ static const char *KOBROWSE_DIAG    = "/tmp/kobrowse.diag"; // сигнал: д�
 static double SCREEN_DPI = 300;        // плотность экрана; уточняется по устройству в loadConfig
 static const char *KOBROWSE_HOME    = "/mnt/onboard/.adds/kobrowse/home_path";
 static const char *KOBROWSE_JSON    = "/mnt/onboard/.adds/kobrowse/config.json";
-static const int   LOG_TAPS     = 30;  // отладка: сколько касаний записать в лог
 static const int   SWIPE_PX     = 40;  // сдвиг пальца больше этого — перетаскивание, а не нажатие
 static const char *KOBROWSE_TRASH   = "/mnt/onboard/.kobrowse_trash"; // корзина (папка с точкой — Nickel её не индексирует)
 static const char *KOBROWSE_LOG     = "/mnt/onboard/.adds/kobrowse/logs/kobrowse_general.log";
 static const char *KOBROWSE_SCREEN_LOG = "/mnt/onboard/.adds/kobrowse/logs/kobrowse_screen.log";
 static const char *KOBROWSE_SLEEP_LOG = "/mnt/onboard/.adds/kobrowse/logs/kobrowse_sleep.log";
 static const char *KOBROWSE_ERROR_LOG = "/mnt/onboard/.adds/kobrowse/crash-reports/kobrowse_errors.log";
-static const int   LOG_EVENTS   = 0;   // сколько событий окна записать в лог (отладка)
 
 // Функции Nickel (libnickel), загружаются при старте плагина
 class MainWindowController;
@@ -720,6 +718,7 @@ static void refreshLanguageBetweenWindows();
 static void ksearch_open() {
     if (!enforceMinimumFirmware() || uninstallRequested(u8(KOBROWSE_ROOT))) return;
     if (g_search) { g_search->raise(); return; }
+    QElapsedTimer openTimer; openTimer.start();
     refreshLanguageBetweenWindows();
     loadConfig();
     setupLifecycleSignals();
@@ -730,7 +729,7 @@ static void ksearch_open() {
     attachSleepWindow(g_search);
     g_search->setGeometry(host->rect());
     g_search->show(); g_search->raise();
-    klog(u8("ksearch window shown"));
+    klog(u8("search opened: setup_show_ms=%1").arg(openTimer.elapsed()));
 }
 
 static void krename_open(const QString &name, const std::function<QString(const QString &)> &submit,
@@ -772,22 +771,34 @@ static TextEditorHost textEditorHost() {
 static bool ktext_open(QWidget *fallbackHost, const QString &root, const QString &trash, const QString &path,
                        const TextDocumentData &doc, bool allowAdds, bool allowKobo, bool startInEditMode,
                        const std::function<void()> &onSaved = std::function<void()>()) {
+    QElapsedTimer openTimer;
+    if (isGeneralLoggingEnabled(false)) openTimer.start();
     if (g_editor) g_editor->close();
     if (g_imageViewer) g_imageViewer->close();
     setupLifecycleSignals();
     QWidget *host = koboHostWindow();
     if (!host && fallbackHost) host = fallbackHost->window();
     if (!host) return false;
-    QElapsedTimer openTimer; openTimer.start();
     screenTrace("action", "text-editor", "open");
-    g_editor = new TextEditorWindow(host, root, trash, path, doc, allowAdds, allowKobo, startInEditMode, textEditorHost(), onSaved);
+    QElapsedTimer phase = openTimer;
+    const qint64 preWidgetMs = phase.isValid() ? phase.restart() : 0;
+    g_editor = new TextEditorWindow(host, root, trash, path, doc, allowAdds, allowKobo, startInEditMode,
+                                   textEditorHost(), onSaved, openTimer);
+    const qint64 constructMs = phase.isValid() ? phase.restart() : 0;
     attachSleepWindow(g_editor.data());
+    const qint64 attachMs = phase.isValid() ? phase.restart() : 0;
     g_editor->setGeometry(host->rect());
+    const qint64 geometryMs = phase.isValid() ? phase.restart() : 0;
     g_editor->show();
+    const qint64 showMs = phase.isValid() ? phase.restart() : 0;
     g_editor->raise();
-    klog(u8("text editor shown: bytes=%1 mode=%2 read_ms=%3 decode_ms=%4 setup_show_ms=%5")
-             .arg(doc.byteSize).arg(startInEditMode ? u8("edit") : u8("view"))
-             .arg(doc.readMs).arg(doc.decodeMs).arg(openTimer.elapsed()));
+    if (openTimer.isValid()) {
+        const QString line = u8("text editor shown: id=%1 bytes=%2 mode=%3 preflight_ms=%4 inspect_ms=%5 read_ms=%6 decode_ms=%7 pre_widget_ms=%8 construct_ms=%9 attach_ms=%10 geometry_ms=%11 show_ms=%12 raise_ms=%13 setup_show_ms=%14 %15")
+            .arg(g_editor->profileId()).arg(doc.byteSize).arg(startInEditMode && !doc.readOnly ? u8("edit") : u8("view"))
+            .arg(doc.preflightMs).arg(doc.inspectMs).arg(doc.readMs).arg(doc.decodeMs).arg(preWidgetMs).arg(constructMs).arg(attachMs)
+            .arg(geometryMs).arg(showMs).arg(phase.elapsed()).arg(openTimer.elapsed()).arg(g_editor->openingShowProfile());
+        QTimer::singleShot(0, g_editor.data(), [line]() { klog(line); });
+    }
     return true;
 }
 
@@ -1049,11 +1060,6 @@ public:
         lay->addWidget(m_panel.m_settings, 1);
 
 
-        // Диагностика настроек: геометрия строк через 0,4 с после показа
-        m_setGeom.setSingleShot(true);
-        m_setGeom.setInterval(400);
-        connect(&m_setGeom, &QTimer::timeout, this, [this]() { logSettingsGeometry(); });
-
         m_ensure.setSingleShot(true);
         m_ensure.setInterval(50);
         connect(&m_ensure, &QTimer::timeout, this, [this]() {
@@ -1246,7 +1252,6 @@ public:
     }
 
     ~KobrowseWindow() {
-        klog(u8("window closed"));
         releasePaste();
         releaseZip();
         releaseZipExtract();
@@ -1344,7 +1349,7 @@ protected:
     void closeEvent(QCloseEvent *event) override {
         finishBatterySession();
         m_allowKobo = false;
-        m_ensure.stop(); m_setGeom.stop(); m_holdTimer.stop(); m_pageTimer.stop(); m_workTimer.stop();
+        m_ensure.stop(); m_holdTimer.stop(); m_pageTimer.stop(); m_workTimer.stop();
         m_work = std::function<void()>(); m_busy = false;
         releasePaste();
         releaseZip();
@@ -1357,11 +1362,6 @@ protected:
     // Касание с дочернего виджета (кнопка, список) поднимается сюда. Таймер
     // отмечает строку при удержании; TouchEnd обрабатывает только короткое нажатие.
     bool event(QEvent *e) override {
-        const QEvent::Type t = e->type();
-        if (m_logLeft > 0 && t != QEvent::Paint && t != QEvent::UpdateRequest) {
-            --m_logLeft;
-            klog(u8("event %1").arg(int(t)));
-        }
         if (handleTouch(e)) return true;
         return QWidget::event(e);
     }
@@ -1780,11 +1780,6 @@ private:
         const QPoint vp = m_list->viewport()->mapFrom(this, p);
         if (m_list->isVisible() && m_list->viewport()->rect().contains(vp)) {
             QTreeWidgetItem *it = m_list->itemAt(vp);
-            if (m_tapLog > 0) {
-                --m_tapLog;
-                klog(u8("tap list %1,%2 item=%3 long=%4")
-                         .arg(vp.x()).arg(vp.y()).arg(it ? 1 : 0).arg(longTap));
-            }
             if (m_restoreFolderPicker) {
                 if (it && it->data(0, ROLE_PARENT).toBool()) goUp();
                 else if (it && it->data(0, ROLE_DIR).toBool()) onItem(it);
@@ -1797,19 +1792,11 @@ private:
             return;
         }
         QWidget *w = childAt(p);
-        if (m_tapLog > 0) {
-            --m_tapLog;
-            klog(u8("tap %1,%2 child=%3").arg(p.x()).arg(p.y())
-                     .arg(w ? QString::fromLatin1(w->metaObject()->className()) : u8("-")));
-        }
         for (QWidget *cur = w; cur && cur != this; cur = cur->parentWidget()) {
             if (QPushButton *b = qobject_cast<QPushButton *>(cur)) {
                 const QVariant stepRow = b->property("set_row");
                 if (stepRow.isValid()) {          // «−»/«+» на экране настроек
                     const int dir = b->property("set_dir").toInt();
-                    klog(u8("settings tap row %1 dir %2 (en=%3 vis=%4)")
-                             .arg(stepRow.toInt()).arg(dir)
-                             .arg(b->isEnabled() ? 1 : 0).arg(b->isVisible() ? 1 : 0));
                     if (b->isEnabled() && b->isVisible()) stepSetting(stepRow.toInt(), dir);
                     return;
                 }
@@ -2787,37 +2774,6 @@ private:
         }
 
         updateSortHeader();
-        if (m_path == m_root && !m_rootDiagLogged && isGeneralLoggingEnabled(false)) {
-            m_rootDiagLogged = true;
-            bool qtAdds = false, qtDisabled = false, shownAdds = false, shownDisabled = false;
-            bool fsAdds = false, fsDisabled = false;
-            for (const QFileInfo &fi : listing.qtEntries) {
-                if (fi.fileName() == u8(".adds")) qtAdds = true;
-                if (fi.fileName() == u8(".disabled")) qtDisabled = true;
-            }
-            for (const QFileInfo &fi : listing.sortedEntries) {
-                if (fi.fileName() == u8(".adds")) shownAdds = true;
-                if (fi.fileName() == u8(".disabled")) shownDisabled = true;
-            }
-            int dirError = 0;
-            KOBROWSE_COUNT_IO(rootDiagnostics);
-            DIR *raw = ::opendir(QFile::encodeName(m_root).constData());
-            if (raw) {
-                errno = 0;
-                while (struct dirent *entry = ::readdir(raw)) {
-                    if (strcmp(entry->d_name, ".adds") == 0) fsAdds = true;
-                    if (strcmp(entry->d_name, ".disabled") == 0) fsDisabled = true;
-                }
-                dirError = errno;
-                ::closedir(raw);
-            } else dirError = errno;
-            klog(u8("root listing hidden=%1 qt_adds=%2 fs_adds=%3 exists_adds=%4 "
-                    "qt_disabled=%5 fs_disabled=%6 exists_disabled=%7 dir_errno=%8 shown_adds=%9 shown_disabled=%10")
-                 .arg(m_showHidden).arg(qtAdds).arg(fsAdds).arg(QFileInfo(m_root + u8("/.adds")).exists())
-                 .arg(qtDisabled).arg(fsDisabled).arg(QFileInfo(m_root + u8("/.disabled")).exists()).arg(dirError)
-                 .arg(shownAdds).arg(shownDisabled));
-        }
-
         if (viewState.showParentRow) {
             QTreeWidgetItem *parent = new QTreeWidgetItem(m_list);
             const auto label = QCoreApplication::translate("BrowserListing", "Родительская папка");
@@ -3029,6 +2985,8 @@ private:
         }
         qint64 sizeBytes = 0;
         QString err;
+        QElapsedTimer check;
+        if (isGeneralLoggingEnabled(false)) check.start();
         const TextInspectStatus status = inspectTextDocument(m_root, m_trash, path, sizeBytes, err);
         if (status == TextInspectError || status == TextInspectTooLarge) {
             showMessage(err);
@@ -3043,16 +3001,17 @@ private:
                              QCoreApplication::translate("Browser", "Открыть"), QCoreApplication::translate("Browser", "Отмена"));
             return;
         }
-        openTextEditorConfirmed(path, startInEditMode);
+        openTextEditorConfirmed(path, startInEditMode, check.isValid() ? check.elapsed() : -1);
     }
 
-    void openTextEditorConfirmed(const QString &path, bool startInEditMode) {
+    void openTextEditorConfirmed(const QString &path, bool startInEditMode, qint64 preflightMs = -1) {
         TextDocumentData doc;
         QString err;
         if (!loadTextDocument(m_root, m_trash, path, ALLOW_ADDS, m_allowKobo, doc, err)) {
             showMessage(err);
             return;
         }
+        doc.preflightMs = preflightMs;
         QPointer<KobrowseWindow> self(this);
         if (!ktext_open(this, m_root, m_trash, path, doc, ALLOW_ADDS, m_allowKobo, startInEditMode,
                         [self]() { if (self) self->load(); })) {
@@ -3183,7 +3142,6 @@ private:
         b->setProperty("set_dir", dir);
         connect(b, &QPushButton::clicked, this, [this, idx, dir]() { stepSetting(idx, dir); });
         row->addWidget(b, 0);
-        m_stepBtns << b;
         return b;
     }
 
@@ -3333,27 +3291,10 @@ private:
             }
             m_pendingRescanBook.clear();
             m_pendingOpenAsText.clear();
-            m_menuRequested = false; m_actions->hide(); m_setGeom.start();
+            m_menuRequested = false; m_actions->hide();
         } else {
             // A real viewport resize already schedules pagination in the event filter.
             updateActions();
-        }
-    }
-
-    // Диагностика: геометрия строк настроек после раскладки (пишется в kobrowse_general.log).
-    void logSettingsGeometry() {
-        if (!m_panel.m_settings || !m_panel.m_settings->isVisible() || m_stepBtns.isEmpty()) return;
-        klog(u8("settings geom: box %1x%2 at %3,%4, rows %5")
-                 .arg(m_panel.m_settings->width()).arg(m_panel.m_settings->height())
-                 .arg(m_panel.m_settings->x()).arg(m_panel.m_settings->y())
-                 .arg(m_stepBtns.size() / 2));
-        for (int i = 0; i + 1 < m_stepBtns.size(); i += 2) {
-            const QRect a(m_stepBtns.at(i)->mapTo(this, QPoint(0, 0)), m_stepBtns.at(i)->size());
-            const QRect b(m_stepBtns.at(i + 1)->mapTo(this, QPoint(0, 0)), m_stepBtns.at(i + 1)->size());
-            klog(u8("settings row %1: - %2,%3 %4x%5 ; + %6,%7 %8x%9")
-                     .arg(i / 2)
-                     .arg(a.x()).arg(a.y()).arg(a.width()).arg(a.height())
-                     .arg(b.x()).arg(b.y()).arg(b.width()).arg(b.height()));
         }
     }
 
@@ -3458,7 +3399,6 @@ private:
             x = qBound(it.lo, x + dir * it.step, it.hi);
             v = QString::number(x, 'f', it.dec);
         }
-        klog(u8("settings step ") + u8(it.key));
         refreshSettings();
         if (v != before) saveSettings();
     }
@@ -3545,9 +3485,7 @@ private:
     unsigned m_batterySession = 0;
     QElapsedTimer m_batterySessionTime;
     bool m_batteryLanguageRestart = false;
-    bool          m_rootDiagLogged = false;
-    int           m_logLeft = LOG_EVENTS;
-    QTimer        m_ensure, m_setGeom, m_holdTimer, m_pageTimer, m_workTimer;
+    QTimer        m_ensure, m_holdTimer, m_pageTimer, m_workTimer;
     QWidget *m_workOverlay = nullptr;
     QWidget *m_workCard = nullptr;
     QLabel *m_workText = nullptr;
@@ -3577,7 +3515,6 @@ private:
     QPointer<QPushButton> m_touchButton;
     bool m_buttonTouchCancelled = false;
     qreal         m_twoStartY = 0, m_twoCurrentY = 0;
-    int           m_tapLog = LOG_TAPS;
     QString       m_lastMarked;
     QElapsedTimer m_press;
     QFont         m_bold;
@@ -3600,7 +3537,6 @@ private:
     SettingsPanel m_panel;
     DeviceStatusBar *m_deviceStatus = nullptr;
     QWidget      *m_nav = nullptr, *m_toolbar = nullptr; // экран настроек; ряд навигации
-    QList<QPushButton *> m_stepBtns;    // кнопки «−»/«+» по строкам: 0,1 — строка 0; 2,3 — строка 1 …
     QStringList   m_setVals, m_initialSetVals; // черновик и значения при открытии
     QTreeWidget  *m_actions = nullptr;
     QWidget      *m_confirm = nullptr;

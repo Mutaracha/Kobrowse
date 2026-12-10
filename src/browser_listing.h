@@ -24,7 +24,6 @@ struct Row {
 
 struct Listing {
     bool readable = false;
-    QFileInfoList qtEntries, sortedEntries; // Raw and filtered inputs for root diagnostics.
     QVector<Row> rows;
 };
 
@@ -39,9 +38,7 @@ inline Listing read(const QString &path, const Options &options) {
     if (!dir.isReadable()) return listing;
     listing.readable = true;
     const bool trashRoot = path == options.trash;
-    listing.qtEntries = browserQtEntries(dir, options.showHidden);
-    listing.sortedEntries = completeBrowserEntries(dir, listing.qtEntries, options.showHidden);
-    auto &entries = listing.sortedEntries;
+    QFileInfoList entries = completeBrowserEntries(dir, browserQtEntries(dir, options.showHidden), options.showHidden);
     for (int i = entries.size() - 1; i >= 0; --i) {
         if (hideRootBrowserDirectory(options.root, entries.at(i))
             || (trashRoot && isTrashMetadataPath(options.trash, entries.at(i).absoluteFilePath())))

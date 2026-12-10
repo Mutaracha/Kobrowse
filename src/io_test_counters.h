@@ -5,7 +5,7 @@
 #ifdef KOBROWSE_SETTINGS_TEST
 namespace KobrowseIoTest {
 struct Counts {
-    unsigned qtListings = 0, rawFallbacks = 0, rootDiagnostics = 0;
+    unsigned qtListings = 0, rawFallbacks = 0;
     unsigned configReads = 0, configWrites = 0, logAppends = 0;
 };
 inline Counts &counts() { static Counts value; return value; }

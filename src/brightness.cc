@@ -241,7 +241,6 @@ int NativeBrightness::setLevel(int percent) {
 
 bool NativeBrightness::finish(bool save) {
     if (startLevel_ < 0) {
-        trace(QLatin1String("finish -> no active gesture"));
         return true;
     }
     const int original = startLevel_;

@@ -47,8 +47,9 @@ class TextEditorWindow : public QWidget {
 public:
     TextEditorWindow(QWidget *parent, const QString &root, const QString &trash, const QString &path,
                      const TextDocumentData &doc, bool allowAdds, bool allowKobo, bool startInEditMode,
-                     const TextEditorHost &host, const std::function<void()> &onSaved = std::function<void()>())
-        : QWidget(parent), m_host(host),
+                     const TextEditorHost &host, const std::function<void()> &onSaved = std::function<void()>(),
+                     const QElapsedTimer &openClock = QElapsedTimer())
+        : QWidget(parent), m_host(host), m_openClock(openClock),
           m_root(root), m_trash(trash), m_path(path),
           m_rawText(doc.text), m_savedText(doc.text),
           m_encoding(doc.encoding), m_diskDigest(doc.diskDigest), m_lineEndings(doc.lineEndings),
@@ -59,6 +60,7 @@ public:
           m_startInEditMode(startInEditMode && !doc.readOnly),
           m_onSaved(onSaved)
     {
+        if (m_openClock.isValid()) { static unsigned nextId = 0; m_profileId = ++nextId; }
         setObjectName(QString::fromUtf8("textEditorWindow"));
         setAttribute(Qt::WA_DeleteOnClose);
         setAttribute(Qt::WA_AcceptTouchEvents);
@@ -443,9 +445,23 @@ public:
         return true;
     }
 
+    unsigned profileId() const { return m_profileId; }
+    QString openingShowProfile() const {
+        return QStringLiteral("show_event_ms=%1 visible_paginate_ms=%2")
+            .arg(m_showEventMs).arg(m_visiblePaginateMs);
+    }
+
     void setEditMode(bool enable) {
         if (m_readOnly) enable = false;
         if (m_editMode == enable) return;
+        QElapsedTimer phase;
+        const bool profile = m_profileId && m_host.profile;
+        if (profile) {
+            phase.start();
+            if (enable) { m_editClock = phase; m_editPaintPending = true; }
+            else { m_editClock.invalidate(); m_editPaintPending = false; }
+        }
+        qint64 setupMs = 0, cursorMs = 0, keyboardMs = 0, relayoutMs = 0;
         // Raw view and editor share character offsets, including wrapped lines.
         const int sourceAnchor = m_editor->lineNumbersVisible()
             ? m_editor->cursorForPosition(QPoint(0, 2)).position() : 0;
@@ -458,18 +474,23 @@ public:
         m_layoutMenu->hide();
         applyDocumentFont();
         m_footer->setVisible(!m_editMode);
+        if (profile) setupMs = phase.elapsed();
         if (m_editMode) {
             m_editor->setReadOnly(false);
             refreshDocumentContent(false);
+            if (profile) phase.restart();
             QTextCursor cur = m_editor->textCursor();
             cur.setPosition(qBound(0, sourceAnchor, m_editor->document()->characterCount() - 1));
             m_editor->setTextCursor(cur);
+            if (profile) cursorMs = phase.restart();
             activateEditorKeyboard();
+            if (profile) keyboardMs = phase.restart();
             m_editor->rebuildPagination(true);
             layout()->activate();
             QScrollBar *scroll = m_editor->verticalScrollBar();
             const int topInset = qRound(m_editor->document()->documentMargin());
             scroll->setValue(scroll->value() + m_editor->cursorRect(cur).top() - topInset);
+            if (profile) relayoutMs = phase.restart();
         } else {
             deactivateEditorKeyboard();
             m_editor->setReadOnly(true);
@@ -477,6 +498,12 @@ public:
         }
         updateHeaderAndFooter();
         updatePagination();
+        if (profile && enable && m_editClock.isValid()) {
+            const qint64 totalMs = m_editClock.elapsed();
+            queueProfile(QStringLiteral("edit transition: setup_ms=%1 prepare_ms=%2 paginate_ms=%3 cursor_ms=%4 keyboard_ms=%5 relayout_ms=%6 finish_ms=%7 total_ms=%8")
+                .arg(setupMs).arg(m_prepareMs).arg(m_documentPaginateMs).arg(cursorMs)
+                .arg(keyboardMs).arg(relayoutMs).arg(phase.elapsed()).arg(totalMs));
+        }
     }
 
     void refreshConfiguredFont() {
@@ -488,6 +515,9 @@ public:
 
 protected:
     void showEvent(QShowEvent *e) override {
+        const bool initialProfile = m_profileId && !m_showProfileCaptured;
+        QElapsedTimer phase;
+        if (initialProfile) phase.start();
         QWidget::showEvent(e);
         if (m_deviceStatus) m_deviceStatus->refresh();
         updateHeaderAndFooter();
@@ -497,12 +527,22 @@ protected:
         } else if (m_editMode) {
             activateEditorKeyboard();
         } else if (m_editor) {
+            const qint64 before = initialProfile ? phase.elapsed() : 0;
             m_editor->rebuildPagination(false);
             updatePagination();
+            if (initialProfile) m_visiblePaginateMs = phase.elapsed() - before;
         }
-        QTimer::singleShot(0, this, [this]() {
+        if (initialProfile) {
+            m_showEventMs = phase.elapsed();
+            m_showProfileCaptured = true;
+        }
+        QTimer::singleShot(0, this, [this, initialProfile]() {
+            const qint64 sinceOpen = initialProfile ? m_openClock.elapsed() : 0;
             if (m_editor) m_editor->rebuildPagination(m_editMode);
             updatePagination();
+            if (initialProfile) queueProfile(QStringLiteral("deferred paginate: from_open_ms=%1 work_ms=%2 mode=%3")
+                .arg(sinceOpen).arg(m_openClock.elapsed() - sinceOpen)
+                .arg(m_editMode ? QStringLiteral("edit") : QStringLiteral("view")));
         });
     }
 
@@ -539,6 +579,9 @@ protected:
     }
 
     void resizeEvent(QResizeEvent *e) override {
+        const bool profile = m_profileId && !m_openPaintSeen;
+        QElapsedTimer phase;
+        if (profile) phase.start();
         QWidget::resizeEvent(e);
         if (m_confirm && m_confirm->isVisible()) {
             m_confirmShade->setGeometry(rect());
@@ -552,9 +595,12 @@ protected:
                 if (w != m_lastKbWidth) buildFallbackKeyboard();
             }
         }
+        const qint64 beforePagination = profile ? phase.elapsed() : 0;
         if (m_editor) m_editor->rebuildPagination(m_editMode);
+        if (profile) m_resizePaginateMs += phase.elapsed() - beforePagination;
         updateHeaderAndFooter();
         updatePagination();
+        if (profile) { m_resizeMs += phase.elapsed(); ++m_resizeCount; }
     }
 
     bool event(QEvent *e) override {
@@ -564,6 +610,17 @@ protected:
 
     bool eventFilter(QObject *obj, QEvent *e) override {
         if (!isVisible()) return false;
+        if (e->type() == QEvent::Paint && m_profileId && obj == m_editor->viewport()) {
+            if (!m_openPaintSeen) {
+                m_openPaintSeen = true;
+                queueProfile(QStringLiteral("first viewport paint: from_open_ms=%1 resize_ms=%2 resize_paginate_ms=%3 resize_count=%4")
+                    .arg(m_openClock.elapsed()).arg(m_resizeMs).arg(m_resizePaginateMs).arg(m_resizeCount));
+            }
+            if (m_editPaintPending) {
+                m_editPaintPending = false;
+                queueProfile(QStringLiteral("first edit viewport paint: from_edit_ms=%1").arg(m_editClock.elapsed()));
+            }
+        }
         if (e->type() == QEvent::Paint && m_host.traceEnabled()) {
             m_host.tracePaint(obj, e, this, "text-editor");
             m_host.tracePaint(obj, e, m_editor->viewport(), "editor-viewport");
@@ -617,8 +674,18 @@ private:
         return false;
     }
 
+    void queueProfile(const QString &line) {
+        if (!m_profileId || !m_host.profile) return;
+        const auto logger = m_host.profile;
+        const unsigned id = m_profileId;
+        QTimer::singleShot(0, this, [logger, id, line]() {
+            logger(QStringLiteral("text profile: id=%1 %2").arg(id).arg(line));
+        });
+    }
+
     void refreshDocumentContent(bool keepScrollRatio) {
-        QElapsedTimer phase; phase.start();
+        QElapsedTimer phase;
+        if (m_profileId) phase.start();
         const int prevPage = m_editor ? m_editor->currentPageIndex() : 0;
         const int prevCount = m_editor ? m_editor->pageCount() : 1;
         const bool renderedMd = (!m_editMode && m_isMarkdown && m_renderMarkdown);
@@ -654,7 +721,7 @@ private:
             m_editor->setPlainText(m_rawText);
         }
         m_syncingEditor = false;
-        const qint64 prepareMs = phase.restart();
+        if (m_profileId) m_prepareMs = phase.restart();
         m_editor->rebuildPagination(m_editMode);
         if (keepScrollRatio && prevCount > 1 && m_editor->pageCount() > 1) {
             const int targetPage = qRound(double(prevPage) * double(m_editor->pageCount() - 1) / double(prevCount - 1));
@@ -663,9 +730,12 @@ private:
             m_editor->goToPage(0);
         }
         updatePagination();
-        if (m_host.profile) m_host.profile(QString::fromLatin1("text layout: mode=%1 chars=%2 prepare_ms=%3 paginate_ms=%4")
-            .arg(m_editMode ? QStringLiteral("edit") : renderedMd ? QStringLiteral("markdown") : QStringLiteral("view"))
-            .arg(m_rawText.size()).arg(prepareMs).arg(phase.elapsed()));
+        if (m_profileId) {
+            m_documentPaginateMs = phase.elapsed();
+            if (!m_editMode && !m_showProfileCaptured)
+                queueProfile(QStringLiteral("view document: chars=%1 prepare_ms=%2 paginate_ms=%3")
+                    .arg(m_rawText.size()).arg(m_prepareMs).arg(m_documentPaginateMs));
+        }
     }
 
     void updateStatusLine() {
@@ -1039,6 +1109,12 @@ private:
     }
 
     const TextEditorHost m_host;
+    QElapsedTimer m_openClock, m_editClock;
+    unsigned m_profileId = 0;
+    bool m_openPaintSeen = false, m_editPaintPending = false, m_showProfileCaptured = false;
+    int m_resizeCount = 0;
+    qint64 m_resizeMs = 0, m_resizePaginateMs = 0, m_showEventMs = 0, m_visiblePaginateMs = 0;
+    qint64 m_prepareMs = 0, m_documentPaginateMs = 0;
     EdgeBrightness m_edgeBrightness{this};
     QString m_root, m_trash, m_path;
     QString m_rawText, m_savedText;

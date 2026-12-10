@@ -401,10 +401,7 @@ void NativeKeyboard::place() {
 
 void NativeKeyboard::hideKeyboard() {
     if (!frame_) return;
-    const bool wasVisible = frame_->isVisible();
     frame_->hide();
-    trace(QString::fromLatin1("KeyboardFrame hide -> visible_before=%1 visible_after=%2")
-          .arg(wasVisible ? 1 : 0).arg(frame_ && frame_->isVisible() ? 1 : 0));
 }
 
 bool NativeKeyboard::owns(QWidget *widget) const {
@@ -413,8 +410,7 @@ bool NativeKeyboard::owns(QWidget *widget) const {
 
 void NativeKeyboard::commit() {
     const bool forwarded = frame_ && frame_->isVisible() && host_ && host_->isVisible() && bool(submitted);
-    trace(QString::fromLatin1(forwarded ? "commit signal -> forwarded"
-                                        : "commit signal -> suppressed (hidden or no receiver)"));
+    if (!forwarded) trace(QLatin1String("commit signal -> suppressed (hidden or no receiver)"));
     if (forwarded) {
         CallbackScope scope(this);
         submitted();

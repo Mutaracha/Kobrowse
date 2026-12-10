@@ -139,7 +139,7 @@ int main(int argc, char **argv) {
         controller->sendCommit();
         controller->sendReturn();
         require(calls == 2, "controller signals forwarded");
-        require(diagnostics.contains("commit signal -> forwarded"), "keyboard commit result is logged");
+        require(!diagnostics.contains("commit signal -> forwarded"), "routine keyboard commits do not enter the log");
         host.resize(500, 700);
         native.place();
         require(widget->geometry() == QRect(0, 530, 500, 170), "resize moves keyboard");

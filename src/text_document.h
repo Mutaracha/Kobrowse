@@ -50,7 +50,7 @@ struct TextDocumentData {
     qint64 byteSize;
     QByteArray diskDigest;
     QByteArray lineEndings; // one L (LF), D (CRLF), or R (CR) per normalized break
-    qint64 readMs = 0, decodeMs = 0;
+    qint64 preflightMs = -1, inspectMs = 0, readMs = 0, decodeMs = 0;
     TextDocumentData()
         : encoding(TextUtf8), crlf(false), readOnly(false), byteSize(0) {}
 };
@@ -493,6 +493,7 @@ inline bool loadTextDocument(const QString &root, const QString &trash, const QS
     qint64 inspectedSize = 0;
     const TextInspectStatus status = inspectTextDocument(root, trash, path, inspectedSize, errorOut, trashPreview);
     if (status == TextInspectError || status == TextInspectTooLarge) return false;
+    const qint64 inspectMs = phase.restart();
 
     const QFileInfo fi(QDir::cleanPath(QFileInfo(path).absoluteFilePath()));
     const QByteArray name = QFile::encodeName(fi.fileName());
@@ -545,6 +546,7 @@ inline bool loadTextDocument(const QString &root, const QString &trash, const QS
     const qint64 readMs = phase.restart();
     if (!decodeTextBytes(raw, out, errorOut)) return false;
     out.diskDigest = QCryptographicHash::hash(raw, QCryptographicHash::Sha256);
+    out.inspectMs = inspectMs;
     out.readMs = readMs;
     out.decodeMs = phase.elapsed();
 
