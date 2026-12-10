@@ -21,7 +21,7 @@ public:
             if (pathWithin(path, source)) path = destination + path.mid(source.size());
     }
     void finishPaste(const QStringList &remaining) {
-        if (m_cut) m_paths = remaining;
+        if (m_cut || !remaining.isEmpty()) m_paths = remaining;
     }
 
 private:

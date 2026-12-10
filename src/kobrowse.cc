@@ -836,6 +836,7 @@ static bool kimage_open(QWidget *fallbackHost, const QString &root, const QStrin
 class KobrowseWindow;
 static void kobrowse_open(const std::function<void(KobrowseWindow &)> &afterCreate = {});
 static constexpr int ConfirmLanguageRestart = 14;
+static constexpr int ConfirmPasteConflicts = 15;
 
 // ---------- окно менеджера ----------
 // Read-only native state; the pointer is replaceable in isolated Qt tests.
@@ -1102,6 +1103,7 @@ public:
             m_confirm->hide(); m_pickerShade->hide();
             m_pendingDelete = 0; m_confirmSetting = -1;
             m_pendingZip.clear(); m_pendingTextFile.clear(); m_pendingBookConfirmation.clear();
+            m_pendingPaste = PasteRequest();
             if (pending == 11) {
                 m_booksModified = false;
                 m_openHideImages = HIDE_KOBO_IMAGES;
@@ -1273,6 +1275,7 @@ public:
             m_confirmSetting = -1;
             m_pendingZip.clear();
             m_pendingTextFile.clear();
+            m_pendingPaste = PasteRequest();
         }
         const QFileInfo fi(path);
         const QString targetDir = fi.isDir() ? QDir::cleanPath(path) : fi.absolutePath();
@@ -2170,12 +2173,29 @@ private:
             || !writableLocalDirectory(m_root, m_path, ALLOW_ADDS, m_allowKobo)) {
             clearSelection(); showMessage(QCoreApplication::translate("Browser", "Сюда вставлять нельзя")); return;
         }
+        PasteRequest request = pasteRequest();
+        const QStringList conflicts = PasteBatch::planDestinations(request);
+        if (!conflicts.isEmpty()) {
+            const QString text = QCoreApplication::translate("Browser", "Совпадения имён: %1. Сохранить под новыми именами?")
+                .arg(conflicts.size()) + u8("\n") + conflicts.mid(0, 4).join(u8("\n"));
+            m_pendingPaste = request;
+            m_pendingDelete = ConfirmPasteConflicts;
+            showConfirmation(text, QCoreApplication::translate("Browser", "Сохранить обе версии"));
+            return;
+        }
+        launchPaste(request);
+    }
+    void launchPaste(const PasteRequest &request) {
+        if (m_busy || m_paste || m_zip || m_zipExtract || request.sources.isEmpty()
+            || request.directory != m_path || request.sources != m_clipboard.paths()
+            || request.cut != m_clipboard.isCut() || inTrashView()
+            || !writableLocalDirectory(m_root, m_path, ALLOW_ADDS, m_allowKobo)) return;
         if (m_clipboard.isCut()) {
             // Перемещение внутри тома — один rename на элемент, поэтому это не
             // длительная операция: ни экрана работы, ни отмены, ни удержания
             // standby ему не нужно. Копии на другой том здесь нет: такой
             // перенос не поддерживается и отвергается как ошибка.
-            applyPasteOutcome(runPaste(pasteRequest(), nullptr));
+            applyPasteOutcome(runPaste(request, nullptr));
             // Экран работы не открывался, поэтому подробности отказа показываем
             // сразу — иначе причина осталась бы только в журнале.
             if (!m_operationDetail.isEmpty()) {
@@ -2187,7 +2207,7 @@ private:
         m_busy = true; m_busyTouches = 0; m_cancelTouch = false; m_overlayHidePending = false;
         m_work = std::function<void()>(); m_operationDetail.clear(); m_holdTimer.stop();
         m_operationInfo->hide();
-        m_paste = new PasteRunner(pasteRequest());
+        m_paste = new PasteRunner(request);
         connect(m_paste, &QThread::finished, this, [this]() { pasteFinished(); }, Qt::QueuedConnection);
         showCancellableWork(QCoreApplication::translate("Browser", "Копирование файлов…"));
         m_paste->start();
@@ -2530,6 +2550,12 @@ private:
         if (action == 12 && (page < 1 || page > m_pages.count())) return;
         m_pendingDelete = 0;
         m_confirm->hide(); m_pickerShade->hide();
+        if (action == ConfirmPasteConflicts) {
+            const PasteRequest request = m_pendingPaste;
+            m_pendingPaste = PasteRequest();
+            launchPaste(request);
+            return;
+        }
         if (action == ConfirmLanguageRestart) {
             // Preserve work that would normally cause a library-update prompt on close.
             const bool booksModified = m_booksModified;
@@ -3578,6 +3604,7 @@ private:
     QPushButton  *m_confirmNo = nullptr;
     QPushButton  *m_confirmYes = nullptr;
     QString       m_pendingTextFile, m_pendingBookConfirmation;
+    PasteRequest  m_pendingPaste;
     bool          m_booksModified = false;
     bool          m_openHideImages = true, m_openHideText = true, m_openHideDotfiles = true;
     ChromeButton *m_prev = nullptr, *m_next = nullptr;

@@ -679,6 +679,29 @@ int main(int argc, char **argv) {
                 && QDir(destDir).entryList(QStringList() << ".kobrowse-copy-*", QDir::Dirs | QDir::Hidden).isEmpty(),
                 "failed staged write preserves source and completed item, removes partial output");
     }
+    {
+        const QString source = root + "/late-conflict";
+        const QString destination = destDir + "/late-conflict";
+        writeFile(source, "source");
+        PasteRequest batch;
+        batch.root = root; batch.directory = destDir; batch.sources << source;
+        require(PasteBatch::planDestinations(batch).isEmpty()
+                && batch.destinations == (QStringList() << destination), "preflight fixes the exact destination");
+        writeFile(destination, "keep");
+        for (bool cut : {false, true}) {
+            batch.cut = cut;
+            const PasteOutcome result = runPaste(batch, nullptr);
+            QFile existing(destination);
+            require(result.done == 0 && result.failed == 1 && result.remaining == batch.sources
+                    && QFileInfo(source).isFile() && !QFileInfo(destination + " (1)").exists()
+                    && existing.open(QIODevice::ReadOnly) && existing.readAll() == "keep",
+                    "a name taken after preflight neither overwrites nor silently replans");
+        }
+        batch.cut = false;
+        require(PasteBatch::planDestinations(batch).size() == 1 && batch.destinations.first() == destination + " (1)",
+                "retry previews a fresh safe name");
+        require(runPaste(batch, nullptr).done == 1, "a confirmed new name can be used for retry");
+    }
     // Пакет: отмена посреди второго элемента оставляет первый готовым,
     // недо-копированный элемент не публикуется, буфер сохраняет остаток.
     {

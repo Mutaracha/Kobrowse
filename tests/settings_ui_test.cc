@@ -2787,6 +2787,14 @@ class SettingsUiTest {
         w.m_clipboard.replace(QStringList() << source, false);
         w.m_selection.add(selected);
         w.runMenuAction(BrowserMenu::ActPaste);
+        require(w.m_confirm->isVisible() && w.m_confirmText->text().contains("operation-source (1).txt")
+                && !w.m_paste && !QFileInfo(w.m_root + "/operation-source (1).txt").exists(),
+                "conflict preview lists the proposed name before writing anything");
+        w.findChild<QPushButton *>("confirmNo")->click();
+        require(w.m_clipboard.paths() == (QStringList() << source) && !w.m_paste,
+                "declining a conflict preview leaves the original clipboard untouched");
+        w.runMenuAction(BrowserMenu::ActPaste);
+        w.findChild<QPushButton *>("confirmYes")->click();
         require(w.m_workText->text().contains(QString::fromUtf8("Копирование")), "copy progress distinguished");
         finishWork(w);
         require(w.m_selection.isEmpty() && w.m_selection.ordered().isEmpty(), "paste from selected item clears selection");
@@ -2795,7 +2803,11 @@ class SettingsUiTest {
         require(w.m_footerNotice->text().contains(QString::fromUtf8("Скопировано")), "copy success reported");
         w.m_clipboard.replace(QStringList() << (w.m_root + "/missing-source") << source, w.m_clipboard.isCut());
         w.m_selection.add(selected);
-        w.runMenuAction(BrowserMenu::ActPaste); finishWork(w);
+        w.runMenuAction(BrowserMenu::ActPaste);
+        w.findChild<QPushButton *>("confirmYes")->click();
+        finishWork(w);
+        require(w.m_clipboard.paths() == (QStringList() << (w.m_root + "/missing-source")),
+                "retry clipboard excludes the successfully copied item");
         require(w.m_selection.isEmpty() && QFileInfo(w.m_root + "/operation-source (2).txt").isFile()
                 && w.m_footerNotice->text().contains(QString::fromUtf8("Не выполнено: 1 из 2")),
                 "partial copy failure survives later success and clears selection");

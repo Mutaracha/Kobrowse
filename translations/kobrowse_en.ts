@@ -910,6 +910,14 @@ Original folder: </translation>
             <translation>Cannot paste here</translation>
         </message>
         <message>
+            <source>Совпадения имён: %1. Сохранить под новыми именами?</source>
+            <translation>Name conflicts: %1. Save under new names?</translation>
+        </message>
+        <message>
+            <source>Сохранить обе версии</source>
+            <translation>Keep both</translation>
+        </message>
+        <message>
             <source>Копирование файлов…</source>
             <translation>Copying files…</translation>
         </message>

@@ -10,12 +10,14 @@
 #include "file_mutations.h"
 #include "operation_cancel.h"
 #include <QStringList>
+#include <QSet>
 
 struct PasteRequest {
     QString root;        // корень /mnt/onboard
     QString trash;       // корзина внутри корня
     QString directory;   // папка назначения
     QStringList sources; // выбранные элементы в порядке копирования
+    QStringList destinations; // snapshot: one exact destination per source
     bool cut;
     bool allowAdds;
     bool allowKobo;
@@ -27,7 +29,7 @@ struct PasteOutcome {
     QString summary;    // короткий итог для нижнего колонтитула
     QString detail;     // краткий список ошибок для UI (без технических путей)
     QString errorLog;   // полная техническая сводка ошибок для kobrowse_errors.log
-    QStringList remaining; // при cut — что осталось в буфере
+    QStringList remaining; // failed or unprocessed sources
     int done;
     int alreadyHere;
     int failed;
@@ -47,22 +49,40 @@ inline QString conciseError(const QString &raw) {
     return head.isEmpty() ? QCoreApplication::translate("Paste", "ошибка операции") : head;
 }
 
-inline QString uniqueName(const QString &dir, const QString &name, bool isDir) {
-    QString base = name, ext;
-    if (!isDir) {
+inline QStringList planDestinations(PasteRequest &request) {
+    QStringList conflicts;
+    QSet<QString> reserved;
+    request.destinations.clear();
+    const QDir directory(request.directory);
+    for (const QString &source : request.sources) {
+        const QFileInfo info(source);
+        const QString name = info.fileName();
+        if (name.isEmpty() || (request.cut && info.absolutePath() == directory.absolutePath())) {
+            request.destinations << QString();
+            continue;
+        }
+        QString base = name, ext;
         const int dot = name.lastIndexOf(QLatin1Char('.'));
-        if (dot > 0) { base = name.left(dot); ext = name.mid(dot); }
+        if (!info.isDir() && dot > 0) { base = name.left(dot); ext = name.mid(dot); }
+        QString candidate = name;
+        for (int n = 1; ; ++n) {
+            const QFileInfo target(directory.filePath(candidate));
+            if (!reserved.contains(candidate.toCaseFolded()) && !target.exists() && !target.isSymLink()) break;
+            candidate = base + QString::fromUtf8(" (%1)").arg(n) + ext;
+        }
+        reserved.insert(candidate.toCaseFolded());
+        request.destinations << directory.filePath(candidate);
+        if (candidate != name)
+            conflicts << QString::fromUtf8("%1 → %2").arg(name, candidate);
     }
-    QString candidate = dir + QLatin1Char('/') + name;
-    for (int n = 1; QFileInfo(candidate).exists() || QFileInfo(candidate).isSymLink(); ++n)
-        candidate = dir + QLatin1Char('/') + base + QString::fromUtf8(" (%1)").arg(n) + ext;
-    return candidate;
+    return conflicts;
 }
 }
 
 // Единственная точка входа пакета. Возвращает результат, даже если пакет
 // остановлен: уже завершённые элементы остаются, текущий публикуется целиком.
-inline PasteOutcome runPaste(const PasteRequest &request, OperationCancel *cancel) {
+inline PasteOutcome runPaste(PasteRequest request, OperationCancel *cancel) {
+    if (request.destinations.size() != request.sources.size()) PasteBatch::planDestinations(request);
     PasteOutcome out;
     QStringList completedNames, uiFailed, logErrors;
     bool warned = false;
@@ -124,8 +144,16 @@ inline PasteOutcome runPaste(const PasteRequest &request, OperationCancel *cance
             logErrors << QString::fromUtf8("paste copy unsafe/unreadable tree: %1").arg(source);
             continue;
         }
-        const QString destination = PasteBatch::uniqueName(request.directory, info.fileName(), isDir);
-        const QString destName = QFileInfo(destination).fileName();
+        const QString destination = request.destinations.at(i);
+        const QFileInfo target(destination);
+        const QString destName = target.fileName();
+        if (target.exists() || target.isSymLink()) {
+            ++out.failed;
+            out.remaining << source;
+            uiFailed << name + QString::fromUtf8(" — ") + atomicRenameError(EEXIST);
+            logErrors << QString::fromUtf8("paste %1 conflict after preflight (%2 -> %3)").arg(opTag, source, destination);
+            continue;
+        }
         bool ok;
         if (request.cut) {
             if (cancel && cancel->requested()) {
@@ -155,15 +183,9 @@ inline PasteOutcome runPaste(const PasteRequest &request, OperationCancel *cance
             // техническими предупреждениями.
             out.cancelled = true;
             out.stopped = true;
-            if (QFileInfo(destination).exists()) {
-                ++out.done;
-                completedNames << destName;
-                if (!out.affectedBooks && pathContainsBookFiles(request.root, destination))
-                    out.affectedBooks = true;
-                out.remaining << request.sources.mid(i + 1);
-            } else {
-                out.remaining << request.sources.mid(i);
-            }
+            // Only a successful publication marks an item done. A foreign
+            // file may have appeared at the destination while we were copying.
+            out.remaining << request.sources.mid(i);
             if (error.contains(QCoreApplication::translate("Paste", "временная папка")))
                 logErrors << QString::fromUtf8("paste %1 cancel cleanup (%2): %3").arg(opTag, source, error);
             break;
