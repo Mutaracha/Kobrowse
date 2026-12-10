@@ -2137,6 +2137,8 @@ private:
             m_workTimer.start(0);
             return;
         }
+        m_workCard->setMinimumHeight(0);
+        m_workCard->setMaximumHeight(QWIDGETSIZE_MAX);
         m_workText->setText(text);
         if (m_workCancel) m_workCancel->hide();
         m_workOverlay->setGeometry(rect());
@@ -2193,12 +2195,20 @@ private:
         m_workCancel->setEnabled(true);
         m_workCancel->setDown(false);
         m_workCancel->show();
+        // A hidden button was previously omitted from the centered card's
+        // height calculation. Reserve both rows and margins explicitly.
+        auto *cardLayout = static_cast<QVBoxLayout *>(m_workCard->layout());
+        const QMargins margins = cardLayout->contentsMargins();
+        const int textHeight = qMax(m_workText->sizeHint().height(),
+            m_workText->heightForWidth(m_workCard->minimumWidth() - margins.left() - margins.right()));
+        m_workCard->setFixedHeight(margins.top() + textHeight + cardLayout->spacing()
+                                   + m_workCancel->height() + margins.bottom());
         m_workOverlay->setGeometry(rect());
         m_workOverlay->show();
         m_workOverlay->raise();
         // Settle the card with its visible button before the explicit E Ink paint.
-        m_workCard->layout()->activate();
         m_workOverlay->layout()->activate();
+        cardLayout->setGeometry(m_workCard->rect());
         m_workOverlay->repaint();
     }
     // Единственное действие отмены активного фонового потока (копирование,
