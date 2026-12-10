@@ -35,6 +35,7 @@ struct TextEditorHost {
     void (*tracePaint)(QObject *, QEvent *, const QWidget *, const char *);
     void (*error)(const QString &);
     std::function<void(const QString &)> (*keyboardLogger)();
+    void (*profile)(const QString &);
 };
 
 // Встроенное окно просмотра и редактирования текстовых файлов (.txt, .log, .md, .json, .ini и др.).
@@ -50,7 +51,8 @@ public:
         : QWidget(parent), m_host(host),
           m_root(root), m_trash(trash), m_path(path),
           m_rawText(doc.text), m_savedText(doc.text),
-          m_encoding(doc.encoding), m_crlf(doc.crlf), m_readOnly(doc.readOnly),
+          m_encoding(doc.encoding), m_diskDigest(doc.diskDigest), m_lineEndings(doc.lineEndings),
+          m_crlf(doc.crlf), m_readOnly(doc.readOnly),
           m_isMarkdown(path.endsWith(QString::fromUtf8(".md"), Qt::CaseInsensitive)),
           m_renderMarkdown(m_isMarkdown),
           m_allowAdds(allowAdds), m_allowKobo(allowKobo),
@@ -302,6 +304,7 @@ public:
             m_confirm->hide();
             m_confirmShade->hide();
             m_pageJumpOpen = false;
+            m_saveCopyOffer = false;
         });
         connect(m_confirmYes, &QPushButton::clicked, this, [this]() {
             const int page = m_pageInput.toInt();
@@ -312,6 +315,11 @@ public:
                 m_pageJumpOpen = false;
                 m_editor->goToPage(page - 1);
                 updatePagination();
+                return;
+            }
+            if (m_saveCopyOffer) {
+                m_saveCopyOffer = false;
+                saveDocument(true);
                 return;
             }
             m_dirty = false;
@@ -334,7 +342,8 @@ public:
         });
 
         m_editor->setReadOnly(true);
-        refreshDocumentContent(false);
+        // Opening directly into edit mode creates only the editable document.
+        if (!m_startInEditMode) refreshDocumentContent(false);
         updateHeaderAndFooter();
         qApp->installEventFilter(this);
     }
@@ -350,6 +359,7 @@ public:
             m_dirty = (m_rawText != m_savedText);
         }
         if (m_dirty) {
+            m_saveCopyOffer = false;
             m_pageJumpOpen = false;
             if (m_pagePad) m_pagePad->hide();
             m_confirmYes->setEnabled(true);
@@ -368,26 +378,67 @@ public:
         close();
     }
 
-    bool saveDocument() {
+    bool saveDocument(bool copy = false) {
+        if (m_host.usbClosing()) return false;
         if (m_readOnly) {
             showNotice(QCoreApplication::translate("TextEditor", "Файл открыт только для чтения"));
             return false;
         }
         if (m_editMode && m_editor) m_rawText = m_editor->toPlainText();
+        QString destination = m_path;
+        if (copy) {
+            const QFileInfo original(m_path);
+            const QString name = original.fileName();
+            const int dot = name.lastIndexOf(QLatin1Char('.'));
+            const QString stem = dot > 0 ? name.left(dot) : name;
+            const QString suffix = dot > 0 ? name.mid(dot) : QString();
+            const QDir directory(original.absolutePath());
+            for (int n = 1; ; ++n) {
+                destination = directory.filePath(stem + QString::fromLatin1(" (%1)").arg(n) + suffix);
+                const QFileInfo candidate(destination);
+                if (!candidate.exists() && !candidate.isSymLink()) break;
+            }
+        }
         QString error;
+        bool conflict = false;
         TextDocumentEncoding usedEncoding = m_encoding;
-        if (!saveTextDocument(m_root, m_trash, m_path, m_rawText, usedEncoding, m_crlf,
-                              m_allowAdds, m_allowKobo, error)) {
-            m_host.error(QString::fromUtf8("text save failed (%1): %2").arg(m_path, error));
+        QByteArray savedDigest;
+        TextSaveOptions options;
+        if (!copy && !m_diskDigest.isEmpty()) options.expectedDigest = &m_diskDigest;
+        options.conflict = &conflict;
+        options.lineEndings = &m_lineEndings;
+        options.savedDigest = &savedDigest;
+        options.createOnly = copy;
+        options.preserveEncoding = true;
+        if (!saveTextDocument(m_root, m_trash, destination, m_rawText, usedEncoding, m_crlf,
+                              m_allowAdds, m_allowKobo, error, options)) {
+            if (conflict) {
+                m_pageJumpOpen = false;
+                m_saveCopyOffer = true;
+                if (m_pagePad) m_pagePad->hide();
+                m_confirmText->setText(QCoreApplication::translate("TextEditor", "Файл изменился вне редактора. Сохранить правки отдельной копией?"));
+                m_confirmYes->setText(QCoreApplication::translate("TextEditor", "Сохранить копию"));
+                m_confirmYes->setEnabled(true);
+                m_confirmNo->setText(QCoreApplication::translate("TextEditor", "Отмена"));
+                m_confirmShade->setGeometry(rect());
+                m_confirmShade->show(); m_confirmShade->raise();
+                placeConfirmationCard(this, m_confirm, m_host.settings().confirmation);
+                m_confirm->show(); m_confirm->raise();
+                return false;
+            }
+            m_host.error(QString::fromUtf8("text save failed (%1): %2").arg(destination, error));
             showNotice(error.isEmpty() ? QCoreApplication::translate("TextEditor", "Не удалось сохранить файл") : error);
             return false;
         }
-        ::sync();
+        m_path = destination;
         m_savedText = m_rawText;
+        m_diskDigest = savedDigest;
+        m_lineEndings = textLineEndingsForSave(m_lineEndings, m_rawText.count(QLatin1Char('\n')), m_crlf);
         m_encoding = usedEncoding;
         m_dirty = false;
         updateHeaderAndFooter();
-        showNotice(QCoreApplication::translate("TextEditor", "Сохранено"));
+        showNotice(copy ? QCoreApplication::translate("TextEditor", "Копия сохранена: %1").arg(QFileInfo(destination).fileName())
+                        : QCoreApplication::translate("TextEditor", "Сохранено"));
         if (m_onSaved) m_onSaved();
         return true;
     }
@@ -567,6 +618,7 @@ private:
     }
 
     void refreshDocumentContent(bool keepScrollRatio) {
+        QElapsedTimer phase; phase.start();
         const int prevPage = m_editor ? m_editor->currentPageIndex() : 0;
         const int prevCount = m_editor ? m_editor->pageCount() : 1;
         const bool renderedMd = (!m_editMode && m_isMarkdown && m_renderMarkdown);
@@ -602,6 +654,7 @@ private:
             m_editor->setPlainText(m_rawText);
         }
         m_syncingEditor = false;
+        const qint64 prepareMs = phase.restart();
         m_editor->rebuildPagination(m_editMode);
         if (keepScrollRatio && prevCount > 1 && m_editor->pageCount() > 1) {
             const int targetPage = qRound(double(prevPage) * double(m_editor->pageCount() - 1) / double(prevCount - 1));
@@ -610,6 +663,9 @@ private:
             m_editor->goToPage(0);
         }
         updatePagination();
+        if (m_host.profile) m_host.profile(QString::fromLatin1("text layout: mode=%1 chars=%2 prepare_ms=%3 paginate_ms=%4")
+            .arg(m_editMode ? QStringLiteral("edit") : renderedMd ? QStringLiteral("markdown") : QStringLiteral("view"))
+            .arg(m_rawText.size()).arg(prepareMs).arg(phase.elapsed()));
     }
 
     void updateStatusLine() {
@@ -619,7 +675,10 @@ private:
             ? 0
             : (m_rawText.count(QLatin1Char('\n')) + (m_rawText.endsWith(QLatin1Char('\n')) ? 0 : 1));
         QString enc = textEncodingLabel(m_encoding);
-        if (m_crlf) enc += QString::fromUtf8(" (CRLF)");
+        if (m_lineEndings.contains('D') && !m_lineEndings.contains('L') && !m_lineEndings.contains('R'))
+            enc += QStringLiteral(" (CRLF)");
+        else if (m_lineEndings.contains('R') && !m_lineEndings.contains('L') && !m_lineEndings.contains('D'))
+            enc += QStringLiteral(" (CR)");
         m_encodingLabel->setText(QCoreApplication::translate("TextEditor", "симв.: %1 · строк: %2 · %3")
                                  .arg(charCount).arg(lineCount).arg(enc));
     }
@@ -984,6 +1043,7 @@ private:
     QString m_root, m_trash, m_path;
     QString m_rawText, m_savedText;
     TextDocumentEncoding m_encoding = TextUtf8;
+    QByteArray m_diskDigest, m_lineEndings;
     bool m_crlf = false;
     bool m_readOnly = false;
     bool m_isMarkdown = false;
@@ -1014,7 +1074,7 @@ private:
     QPushButton *m_pageLabel = nullptr;
     QWidget *m_pagePad = nullptr;
     QString m_pageInput;
-    bool m_pageJumpOpen = false;
+    bool m_pageJumpOpen = false, m_saveCopyOffer = false;
     QLabel *m_encodingLabel = nullptr;
     QWidget *m_nativeSpace = nullptr;
     NativeKeyboard *m_nativeKeyboard = nullptr;

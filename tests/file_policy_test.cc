@@ -1271,6 +1271,41 @@ int main(int argc, char **argv) {
                 && usedEnc == TextUtf16Le,
                 "UTF-16LE BOM preserved on save");
 
+        {
+            const QString path = textRoot + "/Notes/roundtrip.txt";
+            const QString sample = QString::fromUtf8("Привет\r\nмир\nстрока\r");
+            for (TextDocumentEncoding encoding : {TextUtf8, TextUtf8Bom, TextUtf16Le, TextUtf16Be, TextCp1251}) {
+                const QByteArray endings("DLR");
+                auto chosen = encoding;
+                const QByteArray bytes = encodeTextBytes(sample, chosen, false, &endings);
+                writeFile(path, bytes);
+                TextDocumentData doc;
+                require(loadTextDocument(textRoot, textTrash, path, false, false, doc, err)
+                        && doc.encoding == encoding && doc.lineEndings == endings,
+                        "all supported encodings preserve LF, CRLF and CR in the decoded format");
+                QByteArray digest;
+                TextSaveOptions options;
+                options.expectedDigest = &doc.diskDigest;
+                options.savedDigest = &digest;
+                options.lineEndings = &doc.lineEndings;
+                options.preserveEncoding = true;
+                require(saveTextDocument(textRoot, textTrash, path, doc.text, chosen, false, false, false, err, options)
+                        && digest == doc.diskDigest, "save round-trips encoding, BOM and mixed line endings byte for byte");
+                QFile actual(path);
+                require(actual.open(QIODevice::ReadOnly) && actual.readAll() == bytes, "round-trip bytes verified");
+                if (encoding == TextCp1251) {
+                    require(!saveTextDocument(textRoot, textTrash, path, doc.text + QString::fromUtf8("✓"),
+                                              chosen, false, false, false, err, options)
+                            && chosen == TextCp1251 && actual.seek(0) && actual.readAll() == bytes,
+                            "editor save refuses unrepresentable symbols without changing the source");
+                }
+                options.expectedDigest = nullptr;
+                options.createOnly = true;
+                require(!saveTextDocument(textRoot, textTrash, path, doc.text, chosen, false, false, false, err, options),
+                        "save-copy target cannot overwrite an existing file");
+            }
+        }
+
         // Binary NUL rejection, symlink rejection, >200 KB inspect size, >1 MB cap.
         const QString binPath = textRoot + "/Notes/binary.txt";
         writeFile(binPath, QByteArray("abc\0def", 7));

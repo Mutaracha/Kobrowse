@@ -928,6 +928,38 @@ class SettingsUiTest {
         require(g_editor.isNull() && browser->isVisible() && !browser->m_booksModified,
                 "closing clean text editor returns to browser without marking books modified");
 
+        {
+            const QString path = workDir + "/changed-text.txt";
+            const auto write = [&](const QByteArray &bytes) {
+                QFile file(path);
+                require(file.open(QIODevice::WriteOnly | QIODevice::Truncate)
+                        && file.write(bytes) == bytes.size(), "write conflict fixture");
+            };
+            write("old\r\nsecond\nthird\rfourth");
+            browser->openTextEditorConfirmed(path, true);
+            require(g_editor && g_editor->m_editMode, "conflict fixture opens directly in edit mode");
+            g_editor->m_editor->setPlainText(QStringLiteral("new\nsecond\nthird\nfourth"));
+            write("ext\r\nsecond\nthird\rfourth"); // same byte length, potentially same FAT timestamp
+            require(!g_editor->saveDocument() && g_editor->m_dirty && g_editor->m_saveCopyOffer,
+                    "a same-size external edit prompts for a copy and leaves edits dirty");
+            g_editor->m_confirmNo->click();
+            require(g_editor->m_dirty && !g_editor->m_saveCopyOffer && !g_editor->m_confirm->isVisible(),
+                    "declining the copy leaves edits and original intact");
+            require(!g_editor->saveDocument() && g_editor->m_saveCopyOffer, "retry still detects conflict");
+            g_editor->m_confirmYes->click();
+            const QString copy = workDir + "/changed-text (1).txt";
+            QFile original(path), savedCopy(copy);
+            require(g_editor->m_path == copy && !g_editor->m_dirty
+                    && original.open(QIODevice::ReadOnly) && original.readAll() == "ext\r\nsecond\nthird\rfourth"
+                    && savedCopy.open(QIODevice::ReadOnly) && savedCopy.readAll() == "new\r\nsecond\nthird\rfourth",
+                    "save copy preserves external bytes and original line endings and switches the editor to the copy");
+            original.close(); savedCopy.close();
+            g_editor->m_editor->setPlainText(QStringLiteral("next\nsecond\nthird\nfourth"));
+            require(g_editor->saveDocument() && !g_editor->m_saveCopyOffer, "copy has its own save baseline");
+            g_editor->requestClose(); QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+            require(QFile::remove(path) && QFile::remove(copy), "remove conflict fixtures");
+        }
+
         // 2. Markdown (.md) rendered view (including explicit ordered 5./6. numbering without left clipping),
         // raw toggle with line-number gutter, and unsaved-changes confirmation (Cancel left, Confirm right).
         const QString mdPath = workDir + "/readme.md";

@@ -764,7 +764,8 @@ static TextEditorHost textEditorHost() {
         []() -> std::function<void(const QString &)> {
             if (!isGeneralLoggingEnabled()) return {};
             return [](const QString &message) { klog(message); };
-        }
+        },
+        [](const QString &line) { if (isGeneralLoggingEnabled(false)) klog(line); }
     };
 }
 
@@ -777,13 +778,16 @@ static bool ktext_open(QWidget *fallbackHost, const QString &root, const QString
     QWidget *host = koboHostWindow();
     if (!host && fallbackHost) host = fallbackHost->window();
     if (!host) return false;
+    QElapsedTimer openTimer; openTimer.start();
     screenTrace("action", "text-editor", "open");
     g_editor = new TextEditorWindow(host, root, trash, path, doc, allowAdds, allowKobo, startInEditMode, textEditorHost(), onSaved);
     attachSleepWindow(g_editor.data());
     g_editor->setGeometry(host->rect());
     g_editor->show();
     g_editor->raise();
-    klog(u8("text editor shown"));
+    klog(u8("text editor shown: bytes=%1 mode=%2 read_ms=%3 decode_ms=%4 setup_show_ms=%5")
+             .arg(doc.byteSize).arg(startInEditMode ? u8("edit") : u8("view"))
+             .arg(doc.readMs).arg(doc.decodeMs).arg(openTimer.elapsed()));
     return true;
 }
 

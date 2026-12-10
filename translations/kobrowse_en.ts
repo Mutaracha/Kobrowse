@@ -1477,6 +1477,14 @@ Completed: </translation>
     <context>
         <name>TextDocument</name>
         <message>
+            <source>Файл изменился после открытия</source>
+            <translation>File changed after opening</translation>
+        </message>
+        <message>
+            <source>Не все символы доступны в исходной кодировке</source>
+            <translation>Some characters are not supported by the original encoding</translation>
+        </message>
+        <message>
             <source>Бинарный или повреждённый UTF-8 файл нельзя открыть</source>
             <translation>Cannot open a binary or invalid UTF-8 file</translation>
         </message>
@@ -1587,6 +1595,18 @@ Completed: </translation>
     </context>
     <context>
         <name>TextEditor</name>
+        <message>
+            <source>Файл изменился вне редактора. Сохранить правки отдельной копией?</source>
+            <translation>File changed outside the editor. Save edits as a copy?</translation>
+        </message>
+        <message>
+            <source>Сохранить копию</source>
+            <translation>Save a copy</translation>
+        </message>
+        <message>
+            <source>Копия сохранена: %1</source>
+            <translation>Copy saved: %1</translation>
+        </message>
         <message>
             <source> [чтение]</source>
             <translation> [read only]</translation>

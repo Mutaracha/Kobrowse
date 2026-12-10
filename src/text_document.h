@@ -2,6 +2,8 @@
 #define KOBROWSE_TEXT_DOCUMENT_H
 
 #include <QCoreApplication>
+#include <QCryptographicHash>
+#include <QElapsedTimer>
 #include "atomic_file_ops.h"
 #include <QRegExp>
 #include "file_kind.h"
@@ -46,6 +48,9 @@ struct TextDocumentData {
     bool crlf;
     bool readOnly;
     qint64 byteSize;
+    QByteArray diskDigest;
+    QByteArray lineEndings; // one L (LF), D (CRLF), or R (CR) per normalized break
+    qint64 readMs = 0, decodeMs = 0;
     TextDocumentData()
         : encoding(TextUtf8), crlf(false), readOnly(false), byteSize(0) {}
 };
@@ -163,17 +168,24 @@ inline bool tryDecodeUtf16WithBom(const QByteArray &raw, bool littleEndian, QStr
     return true;
 }
 
-inline QString normalizeLineEndings(const QString &rawText, bool &hadCrlf) {
+inline QString normalizeLineEndings(const QString &rawText, bool &hadCrlf, QByteArray *endings = nullptr) {
     hadCrlf = rawText.contains(QLatin1String("\r\n"));
-    if (!hadCrlf && !rawText.contains(QLatin1Char('\r'))) return rawText;
+    if (endings) endings->clear();
+    if (!hadCrlf && !rawText.contains(QLatin1Char('\r'))) {
+        if (endings) endings->fill('L', rawText.count(QLatin1Char('\n')));
+        return rawText;
+    }
     QString out;
     out.reserve(rawText.size());
     for (int i = 0; i < rawText.size(); ++i) {
         const QChar ch = rawText.at(i);
         if (ch == QLatin1Char('\r')) {
-            if (i + 1 < rawText.size() && rawText.at(i + 1) == QLatin1Char('\n')) ++i;
+            const bool pair = i + 1 < rawText.size() && rawText.at(i + 1) == QLatin1Char('\n');
+            if (pair) ++i;
+            if (endings) endings->append(pair ? 'D' : 'R');
             out.append(QLatin1Char('\n'));
         } else {
+            if (endings && ch == QLatin1Char('\n')) endings->append('L');
             out.append(ch);
         }
     }
@@ -283,6 +295,8 @@ inline QString renderMarkdownInline(const QString &line) {
 inline bool decodeTextBytes(const QByteArray &raw, TextDocumentData &out, QString &error) {
     error.clear();
     out.byteSize = raw.size();
+    out.lineEndings.clear();
+    out.diskDigest.clear();
     if (raw.isEmpty()) {
         out.text.clear();
         out.encoding = TextUtf8;
@@ -297,14 +311,14 @@ inline bool decodeTextBytes(const QByteArray &raw, TextDocumentData &out, QStrin
         }
         const QString decoded = QString::fromUtf8(raw.constData() + 3, raw.size() - 3);
         out.encoding = TextUtf8Bom;
-        out.text = KobrowseTextDetail::normalizeLineEndings(decoded, out.crlf);
+        out.text = KobrowseTextDetail::normalizeLineEndings(decoded, out.crlf, &out.lineEndings);
         return true;
     }
     if (raw.size() >= 2 && bytes[0] == 0xFE && bytes[1] == 0xFF) {
         QString decoded;
         if (KobrowseTextDetail::tryDecodeUtf16WithBom(raw, false, decoded)) {
             out.encoding = TextUtf16Be;
-            out.text = KobrowseTextDetail::normalizeLineEndings(decoded, out.crlf);
+            out.text = KobrowseTextDetail::normalizeLineEndings(decoded, out.crlf, &out.lineEndings);
             return true;
         }
     }
@@ -320,7 +334,7 @@ inline bool decodeTextBytes(const QByteArray &raw, TextDocumentData &out, QStrin
             QString decoded;
             if (KobrowseTextDetail::tryDecodeUtf16WithBom(raw, true, decoded)) {
                 out.encoding = TextUtf16Le;
-                out.text = KobrowseTextDetail::normalizeLineEndings(decoded, out.crlf);
+                out.text = KobrowseTextDetail::normalizeLineEndings(decoded, out.crlf, &out.lineEndings);
                 return true;
             }
         }
@@ -332,7 +346,7 @@ inline bool decodeTextBytes(const QByteArray &raw, TextDocumentData &out, QStrin
     if (KobrowseTextDetail::isValidStrictUtf8(raw, 0)) {
         const QString decoded = QString::fromUtf8(raw.constData(), raw.size());
         out.encoding = TextUtf8;
-        out.text = KobrowseTextDetail::normalizeLineEndings(decoded, out.crlf);
+        out.text = KobrowseTextDetail::normalizeLineEndings(decoded, out.crlf, &out.lineEndings);
         return true;
     }
     const uint16_t *cp1251 = KobrowseTextDetail::cp1251UpperTable();
@@ -352,14 +366,34 @@ inline bool decodeTextBytes(const QByteArray &raw, TextDocumentData &out, QStrin
         }
     }
     out.encoding = TextCp1251;
-    out.text = KobrowseTextDetail::normalizeLineEndings(decoded, out.crlf);
+    out.text = KobrowseTextDetail::normalizeLineEndings(decoded, out.crlf, &out.lineEndings);
     return true;
 }
 
-inline QByteArray encodeTextBytes(const QString &text, TextDocumentEncoding &encodingInOut, bool crlf) {
+inline QByteArray textLineEndingsForSave(const QByteArray &original, int count, bool crlf) {
+    QByteArray result = original.left(count);
+    const char fallback = original.isEmpty() ? (crlf ? 'D' : 'L') : original.at(0);
+    if (result.size() < count) result.append(QByteArray(count - result.size(), fallback));
+    return result;
+}
+
+inline QByteArray encodeTextBytes(const QString &text, TextDocumentEncoding &encodingInOut, bool crlf,
+                                  const QByteArray *lineEndings = nullptr) {
     bool dummyCrlf = false;
     QString normalized = KobrowseTextDetail::normalizeLineEndings(text, dummyCrlf);
-    if (crlf) normalized.replace(QLatin1String("\n"), QLatin1String("\r\n"));
+    if (lineEndings) {
+        const QByteArray endings = textLineEndingsForSave(*lineEndings, normalized.count(QLatin1Char('\n')), crlf);
+        QString restored;
+        restored.reserve(normalized.size() + endings.count('D'));
+        int index = 0;
+        for (const QChar c : normalized) {
+            if (c != QLatin1Char('\n')) { restored.append(c); continue; }
+            const char ending = endings.at(index++);
+            if (ending != 'L') restored.append(QLatin1Char('\r'));
+            if (ending != 'R') restored.append(QLatin1Char('\n'));
+        }
+        normalized.swap(restored);
+    } else if (crlf) normalized.replace(QLatin1String("\n"), QLatin1String("\r\n"));
 
     if (encodingInOut == TextCp1251) {
         const uint16_t *cp1251 = KobrowseTextDetail::cp1251UpperTable();
@@ -455,6 +489,7 @@ inline TextInspectStatus inspectTextDocument(const QString &root, const QString 
 inline bool loadTextDocument(const QString &root, const QString &trash, const QString &path,
                              bool allowAdds, bool allowKobo,
                              TextDocumentData &out, QString &errorOut, bool trashPreview = false) {
+    QElapsedTimer phase; phase.start();
     qint64 inspectedSize = 0;
     const TextInspectStatus status = inspectTextDocument(root, trash, path, inspectedSize, errorOut, trashPreview);
     if (status == TextInspectError || status == TextInspectTooLarge) return false;
@@ -507,7 +542,11 @@ inline bool loadTextDocument(const QString &root, const QString &trash, const QS
         errorOut = QCoreApplication::translate("TextDocument", "Ошибка чтения файла");
         return false;
     }
+    const qint64 readMs = phase.restart();
     if (!decodeTextBytes(raw, out, errorOut)) return false;
+    out.diskDigest = QCryptographicHash::hash(raw, QCryptographicHash::Sha256);
+    out.readMs = readMs;
+    out.decodeMs = phase.elapsed();
 
     const QString parent = fi.absolutePath();
     out.readOnly = trashPreview || readOnlyLocalEntry(root, trash, fi.absoluteFilePath(), allowAdds, allowKobo)
@@ -516,10 +555,44 @@ inline bool loadTextDocument(const QString &root, const QString &trash, const QS
     return true;
 }
 
+struct TextSaveOptions {
+    const QByteArray *expectedDigest = nullptr;
+    const QByteArray *lineEndings = nullptr;
+    QByteArray *savedDigest = nullptr;
+    bool *conflict = nullptr;
+    bool createOnly = false;
+    bool preserveEncoding = false;
+};
+
+inline bool textTargetMatches(int dirFd, const QByteArray &name, const QByteArray &expected) {
+    const int fd = ::openat(dirFd, name.constData(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0) return false;
+    struct stat st;
+    bool ok = ::fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_size <= kTextEditorMaxBytes;
+    QCryptographicHash hash(QCryptographicHash::Sha256);
+    qint64 total = 0;
+    char buffer[16384];
+    while (ok) {
+        const ssize_t n = ::read(fd, buffer, sizeof(buffer));
+        if (n < 0 && errno == EINTR) continue;
+        if (n == 0) break;
+        if (n < 0 || (total += n) > kTextEditorMaxBytes) { ok = false; break; }
+        hash.addData(buffer, int(n));
+    }
+    // A replacement during the read must not validate an unlinked inode.
+    struct stat current;
+    ok = ok && ::fstatat(dirFd, name.constData(), &current, AT_SYMLINK_NOFOLLOW) == 0
+        && current.st_dev == st.st_dev && current.st_ino == st.st_ino;
+    ::close(fd);
+    return ok && hash.result() == expected;
+}
+
 inline bool saveTextDocument(const QString &root, const QString &trash, const QString &path,
                              const QString &text, TextDocumentEncoding &encodingInOut, bool crlf,
-                             bool allowAdds, bool allowKobo, QString &errorOut) {
+                             bool allowAdds, bool allowKobo, QString &errorOut,
+                             const TextSaveOptions &options = TextSaveOptions()) {
     errorOut.clear();
+    if (options.conflict) *options.conflict = false;
     const QString cleanPath = QDir::cleanPath(QFileInfo(path).absoluteFilePath());
     const QString cleanTrash = trash.isEmpty() ? QString() : QDir::cleanPath(QFileInfo(trash).absoluteFilePath());
     if ((!cleanTrash.isEmpty() && pathWithin(cleanPath, cleanTrash)) || trashSubtreePath(root, path)) {
@@ -540,7 +613,11 @@ inline bool saveTextDocument(const QString &root, const QString &trash, const QS
         return false;
     }
     TextDocumentEncoding chosenEncoding = encodingInOut;
-    const QByteArray payload = encodeTextBytes(text, chosenEncoding, crlf);
+    const QByteArray payload = encodeTextBytes(text, chosenEncoding, crlf, options.lineEndings);
+    if (options.preserveEncoding && chosenEncoding != encodingInOut) {
+        errorOut = QCoreApplication::translate("TextDocument", "Не все символы доступны в исходной кодировке");
+        return false;
+    }
     if (payload.size() > kTextEditorMaxBytes) {
         errorOut = QCoreApplication::translate("TextDocument", "Размер текста превышает допустимый предел (1 МБ)");
         return false;
@@ -550,8 +627,20 @@ inline bool saveTextDocument(const QString &root, const QString &trash, const QS
         errorOut = QCoreApplication::translate("TextDocument", "Папка недоступна для записи");
         return false;
     }
+    const auto unchanged = [&]() {
+        if (!options.expectedDigest || textTargetMatches(dirFd, targetName, *options.expectedDigest)) return true;
+        if (options.conflict) *options.conflict = true;
+        errorOut = QCoreApplication::translate("TextDocument", "Файл изменился после открытия");
+        return false;
+    };
+    if (!unchanged()) { ::close(dirFd); return false; }
     struct stat existing;
     if (::fstatat(dirFd, targetName.constData(), &existing, AT_SYMLINK_NOFOLLOW) == 0) {
+        if (options.createOnly) {
+            ::close(dirFd);
+            errorOut = atomicRenameError(EEXIST);
+            return false;
+        }
         if (!S_ISREG(existing.st_mode)) {
             ::close(dirFd);
             errorOut = QCoreApplication::translate("TextDocument", "Нельзя перезаписать ссылку или папку");
@@ -591,6 +680,7 @@ inline bool saveTextDocument(const QString &root, const QString &trash, const QS
             writeOk = false;
             break;
         }
+        if (put == 0) { writeOk = false; break; }
         writtenTotal += int(put);
     }
     if (writeOk && ::fsync(tmpFd) != 0) writeOk = false;
@@ -602,21 +692,37 @@ inline bool saveTextDocument(const QString &root, const QString &trash, const QS
         return false;
     }
 
-    // Re-verify target is still absent or a regular file right before renameat.
-    if (::fstatat(dirFd, targetName.constData(), &existing, AT_SYMLINK_NOFOLLOW) == 0 && !S_ISREG(existing.st_mode)) {
+    // Narrow the race window with the final check after staging. renameat
+    // cannot compare-and-swap against a concurrent in-place external writer.
+    if (!unchanged()) {
+        ::unlinkat(dirFd, tmpName.constData(), 0);
+        ::close(dirFd);
+        return false;
+    }
+    if (!options.createOnly && ::fstatat(dirFd, targetName.constData(), &existing, AT_SYMLINK_NOFOLLOW) == 0
+        && !S_ISREG(existing.st_mode)) {
         ::unlinkat(dirFd, tmpName.constData(), 0);
         ::close(dirFd);
         errorOut = QCoreApplication::translate("TextDocument", "Целевой путь изменился во время сохранения");
         return false;
     }
-    if (::renameat(dirFd, tmpName.constData(), dirFd, targetName.constData()) != 0) {
+    int publishError = 0;
+    if (options.createOnly) {
+        publishError = kernelRenameNoReplace(dirFd, tmpName.constData(), dirFd, targetName.constData());
+        if (publishError == ENOSYS || publishError == EINVAL || publishError == EOPNOTSUPP)
+            publishError = renameOverReservation(dirFd, tmpName.constData(), dirFd, targetName.constData(), false);
+    } else if (::renameat(dirFd, tmpName.constData(), dirFd, targetName.constData()) != 0) {
+        publishError = errno;
+    }
+    if (publishError) {
         ::unlinkat(dirFd, tmpName.constData(), 0);
         ::close(dirFd);
-        errorOut = QCoreApplication::translate("TextDocument", "Не удалось атомарно сохранить файл");
+        errorOut = atomicRenameError(publishError, fi.fileName());
         return false;
     }
     ::close(dirFd);
     ::sync();
+    if (options.savedDigest) *options.savedDigest = QCryptographicHash::hash(payload, QCryptographicHash::Sha256);
     encodingInOut = chosenEncoding;
     return true;
 }
