@@ -121,4 +121,5 @@ jobs:
           path: |
             build/KoboRoot.tgz
             build/build-info.json
+            build/libkobrowse-core-v1.so
           if-no-files-found: error

@@ -2,8 +2,12 @@
 include NickelHook/NickelHook.mk
 
 override LIBRARY  := libkobrowse.so
-override SOURCES  += src/kobrowse.cc src/paste_job.cc src/zip_job.cc src/standby_guard.cc src/index_filter.cc src/zip_writer.cc src/zip_validator.cc src/zip_extract.cc src/brightness.cc src/native_keyboard.cc src/sleep_lifecycle.cc
-override MOCS     += src/native_keyboard.h src/sleep_lifecycle.h
+override SOURCES  += src/bootstrap.cc
+CORE := build/libkobrowse-core-v1.so
+CORE_SOURCES := src/kobrowse.cc src/paste_job.cc src/zip_job.cc src/standby_guard.cc src/index_filter.cc src/zip_writer.cc src/zip_validator.cc src/zip_extract.cc src/brightness.cc src/native_keyboard.cc src/sleep_lifecycle.cc
+CORE_MOCS := src/native_keyboard.moc src/sleep_lifecycle.moc
+CORE_OBJECTS := $(CORE_SOURCES:.cc=.o) $(CORE_MOCS:%=%.o)
+override GENERATED += $(CORE) $(CORE_OBJECTS) $(CORE_MOCS)
 override PKGCONF  += Qt5Widgets
 override LDFLAGS  += -lz
 KOBROWSE_BUILD_NUMBER ?= local
@@ -11,11 +15,24 @@ KOBROWSE_BUILD_COMMIT ?= unknown
 override CXXFLAGS += -Wall -Wextra -Wno-missing-field-initializers
 override CXXFLAGS += -DKOBROWSE_BUILD_NUMBER=\"$(KOBROWSE_BUILD_NUMBER)\" -DKOBROWSE_BUILD_COMMIT=\"$(KOBROWSE_BUILD_COMMIT)\"
 override SKIPCONFIGURE += package
+override KOBOROOT += $(CORE):/mnt/onboard/.adds/kobrowse/lib/libkobrowse-core-v1.so
 override KOBOROOT += res/nm_kobrowse:/mnt/onboard/.adds/nm/kobrowse
 override KOBOROOT += build/kobrowse_en.qm:/mnt/onboard/.adds/kobrowse/i18n/kobrowse_en.qm
 override KOBOROOT += res/uninstall_marker:/mnt/onboard/.adds/kobrowse/uninstall
 
 include NickelHook/NickelHook.mk
+
+all: $(CORE)
+$(CORE): $(CORE_OBJECTS)
+	mkdir -p build
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -shared -Wl,-Bsymbolic-functions -Wl,-soname,$(notdir $@) -o $@ $^ $(LDFLAGS)
+$(CORE_SOURCES:.cc=.o): %.o: %.cc
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -fPIC -fvisibility=hidden -DKOBROWSE_CORE -MMD -MP -c $< -o $@
+$(CORE_MOCS:%=%.o): %.moc.o: %.moc
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -fPIC -xc++ -c $< -o $@
+$(CORE_MOCS): %.moc: %.h
+	$(MOC) $< -o $@
+-include $(CORE_SOURCES:.cc=.d)
 
 # Run after a fresh build. User configuration is not included.
 package:

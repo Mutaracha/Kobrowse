@@ -78,6 +78,7 @@
 #include <memory>
 
 #include <NickelHook.h>
+#include "bootstrap_api.h"
 
 #include "path_label.h"
 #include "sleep_policy.h"
@@ -4058,7 +4059,7 @@ static void restoreScreenshotPreferenceAtStartup() {
 }
 
 // Run on the first event-loop turn after shared-library construction.
-static int kobrowse_start() {
+static int __attribute__((unused)) kobrowse_start() {
     if (!usbPluggedInViewVisible()) refreshCachedLogFlagsFromDisk();
     QFile::remove(u8(KOBROWSE_TRIGGER)); // убрать старый сигнал, если остался
     QFile::remove(u8(KSEARCH_TRIGGER));
@@ -4316,14 +4317,6 @@ static void ensureStandbyHook() {
 // Удаление инициируется отсутствием установленного маркера в kobrowse_init.
 // NickelHook xflag не используется: он удаляет библиотеку до проверки данных.
 // failsafe: если Nickel упадёт в первые 10 с после старта, плагин отключится сам.
-static struct nh_info kobrowse_info = {
-    .name           = "kobrowse",
-    .desc           = "File manager for Kobo",
-    .uninstall_flag = nullptr,
-    .uninstall_xflag = nullptr,
-    .failsafe_delay = 10,
-};
-
 // A C-linkage symbol with the same C++ QString return ABI and explicit this
 // argument as ScreenshotMaker::fileName(). The native function still owns the
 // counter; Nickel checks existence and saves using the returned path.
@@ -4333,36 +4326,33 @@ extern "C" __attribute__((visibility("default"))) QString kobrowse_screenshot_pa
                                   !g_usbClosingWindows.load() && screenshotRestore().routeEnabled());
 }
 
-static struct nh_hook kobrowse_hook[] = {
-    { .sym = "_ZN15ScreenshotMaker8fileNameEv", .sym_new = "kobrowse_screenshot_path",
-      .lib = "libnickel.so.1.0.0", .out = nh_symoutptr(g_originalScreenshotPath),
-      .desc = "Optional native screenshot directory", .optional = true },
-    {0},
-};
-static struct nh_dlsym kobrowse_dlsym[] = {
-    { .name = "_ZN20MainWindowController14sharedInstanceEv",
-      .out = nh_symoutptr(MWC_sharedInstance), .desc = "", .optional = true },
-    { .name = "_ZNK20MainWindowController11currentViewEv",
-      .out = nh_symoutptr(MWC_currentView), .desc = "", .optional = true },
-    {0},
-};
+#ifdef KOBROWSE_CORE
+#include <cstdarg>
+#include <cstdio>
+static KobrowseHostV1 bootstrapHost{};
 
-static int kobrowse_init() {
-    // NickelHook invokes this from its ELF constructor; other C++ globals
-    // (including Qt guards) might not have run their constructors yet.
-    auto *app = QCoreApplication::instance();
-    if (!app) {
-        nh_log("no QApplication at init, trigger disabled");
-        return 0;
-    }
-    QTimer::singleShot(0, app, []() { kobrowse_start(); });
-    return 0;
+extern "C" void nh_log(const char *fmt, ...) {
+    char message[256];
+    va_list args;
+    va_start(args, fmt);
+    std::vsnprintf(message, sizeof(message), fmt, args);
+    va_end(args);
+    bootstrapHost.log("%s", message);
 }
-
-NickelHook(
-    .init  = &kobrowse_init,
-    .info  = &kobrowse_info,
-    .hook  = kobrowse_hook,
-    .dlsym = kobrowse_dlsym,
-    .uninstall = nullptr,
-)
+extern "C" void nh_dump_log() { bootstrapHost.dumpLog(); }
+extern "C" void *nh_dlhook(void *library, const char *name, void *target) {
+    return bootstrapHost.hook(library, name, target);
+}
+extern "C" __attribute__((visibility("default"))) KobrowseScreenshotPath
+kobrowse_start_v1(const KobrowseHostV1 *host) {
+    if (!host || !host->log || !host->dumpLog || !host->hook) return nullptr;
+    bootstrapHost = *host;
+    g_originalScreenshotPath = host->originalScreenshot;
+    MWC_sharedInstance = reinterpret_cast<decltype(MWC_sharedInstance)>(
+        dlsym(RTLD_DEFAULT, "_ZN20MainWindowController14sharedInstanceEv"));
+    MWC_currentView = reinterpret_cast<decltype(MWC_currentView)>(
+        dlsym(RTLD_DEFAULT, "_ZNK20MainWindowController11currentViewEv"));
+    kobrowse_start();
+    return g_originalScreenshotPath ? &kobrowse_screenshot_path : nullptr;
+}
+#endif

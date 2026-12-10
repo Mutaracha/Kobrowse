@@ -10,7 +10,7 @@ if [[ ! -f NickelHook/NickelHook.mk ]]; then
     exit 1
 fi
 mkdir -p build
-rm -f -- libkobrowse.so build/KoboRoot.tgz build/build-info.json
+rm -f -- libkobrowse.so build/KoboRoot.tgz build/build-info.json build/libkobrowse-core-v1.so
 work=$(mktemp -d "$root/build/kobuild-work.XXXXXX")
 trap 'rm -rf -- "$work"' EXIT
 cp -a Makefile src NickelHook res "$work/"
@@ -25,9 +25,10 @@ export KOBROWSE_BUILD_NUMBER=$number KOBROWSE_BUILD_COMMIT=$revision
     -e "PKG_CONFIG_LIBDIR=/tc/qt5/sysroot/usr/lib/pkgconfig:/tc/qt5/sysroot/usr/share/pkgconfig" \
     -v "$work:/work" -w /work --entrypoint bash "$image" -euc \
     'make -B all CROSS_COMPILE=/tc/qt5/bin/ PKG_CONFIG=pkg-config MOC=/tc/qt5/sysroot/usr/bin/moc RCC=/tc/qt5/sysroot/usr/bin/rcc VERSION="$KOBROWSE_BUILD_COMMIT" && make package'
-python3 scripts/check-package.py "$work/build/KoboRoot.tgz" "$work/libkobrowse.so"
+python3 scripts/check-package.py "$work/build/KoboRoot.tgz" "$work/libkobrowse.so" "$work/build/libkobrowse-core-v1.so"
 sdk_inspection=$("$engine" image inspect "$image")
 python3 scripts/write-build-info.py "$image" "$sdk_inspection" "$work/build/KoboRoot.tgz" "$work/libkobrowse.so" "$work/build/build-info.json"
 cp -- "$work/build/KoboRoot.tgz" build/KoboRoot.tgz
+cp -- "$work/build/libkobrowse-core-v1.so" build/libkobrowse-core-v1.so
 cp -- "$work/libkobrowse.so" libkobrowse.so
 cp -- "$work/build/build-info.json" build/build-info.json

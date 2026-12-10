@@ -50,6 +50,7 @@ class BuildTest(unittest.TestCase):
         lrelease.chmod(0o755)
         files = {
             'usr/local/Kobo/imageformats/libkobrowse.so': ARM_SO,
+            'mnt/onboard/.adds/kobrowse/lib/libkobrowse-core-v1.so': ARM_SO,
             'mnt/onboard/.adds/nm/kobrowse': b'touch /tmp/kobrowse.open',
             'mnt/onboard/.adds/kobrowse/uninstall': b'marker',
             'mnt/onboard/.adds/kobrowse/i18n/kobrowse_en.qm': bytes.fromhex('3cb86418caef9c95cd211cbf60a1bddd') + b'fixture',
@@ -68,6 +69,7 @@ if sys.argv[1] == 'run':
     work = pathlib.Path(mount)
     (work / 'build').mkdir(exist_ok=True)
     shutil.copyfile(os.environ['FAKE_PLUGIN'], work / 'libkobrowse.so')
+    shutil.copyfile(os.environ['FAKE_PLUGIN'], work / 'build/libkobrowse-core-v1.so')
     shutil.copyfile(os.environ['FAKE_PACKAGE'], work / 'build/KoboRoot.tgz')
 elif sys.argv[1:3] == ['image', 'inspect']:
     print(json.dumps([{'Id': os.environ['FAKE_IMAGE_ID'], 'RepoDigests': [os.environ['FAKE_IMAGE']]}]))
@@ -106,7 +108,7 @@ else:
         self.assertEqual(info['files']['libkobrowse.so']['sha256'], hashlib.sha256(ARM_SO).hexdigest())
         result = self.run_build(FAKE_FAIL='1')
         self.assertNotEqual(result.returncode, 0)
-        for path in ('libkobrowse.so', 'build/KoboRoot.tgz', 'build/build-info.json'):
+        for path in ('libkobrowse.so', 'build/KoboRoot.tgz', 'build/build-info.json', 'build/libkobrowse-core-v1.so'):
             self.assertFalse((self.root / path).exists(), path)
 
     def test_mismatched_package_image_or_dirty_tree_cannot_produce_metadata(self):

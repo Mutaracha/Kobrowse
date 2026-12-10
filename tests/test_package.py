@@ -28,22 +28,28 @@ class PackageTest(unittest.TestCase):
             shutil.copytree(ROOT / 'res', root / 'res')
             (root / 'build').mkdir()
             (root / 'build/kobrowse_en.qm').write_bytes(QM)
+            core = root / 'build/libkobrowse-core-v1.so'
+            core.write_bytes(ARM_SO)
             (root / 'libkobrowse.so').write_bytes(ARM_SO)
             (root / 'libkobrowse.so').chmod(0o755)
             (root / 'KoboRoot.tgz').write_bytes(b'existing update')
             subprocess.run(['make', 'package'], cwd=root, check=True, stdout=subprocess.PIPE)
             self.assertEqual((root / 'KoboRoot.tgz').read_bytes(), b'existing update')
-            checker.check(root / 'build/KoboRoot.tgz', root / 'libkobrowse.so')
+            checker.check(root / 'build/KoboRoot.tgz', root / 'libkobrowse.so', core)
             (root / 'libkobrowse.so').write_bytes(ARM_SO + b'changed')
             with self.assertRaisesRegex(ValueError, 'differs'):
-                checker.check(root / 'build/KoboRoot.tgz', root / 'libkobrowse.so')
+                checker.check(root / 'build/KoboRoot.tgz', root / 'libkobrowse.so', core)
 
     def test_runtime_names_match_package(self):
         source = (ROOT / 'src/kobrowse.cc').read_text(encoding='utf-8')
         menu = (ROOT / 'res/nm_kobrowse').read_text(encoding='utf-8')
+        bootstrap = (ROOT / 'src/bootstrap.cc').read_text(encoding='utf-8')
+        abi = (ROOT / 'src/bootstrap_api.h').read_text(encoding='utf-8')
+        self.assertIn('.name = "kobrowse"', bootstrap)
+        self.assertIn('/' + checker.CORE_MEMBER, abi)
         makefile = (ROOT / 'Makefile').read_text(encoding='utf-8')
         for expected in ('/tmp/kobrowse.open', '/mnt/onboard/.adds/kobrowse/config.json',
-                         '/mnt/onboard/.kobrowse_trash', 'open_books', '.name           = "kobrowse"'):
+                         '/mnt/onboard/.kobrowse_trash', 'open_books'):
             self.assertIn(expected, source)
         self.assertIn('touch /tmp/kobrowse.open', menu)
         self.assertNotIn('rescan_books_full', menu)
@@ -62,7 +68,7 @@ class PackageTest(unittest.TestCase):
             with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp:
                 path = pathlib.Path(tmp) / 'bad.tgz'
                 with tarfile.open(path, 'w:gz') as archive:
-                    files = [(plugin, ARM_SO), (menu, b'touch /tmp/kobrowse.open'), (marker, b'remove to uninstall'), (catalogue, QM)]
+                    files = [(plugin, ARM_SO), (menu, b'touch /tmp/kobrowse.open'), (marker, b'remove to uninstall'), (catalogue, QM), ('./' + checker.CORE_MEMBER, ARM_SO)]
                     if case == 'extra':
                         files.append(('./unexpected', b'x'))
                     elif case == 'fat_fixture':
@@ -84,9 +90,9 @@ class PackageTest(unittest.TestCase):
                     elif case == 'wrong_menu':
                         files[1] = (menu, b'other menu')
                     elif case == 'missing_catalogue':
-                        files.pop()
+                        files.pop(3)
                     elif case == 'invalid_catalogue':
-                        files[-1] = (catalogue, b'not a translation')
+                        files[3] = (catalogue, b'not a translation')
                     for name, data in files:
                         info = tarfile.TarInfo(name)
                         info.mode = 0o600 if case == 'mode' and name == plugin else 0o644

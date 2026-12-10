@@ -3,7 +3,9 @@
 import sys
 import tarfile
 
+CORE_MEMBER = 'mnt/onboard/.adds/kobrowse/lib/libkobrowse-core-v1.so'
 EXPECTED = {
+    CORE_MEMBER,
     'usr/local/Kobo/imageformats/libkobrowse.so',
     'mnt/onboard/.adds/nm/kobrowse',
     'mnt/onboard/.adds/kobrowse/uninstall',
@@ -11,7 +13,7 @@ EXPECTED = {
 }
 
 
-def check(path, plugin_path=None):
+def check(path, plugin_path=None, core_path=None):
     with tarfile.open(path, 'r:gz') as archive:
         members = archive.getmembers()
         names = [m.name.removeprefix('./') for m in members]
@@ -22,13 +24,14 @@ def check(path, plugin_path=None):
                 raise ValueError('invalid type, ownership or mode: ' + member.name)
             data = archive.extractfile(member).read()
             name = member.name.removeprefix('./')
-            if name.endswith('libkobrowse.so'):
+            if name.endswith('.so'):
                 # ELF32, little-endian, ARM, shared object.
                 if (len(data) < 20 or data[:6] != b'\x7fELF\x01\x01'
                         or data[16:20] != b'\x03\x00\x28\x00'):
                     raise ValueError('plugin is not an ARM ELF32 shared object')
-                if plugin_path is not None:
-                    with open(plugin_path, 'rb') as plugin:
+                built_path = core_path if name == CORE_MEMBER else plugin_path
+                if built_path is not None:
+                    with open(built_path, 'rb') as plugin:
                         if data != plugin.read():
                             raise ValueError('packaged plugin differs from freshly built plugin')
             elif name.endswith('/nm/kobrowse'):
@@ -43,9 +46,9 @@ def check(path, plugin_path=None):
 
 if __name__ == '__main__':
     try:
-        if len(sys.argv) not in (2, 3):
-            raise ValueError('usage: check-package.py PACKAGE [BUILT_PLUGIN]')
-        check(sys.argv[1], sys.argv[2] if len(sys.argv) == 3 else None)
+        if len(sys.argv) not in (2, 3, 4):
+            raise ValueError('usage: check-package.py PACKAGE [BUILT_BOOTSTRAP [BUILT_CORE]]')
+        check(*sys.argv[1:])
     except (OSError, tarfile.TarError, ValueError) as exc:
         print('Package check failed:', exc, file=sys.stderr)
         sys.exit(1)
