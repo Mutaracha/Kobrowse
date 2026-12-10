@@ -568,6 +568,22 @@ class SettingsUiTest {
         g_win.clear(); testBookOpener = std::function<bool(const QString &, bool, QString &)>();
         OPEN_BOOKS = savedMode; QFile::remove(path);
     }
+    static void testShiftPaint() {
+        BuiltinKeyboard::KeyButton key;
+        key.resize(96, 96);
+        key.setProperty("role", "Sft");
+        key.setProperty("functionKey", true);
+        key.setStyleSheet(BuiltinKeyboard::rowKeyQss());
+        QVector<QPushButton *> keys; keys << &key;
+        for (int shift = 0; shift <= 2; ++shift) {
+            BuiltinKeyboard::updateKeyFaces(keys, 0, 0, shift, 0, false);
+            QImage image(key.size(), QImage::Format_RGB32);
+            image.fill(Qt::white); key.render(&image);
+            require(QColor::fromRgb(image.pixel(12, 48)) == QColor(85, 85, 85), "Shift background stays dark grey in every state");
+            require(QColor::fromRgb(image.pixel(48, 56)) == (shift == 0 ? QColor(85, 85, 85) : shift == 1 ? QColor(Qt::white) : QColor(Qt::black)),
+                    "Shift arrow is outline, filled white, or filled black for Caps Lock");
+        }
+    }
     static void testAlignedKeyboardRows() {
         require(BuiltinKeyboard::keyRowHeight(1000) == 62, "keyboard keys are ten percent shorter");
         for (int width : {240, 768, 1138}) {
@@ -3974,7 +3990,7 @@ public:
         w.close(); require(!w.m_allowKobo, "exit immediately revokes permission");
         KobrowseWindow fresh(nullptr);
         require(!fresh.m_allowKobo, "new browser starts without kobo permission");
-        testAlignedKeyboardRows(); testScreenshotPath(); testSuccessfulBookHandoff(); testLibraryRescanAndOpenBook(); testMinimumFirmwareEnforcement();
+        testAlignedKeyboardRows(); testShiftPaint(); testScreenshotPath(); testSuccessfulBookHandoff(); testLibraryRescanAndOpenBook(); testMinimumFirmwareEnforcement();
         testTextEditorAndCreateTextFile(); testCloseBrowserLibraryRescanPrompt();
         testExitCleanup(); testRepeatedWindowCleanup(); testBookSurfaceTrace(); testSettingsChanges(); testTriggerShutdown(); testPendingWorkLifecycle(); testRunningWorkLifecycleOrdering();
     }

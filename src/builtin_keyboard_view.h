@@ -5,7 +5,6 @@
 #include <QHBoxLayout>
 #include <QPainter>
 #include <QPainterPath>
-#include <QPalette>
 #include <QVariant>
 #include <QPushButton>
 #include <QStyle>
@@ -188,13 +187,15 @@ protected:
                   << QPointF(w * 0.38, h * 0.80)
                   << QPointF(w * 0.38, h * 0.48)
                   << QPointF(w * 0.24, h * 0.48);
-            if (property("locked").toBool()) {
-                p.setBrush(QBrush(ink));
-                p.drawPolygon(arrow);
-                p.setBrush(Qt::NoBrush);
-            } else {
-                p.drawPolygon(arrow);
-            }
+            const QPointF center(cx, cy);
+            for (int i = 0; i < arrow.size(); ++i)
+                arrow[i] = center + (arrow.at(i) - center) * (2.0 / 3.0);
+            const int shiftState = property("shiftState").toInt();
+            pen.setColor(shiftState == 2 ? Qt::black : Qt::white);
+            pen.setWidthF(pen.widthF() * (2.0 / 3.0));
+            p.setPen(pen);
+            if (shiftState != 0) p.setBrush(pen.color());
+            p.drawPolygon(arrow);
             return;
         }
 
@@ -253,7 +254,8 @@ inline QString rowKeyQss() {
     return QString::fromLatin1(
         "QPushButton{background:#fff;color:#000;border:0;border-radius:8px;padding:0;}"
         "QPushButton[functionKey=\"true\"]{background:#555;color:#fff;}"
-        "QPushButton:pressed,QPushButton[locked=\"true\"]{background:#000;color:#fff;}");
+        "QPushButton:pressed,QPushButton[locked=\"true\"]{background:#000;color:#fff;}"
+        "QPushButton[role=\"Sft\"]:pressed,QPushButton[role=\"Sft\"][locked=\"true\"]{background:#555;color:#fff;}");
 }
 
 inline void clearKeyRows(QVBoxLayout *layout, QVector<QPushButton *> &buttons) {
@@ -267,10 +269,6 @@ inline void buildKeyRows(QWidget *box, QVBoxLayout *layout, QVector<QPushButton 
                          const QFont &keyFont, const QFont &functionFont,
                          QObject *owner, const std::function<void(QPushButton *)> &onClick) {
     const KbLayout &L = KB[index];
-    QPalette palette = box->palette();
-    palette.setColor(QPalette::Window, QColor(216, 216, 216));
-    box->setPalette(palette);
-    box->setAutoFillBackground(true);
     layout->setSpacing(pad);
     for (int r = -1; r < 4; ++r) {
         if (r < 0 && index != 2) continue;
@@ -297,8 +295,8 @@ inline void buildKeyRows(QWidget *box, QVBoxLayout *layout, QVector<QPushButton 
             b->setFixedSize(widths.at(i), kh);
             b->setFocusPolicy(Qt::NoFocus);
             b->setProperty("functionKey", d.role != "out" && d.role != "Digit");
-            b->setStyleSheet(rowKeyQss());
             b->setProperty("role", d.role);
+            b->setStyleSheet(rowKeyQss());
             b->setProperty("row", r);
             if (!holdDigit.isEmpty()) b->setProperty("holdDigit", holdDigit);
             if (r < 0) b->setProperty("digit", i);
@@ -343,6 +341,7 @@ inline void updateKeyFaces(const QVector<QPushButton *> &buttons, int index, int
                             (role == "Alt" && alt == 2) ||
                             (role == "Cmb" && combine);
         b->setProperty("locked", locked);
+        if (role == "Sft") b->setProperty("shiftState", shift);
         b->style()->unpolish(b);
         b->style()->polish(b);
     }
