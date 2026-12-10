@@ -118,8 +118,6 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: kobrowse-kobo-qt5-test
-          path: |
-            build/KoboRoot.tgz
-            build/build-info.json
-            build/libkobrowse-core-v1.so
+          path: build/kobo-upload/
+          include-hidden-files: true
           if-no-files-found: error

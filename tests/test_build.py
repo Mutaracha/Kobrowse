@@ -106,8 +106,14 @@ else:
         self.assertEqual(info['sdk']['repo_digests'], [IMAGE])
         self.assertEqual(info['files']['KoboRoot.tgz']['sha256'], hashlib.sha256(self.package.read_bytes()).hexdigest())
         self.assertEqual(info['files']['libkobrowse.so']['sha256'], hashlib.sha256(ARM_SO).hexdigest())
+        upload = self.root / 'build/kobo-upload'
+        self.assertEqual({p.relative_to(upload).as_posix() for p in upload.rglob('*') if p.is_file()},
+                         {'.kobo/KoboRoot.tgz', '.adds/kobrowse/lib/libkobrowse-core-v1.so', 'build-info.json'})
+        self.assertEqual((upload / '.kobo/KoboRoot.tgz').read_bytes(), self.package.read_bytes())
+        self.assertEqual((upload / '.adds/kobrowse/lib/libkobrowse-core-v1.so').read_bytes(), ARM_SO)
         result = self.run_build(FAKE_FAIL='1')
         self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(upload.exists())
         for path in ('libkobrowse.so', 'build/KoboRoot.tgz', 'build/build-info.json', 'build/libkobrowse-core-v1.so'):
             self.assertFalse((self.root / path).exists(), path)
 

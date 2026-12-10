@@ -10,6 +10,7 @@ if [[ ! -f NickelHook/NickelHook.mk ]]; then
     exit 1
 fi
 mkdir -p build
+rm -rf -- build/kobo-upload
 rm -f -- libkobrowse.so build/KoboRoot.tgz build/build-info.json build/libkobrowse-core-v1.so
 work=$(mktemp -d "$root/build/kobuild-work.XXXXXX")
 trap 'rm -rf -- "$work"' EXIT
@@ -32,3 +33,10 @@ cp -- "$work/build/KoboRoot.tgz" build/KoboRoot.tgz
 cp -- "$work/build/libkobrowse-core-v1.so" build/libkobrowse-core-v1.so
 cp -- "$work/libkobrowse.so" libkobrowse.so
 cp -- "$work/build/build-info.json" build/build-info.json
+
+# The outer download ZIP mirrors the Kobo USB layout. Leave the inner
+# KoboRoot.tgz unchanged; core-only updates never queue that package.
+upload=build/kobo-upload
+install -Dm644 build/KoboRoot.tgz "$upload/.kobo/KoboRoot.tgz"
+install -Dm644 build/libkobrowse-core-v1.so "$upload/.adds/kobrowse/lib/libkobrowse-core-v1.so"
+install -Dm644 build/build-info.json "$upload/build-info.json"
