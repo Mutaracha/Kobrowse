@@ -2951,6 +2951,30 @@ class SettingsUiTest {
         errLogFile.close();
         w.m_clipboard.replace({}, false); w.m_operationInfo->hide(); w.load();
     }
+    static void testSearchBrightness() {
+        FakeBrightness fake;
+        QWidget host; host.resize(768, 1024); host.show();
+        auto *search = new SearchWindow(&host, searchHost());
+        search->resize(host.size()); search->show(); QApplication::processEvents();
+        search->m_edgeBrightness.setBackend(&fake);
+        const QPoint edge = search->m_list->viewport()->mapTo(search, QPoint(2, 120));
+        require(search->inList(edge) && edge.x() < search->width() * .13, "search gesture starts inside the left edge of results");
+        const int scroll = search->m_list->verticalScrollBar()->value();
+        touchSearch(*search, QEvent::TouchBegin, edge);
+        touchSearch(*search, QEvent::TouchUpdate, edge - QPoint(0, 100));
+        touchSearch(*search, QEvent::TouchEnd, edge - QPoint(0, 100));
+        require(fake.begins == 1 && fake.saves == 1 && fake.level > 40
+                && search->m_list->verticalScrollBar()->value() == scroll,
+                "search edge swipe commits brightness without scrolling");
+        require(search->m_deviceStatus->findChild<QLabel *>("statusBuild")->text().contains(QString::fromUtf8("Яркость:")),
+                "search displays brightness feedback after release");
+        touchSearch(*search, QEvent::TouchBegin, edge);
+        touchSearch(*search, QEvent::TouchUpdate, edge + QPoint(0, 100));
+        search->hide();
+        require(fake.cancels == 1 && fake.saves == 1, "hiding search cancels an unfinished brightness gesture");
+        delete search;
+    }
+
     static void testBrightness(KobrowseWindow &w) {
         FakeBrightness fake; w.m_brightnessBackend = &fake;
         QPoint start = w.m_list->viewport()->mapTo(&w, QPoint(5, w.m_list->viewport()->height() / 2));
@@ -3444,7 +3468,7 @@ public:
         testSelection(w);
         testFileDates(w);
         testBrowserIoBudget(w); testSwipeWrap(w);
-        testBrightness(w);
+        testBrightness(w); testSearchBrightness();
         testExtractAndLogging(w);
         testHiddenSystemDirectories(w);
         testTrashRestore(w);

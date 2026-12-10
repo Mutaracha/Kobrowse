@@ -4,7 +4,7 @@
 #include <QElapsedTimer>
 #include <atomic>
 
-// GUI thread owns the restore flow. Only redirecting() is read by the path hook.
+// GUI thread owns the restore flow. The path hook reads only atomic state.
 template <typename Clock = QElapsedTimer>
 class ScreenshotRestore {
 public:
@@ -13,6 +13,13 @@ public:
     bool requested() const { return m_requested; }
     bool pending() const { return m_pending; }
     bool redirecting() const { return m_redirect.load(); }
+    bool routeEnabled() const { return m_redirect.load() || m_startupRoute.load(); }
+
+    void prepareStartup(bool enabled, bool usableDestination) {
+        configure(enabled);
+        // Nickel may already have screenshots on before FeatureSettings is ready.
+        m_startupRoute.store(enabled && usableDestination && !m_redirect.load());
+    }
 
     void configure(bool enabled) {
         if (enabled && !m_requested) {
@@ -22,6 +29,7 @@ public:
             if (m_requested) m_pending = false;
             m_requested = false;
             m_redirect.store(false);
+            m_startupRoute.store(false);
         }
     }
 
@@ -29,9 +37,11 @@ public:
         if (!m_requested) return;
         schedule();
         m_redirect.store(false);
+        m_startupRoute.store(false);
     }
 
     void settingsApplied(bool applied) {
+        m_startupRoute.store(false);
         m_redirect.store(m_requested && applied);
         m_pending = !applied;
         if (!applied) schedule();
@@ -48,6 +58,7 @@ public:
         if (apply(m_requested)) {
             m_pending = false;
             m_redirect.store(m_requested);
+            m_startupRoute.store(false);
             return Result::Applied;
         }
         if (++m_attempts >= 8) {
@@ -67,7 +78,7 @@ private:
     bool m_requested = false, m_pending = false;
     int m_readyTicks = 0, m_attempts = 0;
     Clock m_delay;
-    std::atomic<bool> m_redirect{false};
+    std::atomic<bool> m_redirect{false}, m_startupRoute{false};
 };
 
 #endif

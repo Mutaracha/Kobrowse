@@ -10,6 +10,7 @@ class EdgeBrightness {
 public:
     explicit EdgeBrightness(QWidget *owner) : backend(owner) {}
     ~EdgeBrightness() { cancel(); }
+    void setBackend(BrightnessBackend *value) { cancel(); activeBackend = value ? value : &backend; }
 
     bool touch(QEvent::Type type, const QPoint &p, int count, const QSize &size,
                bool enabled, const std::function<void(int)> &committed) {
@@ -19,7 +20,7 @@ public:
         } else if (type == QEvent::TouchUpdate) {
             if (count != 1) cancel();
             else if (!consumed && gesture.move(p)) {
-                tracking = backend.begin();
+                tracking = activeBackend->begin();
                 consumed = tracking;
                 if (!tracking) gesture.cancel();
             }
@@ -29,7 +30,7 @@ public:
             if (tracking && type == QEvent::TouchEnd && count == 1) apply(p);
             if (tracking && type == QEvent::TouchEnd) {
                 tracking = false;
-                if (backend.finish(true) && level >= 0) committed(level);
+                if (activeBackend->finish(true) && level >= 0) committed(level);
             }
             cancel(); consumed = false;
             return handled;
@@ -37,16 +38,17 @@ public:
         return consumed;
     }
     void cancel() {
-        if (tracking) backend.finish(false);
+        if (tracking) activeBackend->finish(false);
         tracking = false;
         gesture.cancel();
     }
 private:
     void apply(const QPoint &p) {
-        level = backend.setLevel(qBound(0, backend.startLevel() + gesture.change(p), 100));
+        level = activeBackend->setLevel(qBound(0, activeBackend->startLevel() + gesture.change(p), 100));
         if (level < 0) cancel();
     }
     NativeBrightness backend;
+    BrightnessBackend *activeBackend = &backend;
     BrightnessGesture gesture;
     bool tracking = false;
     bool consumed = false;

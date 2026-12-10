@@ -42,6 +42,19 @@ qint64 FakeRestoreClock::now = 0;
 
 static void testScreenshotRestore() {
     using Restore = ScreenshotRestore<FakeRestoreClock>;
+    Restore startup;
+    startup.prepareStartup(true, true);
+    require(startup.pending() && startup.routeEnabled() && !startup.redirecting(),
+            "reboot routes already-enabled native screenshots before the native retry confirms the switch");
+    startup.configure(true);
+    require(startup.routeEnabled(), "opening Kobrowse does not clear startup routing");
+    startup.queue();
+    require(!startup.routeEnabled(), "USB recovery suspends early routing");
+    startup.prepareStartup(true, false);
+    require(!startup.routeEnabled() && startup.pending(), "unusable startup destination waits for recovery");
+    startup.prepareStartup(true, true);
+    startup.configure(false);
+    require(!startup.routeEnabled() && !startup.pending(), "disabling cancels boot routing and retries");
     Restore restore;
     bool usb = false, success = true, lastEnabled = false;
     int calls = 0, usbChecks = 0;

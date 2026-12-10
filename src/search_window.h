@@ -3,6 +3,7 @@
 
 #include <QCoreApplication>
 #include "builtin_keyboard_view.h"
+#include "edge_brightness.h"
 #include "confirmation_card.h"
 #include "device_status.h"
 #include "file_kind.h"
@@ -479,6 +480,7 @@ public:
 
 protected:
     void closeEvent(QCloseEvent *event) override {
+        m_edgeBrightness.cancel();
         m_longTimer.stop(); m_inputTimer.stop(); m_submitTimer.stop(); m_msgTimer.stop();
         qApp->removeEventFilter(this);
         if ((m_inputPending || m_systemInput) && QGuiApplication::inputMethod())
@@ -514,6 +516,7 @@ protected:
         if (!m_keyboardDismissed || m_rename) beginInputProbe();
     }
     void hideEvent(QHideEvent *e) override {
+        m_edgeBrightness.cancel();
         m_inputTimer.stop();
         m_longTimer.stop();
         m_touchActive = false;
@@ -950,6 +953,15 @@ private:
             && t != QEvent::TouchCancel) return false;
         const QList<QTouchEvent::TouchPoint> pts = static_cast<QTouchEvent *>(e)->touchPoints();
         const QPoint p = pts.isEmpty() ? QPoint() : mapFromGlobal(pts.first().screenPos().toPoint());
+        if (m_edgeBrightness.touch(t, p, pts.size(), size(), !m_rename && m_deviceStatus && inList(p)
+                && !m_menu->isVisible() && !m_rescanCard.card->isVisible(), [this](int level) {
+                    m_deviceStatus->showBrightness(level);
+                    m_deviceStatus->hideBrightnessSoon();
+                })) {
+            m_touchActive = false;
+            m_longTimer.stop(); m_longBtn = nullptr; m_longFired = false; m_twoFinger = false;
+            e->accept(); return true;
+        }
         switch (t) {
         case QEvent::TouchBegin: {
             if (m_dismissGuardActive) {
@@ -1062,6 +1074,7 @@ private:
 
     QWidget *m_deviceStatusBox = nullptr;
     DeviceStatusBar *m_deviceStatus = nullptr;
+    EdgeBrightness m_edgeBrightness{this};
     QLabel *m_title;
     FooterNotice *m_msg;
     const SearchHost m_host;

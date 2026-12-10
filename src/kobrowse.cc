@@ -4020,6 +4020,21 @@ static bool enforceMinimumFirmware() {
     return false;
 }
 
+// Read the persisted preference before opening any Kobrowse windows. Only
+// prepare routing for an existing safe folder; defer private Nickel calls.
+static void restoreScreenshotPreferenceAtStartup() {
+    if (!g_screenshotConfigPending || g_usbClosingWindows.load() || usbPluggedInViewVisible()) return;
+    g_screenshotConfigPending = false;
+    QJsonObject config;
+    const bool readable = configRead(config, false);
+    const bool requested = readable && configOptionEnabledDefault(config, u8("archive_screenshots"), false);
+    const bool hook = g_originalScreenshotPath != nullptr;
+    const bool folder = requested && screenshotFolderReady(u8(KOBROWSE_ROOT), false);
+    g_screenshotRestore.prepareStartup(requested, hook && folder);
+    klog(u8("screenshot startup: config_read=%1 requested=%2 path_hook=%3 folder_ready=%4 route=%5")
+        .arg(readable).arg(requested).arg(hook).arg(folder).arg(g_screenshotRestore.routeEnabled()));
+}
+
 // Вызывается один раз при загрузке плагина в Nickel
 static int kobrowse_init() {
     if (!usbPluggedInViewVisible()) refreshCachedLogFlagsFromDisk();
@@ -4038,6 +4053,8 @@ static int kobrowse_init() {
         nh_log("uninstall requested; waiting for library failsafe");
         return 0;
     }
+    g_screenshotConfigPending = true;
+    restoreScreenshotPreferenceAtStartup();
     ensureStandbyHook();
     ensureNickelIndexFilterHooks();
     initSleepLifecycle();
@@ -4058,7 +4075,6 @@ static int kobrowse_init() {
         if (!enforceMinimumFirmware() || uninstallRequested(u8(KOBROWSE_ROOT))) return;
         setupLifecycleSignals();
         tryBindSleepLifecycle(true);
-        g_screenshotConfigPending = true;
     });
     startupBind->start();
     // inotify на /tmp — основной путь; таймер раз в 700 мс — страховка от пропущенного сигнала
@@ -4070,15 +4086,7 @@ static int kobrowse_init() {
     QObject::connect(g_poll, &QTimer::timeout, []() {
         checkKobrowseTriggers();
         if (!g_poll || !g_poll->isActive()) return;
-        if (g_screenshotConfigPending && !usbPluggedInViewVisible()) {
-            g_screenshotConfigPending = false;
-            QJsonObject config;
-            // Startup restoration only consumes the setting; do not normalize JSON in the background.
-            if (!g_screenshotRestore.requested() && configRead(config, false)
-                && configOptionEnabledDefault(config, u8("archive_screenshots"), false)) {
-                g_screenshotRestore.configure(true);
-            }
-        }
+        restoreScreenshotPreferenceAtStartup();
         const auto result = g_screenshotRestore.poll(g_originalScreenshotPath != nullptr,
                                                      usbPluggedInViewVisible, applyScreenshotPreference);
         if (result == ScreenshotRestore<>::Result::Applied) {
@@ -4299,7 +4307,8 @@ static struct nh_info kobrowse_info = {
 // counter; Nickel checks existence and saves using the returned path.
 extern "C" __attribute__((visibility("default"))) QString kobrowse_screenshot_path(void *maker) {
     const QString original = g_originalScreenshotPath ? g_originalScreenshotPath(maker) : QString();
-    return screenshotPathInFolder(original, u8(KOBROWSE_ROOT), g_screenshotRestore.redirecting());
+    return screenshotPathInFolder(original, u8(KOBROWSE_ROOT),
+                                  !g_usbClosingWindows.load() && g_screenshotRestore.routeEnabled());
 }
 
 static struct nh_hook kobrowse_hook[] = {
