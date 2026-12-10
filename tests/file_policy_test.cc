@@ -295,10 +295,10 @@ int main(int argc, char **argv) {
             "image icons");
     require(fileKind("book.fb2.zip") == FileArchive && fileKind("comic.CBR") == FileArchive && fileKind("KoboRoot.TGZ") == FileTgz, "archive icons");
     require(fileKind("file.zip.txt") == FileText && fileKind("README.MD") == FileText
-            && fileKind("kobrowse.log") == FileText && fileKind("kobrowse.json") == FileText
+            && fileKind("kobrowse_general.log") == FileText && fileKind("config.json") == FileText
             && fileKind("Kobo eReader.ini") == FileText && fileKind("folder-epub") == FileGeneric,
             "file extension boundaries");
-    require(isTextFileName("note.txt") && isTextFileName("README.MD") && isTextFileName("errors.log")
+    require(isTextFileName("note.txt") && isTextFileName("README.MD") && isTextFileName("kobrowse_errors.log")
             && isTextFileName("kobrowse.JSON") && isTextFileName("settings.INI")
             && !isTextFileName("book.epub") && !isTextFileName(".txt") && !isTextFileName(".json"),
             "text file name classification");
@@ -310,7 +310,7 @@ int main(int argc, char **argv) {
     require(isBookFileName("book.epub") && isBookFileName("book.KEPUB.EPUB") && isBookFileName("novel.fb2")
             && isBookFileName("novel.FB2.ZIP") && isBookFileName("scan.pdf") && isBookFileName("comic.cbz")
             && !isBookFileName("archive.zip") && !isBookFileName("note.txt")
-            && !isBookFileName("README.md") && !isBookFileName("kobrowse.log"),
+            && !isBookFileName("README.md") && !isBookFileName("kobrowse_general.log"),
             "book file name classification excludes text documents and plain archives");
     PageState p = pageState(0, 0, 100);
     require(p.current == 1 && p.total == 1 && !p.previous && !p.next, "single page");
@@ -1052,11 +1052,11 @@ int main(int argc, char **argv) {
             "other data and link target retained");
     const QString brokenRoot = tmp.path() + "/broken";
     require(QDir().mkpath(brokenRoot + "/.adds/kobrowse"), "uninstall error fixture");
-    writeFile(brokenRoot + "/.adds/kobrowse/kobrowse.json", "{\"kobrowse\":{}}\n");
+    writeFile(brokenRoot + "/.adds/kobrowse/config.json", "{\"kobrowse\":{}}\n");
     writeFile(brokenRoot + "/.kobrowse_trash", "not a directory");
     writeFile(brokenRoot + "/plugin.so", "plugin");
     require(!cleanupAppInstall(brokenRoot, brokenRoot + "/plugin.so", uninstallError), "invalid trash aborts uninstall");
-    require(QFileInfo(brokenRoot + "/.adds/kobrowse/kobrowse.json").exists()
+    require(QFileInfo(brokenRoot + "/.adds/kobrowse/config.json").exists()
             && QFileInfo(brokenRoot + "/plugin.so").exists(), "invalid trash preserves plugin and settings");
     require(::symlink("missing-target", (brokenRoot + "/.adds/kobrowse/uninstall").toLocal8Bit().constData()) == 0,
             "dangling marker fixture");
@@ -1083,7 +1083,7 @@ int main(int argc, char **argv) {
     require(QDir().mkpath(fwRoot + "/.adds/kobrowse") && QDir().mkpath(fwRoot + "/.adds/nm")
             && QDir().mkpath(fwRoot + "/.kobo"), "firmware check fixture");
     writeFile(fwRoot + "/.adds/kobrowse/uninstall", "marker");
-    writeFile(fwRoot + "/.adds/kobrowse/kobrowse.json", "{\"kobrowse\":{}}\n");
+    writeFile(fwRoot + "/.adds/kobrowse/config.json", "{\"kobrowse\":{}}\n");
     writeFile(fwRoot + "/.adds/nm/kobrowse", "menu");
     writeFile(fwRoot + "/libkobrowse.so", "plugin");
     require(checkOnboardFirmware(fwRoot) == FirmwareUnavailable, "missing version file is unavailable, not unsupported");
@@ -1172,7 +1172,7 @@ int main(int argc, char **argv) {
                 "createLocalTextFile rejects non-text extensions and path traversal");
 
         // Protected .adds log: readable as read-only when allowAdds=false, editable when allowAdds=true.
-        const QString logPath = textRoot + "/.adds/kobrowse/logs/kobrowse.log";
+        const QString logPath = textRoot + "/.adds/kobrowse/logs/kobrowse_general.log";
         writeFile(logPath, "2026-12-04 boot ok\r\nline 2\r\n");
         TextDocumentData logDoc;
         require(loadTextDocument(textRoot, textTrash, logPath, false, false, logDoc, err)

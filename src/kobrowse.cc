@@ -135,14 +135,14 @@ static const char *KOBROWSE_TRIGGER = "/tmp/kobrowse.open"; // файл-сигн
 static const char *KOBROWSE_DIAG    = "/tmp/kobrowse.diag"; // сигнал: диагностика шрифтов интерфейса Nickel
 static double SCREEN_DPI = 300;        // плотность экрана; уточняется по устройству в loadConfig
 static const char *KOBROWSE_HOME    = "/mnt/onboard/.adds/kobrowse/home_path";
-static const char *KOBROWSE_JSON    = "/mnt/onboard/.adds/kobrowse/kobrowse.json";
+static const char *KOBROWSE_JSON    = "/mnt/onboard/.adds/kobrowse/config.json";
 static const int   LOG_TAPS     = 30;  // отладка: сколько касаний записать в лог
 static const int   SWIPE_PX     = 40;  // сдвиг пальца больше этого — перетаскивание, а не нажатие
 static const char *KOBROWSE_TRASH   = "/mnt/onboard/.kobrowse_trash"; // корзина (папка с точкой — Nickel её не индексирует)
-static const char *KOBROWSE_LOG     = "/mnt/onboard/.adds/kobrowse/logs/kobrowse.log";
-static const char *KOBROWSE_SCREEN_LOG = "/mnt/onboard/.adds/kobrowse/logs/screen.log";
-static const char *KOBROWSE_SLEEP_LOG = "/mnt/onboard/.adds/kobrowse/logs/sleep.log";
-static const char *KOBROWSE_ERROR_LOG = "/mnt/onboard/.adds/kobrowse/logs/errors.log";
+static const char *KOBROWSE_LOG     = "/mnt/onboard/.adds/kobrowse/logs/kobrowse_general.log";
+static const char *KOBROWSE_SCREEN_LOG = "/mnt/onboard/.adds/kobrowse/logs/kobrowse_screen.log";
+static const char *KOBROWSE_SLEEP_LOG = "/mnt/onboard/.adds/kobrowse/logs/kobrowse_sleep.log";
+static const char *KOBROWSE_ERROR_LOG = "/mnt/onboard/.adds/kobrowse/logs/kobrowse_errors.log";
 static const int   LOG_EVENTS   = 0;   // сколько событий окна записать в лог (отладка)
 
 // Функции Nickel (libnickel), загружаются при старте плагина
@@ -171,7 +171,7 @@ static bool g_screenshotConfigPending = false;
 static QString (*g_originalScreenshotPath)(void *) = nullptr;
 static bool    HIDE_KOBO_IMAGES = true, HIDE_KOBO_TEXT = true, HIDE_KOBO_DOTFILES = true;
 
-// Ключи настроек kobrowse.json: имя, значение по умолчанию, пояснение
+// Ключи настроек config.json: имя, значение по умолчанию, пояснение
 static QString defaultListFont() {
     return KobrowseFonts::preferredAvenirFamily(QFontDatabase().families());
 }
@@ -871,7 +871,7 @@ public:
                          ));
 
         QFont fBtn = sansFont(); fBtn.setPixelSize(FONT_BTN); // подписи кнопок — рубленым
-        QFont fList = LIST_FONT.isEmpty() ? font() : QFont(LIST_FONT); // гарнитура и кегль из kobrowse.json
+        QFont fList = LIST_FONT.isEmpty() ? font() : QFont(LIST_FONT); // гарнитура и кегль из config.json
         fList.setPixelSize(LIST_PX);
         QFont fMsg = KobrowseFonts::avenirFont();  fMsg.setPixelSize(FONT_MSG);
         m_bold = fList;       m_bold.setBold(true);
@@ -1021,7 +1021,7 @@ public:
         m_operationInfo->setStyleSheet(u8("QTextEdit#operationInfo{border:2px solid black;padding:10px;background:white;color:black;}"));
         m_operationInfo->hide(); lay->addWidget(m_operationInfo);
 
-        // Экран «Настройки» (kobrowse.json): скрыт по умолчанию; на время показа прячутся список и панели.
+        // Экран «Настройки» (config.json): скрыт по умолчанию; на время показа прячутся список и панели.
         QFont settingsText = KobrowseFonts::avenirFont();
         settingsText.setStyleHint(QFont::SansSerif);
         settingsText.setPixelSize(FONT_MSG + ptToPx(2));
@@ -2218,7 +2218,7 @@ private:
              .arg(m_clipboard.isCut() ? u8("move") : u8("copy")).arg(out.done).arg(out.failed)
              .arg(out.cancelled ? 1 : 0).arg(out.suspended ? 1 : 0));
         // Общий журнал отладки хранит только агрегатные счётчики без имён,
-        // а ошибки и срывы безусловно пишутся в отдельный errors.log.
+        // а ошибки и срывы безусловно пишутся в отдельный kobrowse_errors.log.
         if (!out.errorLog.isEmpty()) errlog(out.errorLog);
         if (out.suspended)
             errlog(u8("paste %1 suspended during operation: completed=%2 failed=%3")
@@ -3279,7 +3279,7 @@ private:
         }
     }
 
-    // Диагностика: геометрия строк настроек после раскладки (пишется в kobrowse.log).
+    // Диагностика: геометрия строк настроек после раскладки (пишется в kobrowse_general.log).
     void logSettingsGeometry() {
         if (!m_panel.m_settings || !m_panel.m_settings->isVisible() || m_stepBtns.isEmpty()) return;
         klog(u8("settings geom: box %1x%2 at %3,%4, rows %5")
@@ -3738,7 +3738,7 @@ static void kobrowse_open(const std::function<void(KobrowseWindow &)> &afterCrea
     if (!host) { klog(u8("no host window")); return; }
 
     refreshLanguageBetweenWindows();
-    loadConfig();                     // kobrowse.json читается при каждом открытии
+    loadConfig();                     // config.json читается при каждом открытии
     setupLifecycleSignals();
     screenTrace("action", "browser", "open");
     g_win = new KobrowseWindow(host);

@@ -38,7 +38,7 @@ protected:
     }
 };
 
-// Пункты экрана «Настройки»: ключ kobrowse.json, подпись, тип, шаг, пределы, знаков после запятой
+// Пункты экрана «Настройки»: ключ config.json, подпись, тип, шаг, пределы, знаков после запятой
 enum SetType { S_NUM, S_FONT, S_BOOL, S_LANGUAGE };
 struct SetItem { const char *key, *label; SetType type; double step, lo, hi; int dec; };
 static const SetItem SET_ITEMS[] = {
@@ -263,7 +263,7 @@ struct SettingsPanel {
                         : key == QString::fromUtf8("hide_kobo_text") ? QCoreApplication::translate("KobrowseSettings", "Исключает .txt, .log, .md, .json, .ini и .conf из библиотеки Kobo. В Kobrowse они остаются доступны.")
                         : key == QString::fromUtf8("hide_kobo_dotfiles") ? QCoreApplication::translate("KobrowseSettings", "Сканер пропускает имена с точкой, кроме .kobo, .kobo-* и .adobe-digital-editions. Доступ по пути сохраняется.")
                         : key == QString::fromUtf8("logging_enabled") ? QCoreApplication::translate("KobrowseSettings", "В старых журналах могут быть имена файлов.")
-                        : key == QString::fromUtf8("screen_logging_enabled") ? QCoreApplication::translate("KobrowseSettings", "В screen.log попадают полные перерисовки областей Kobrowse и недавние действия. Окна Nickel не учитываются.")
+                        : key == QString::fromUtf8("screen_logging_enabled") ? QCoreApplication::translate("KobrowseSettings", "В kobrowse_screen.log попадают полные перерисовки областей Kobrowse и недавние действия. Окна Nickel не учитываются.")
                         : key == QString::fromUtf8("sleep_logging_enabled") ? QCoreApplication::translate("KobrowseSettings", "В отдельном журнале отмечаются сон и пробуждение; возможны имена модулей.") : QString();
                     if (!hint.isEmpty()) {
                         QLabel *description = new QLabel(hint, line); description->setWordWrap(true);

@@ -42,7 +42,7 @@ class PackageTest(unittest.TestCase):
         source = (ROOT / 'src/kobrowse.cc').read_text(encoding='utf-8')
         menu = (ROOT / 'res/nm_kobrowse').read_text(encoding='utf-8')
         makefile = (ROOT / 'Makefile').read_text(encoding='utf-8')
-        for expected in ('/tmp/kobrowse.open', '/mnt/onboard/.adds/kobrowse/kobrowse.json',
+        for expected in ('/tmp/kobrowse.open', '/mnt/onboard/.adds/kobrowse/config.json',
                          '/mnt/onboard/.kobrowse_trash', 'open_books', '.name           = "kobrowse"'):
             self.assertIn(expected, source)
         self.assertIn('touch /tmp/kobrowse.open', menu)

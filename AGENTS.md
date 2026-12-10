@@ -87,7 +87,7 @@ the same change.
 ## Data safety
 
 - Preserve user files, settings, and other modifications. Do not overwrite a
-  user's `KoboRoot.tgz` or `kobrowse.json` without permission;
+  user's `KoboRoot.tgz` or `config.json` without permission;
   `build/KoboRoot.tgz` is an overwriteable build output. Do not treat
   `/mnt/onboard` as a protected sandbox: symbolic links, archives, and file
   operations require separate checks. File-operation tests must use isolated
@@ -112,6 +112,10 @@ the same change.
   Keep all active device checks in `tests/DEVICE-CHECKLIST.md` only. Remove
   accepted scenarios from its pending list and record the result in history.
   Link to the authoritative record rather than duplicating it.
+- Do not start an Actions build for documentation-only changes. The build
+  workflow ignores Markdown and `doc/**` on push and pull request; do not
+  manually dispatch it just for a documentation edit. Code, test, build or
+  packaging changes still use CI.
 - Respect user edits, do not delete others' data, and do not run visible UI
   tests without permission. After work, stop your auxiliary processes and clean
   up your temporary directories and containers without disturbing others'

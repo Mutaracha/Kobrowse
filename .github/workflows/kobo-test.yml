@@ -2,7 +2,13 @@ name: Kobrowse test build
 
 on:
   push:
+    paths-ignore:
+      - "**/*.md"
+      - "doc/**"
   pull_request:
+    paths-ignore:
+      - "**/*.md"
+      - "doc/**"
   workflow_dispatch:
 
 permissions:

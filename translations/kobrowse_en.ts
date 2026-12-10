@@ -304,8 +304,8 @@
             <translation>Older logs may contain file names.</translation>
         </message>
         <message>
-            <source>В screen.log попадают полные перерисовки областей Kobrowse и недавние действия. Окна Nickel не учитываются.</source>
-            <translation>Logs full Kobrowse repaints and recent actions in screen.log, not Nickel windows.</translation>
+            <source>В kobrowse_screen.log попадают полные перерисовки областей Kobrowse и недавние действия. Окна Nickel не учитываются.</source>
+            <translation>Logs full Kobrowse repaints and recent actions in kobrowse_screen.log, not Nickel windows.</translation>
         </message>
         <message>
             <source>В отдельном журнале отмечаются сон и пробуждение; возможны имена модулей.</source>

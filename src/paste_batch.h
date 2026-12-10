@@ -26,7 +26,7 @@ struct PasteRequest {
 struct PasteOutcome {
     QString summary;    // короткий итог для нижнего колонтитула
     QString detail;     // краткий список ошибок для UI (без технических путей)
-    QString errorLog;   // полная техническая сводка ошибок для errors.log
+    QString errorLog;   // полная техническая сводка ошибок для kobrowse_errors.log
     QStringList remaining; // при cut — что осталось в буфере
     int done;
     int alreadyHere;

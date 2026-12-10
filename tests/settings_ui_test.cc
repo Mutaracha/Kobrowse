@@ -165,7 +165,7 @@ class SettingsUiTest {
         }
         model.setData(index, QString::fromUtf8("book.unknown"), Qt::DisplayRole);
         require(w.m_fileDelegate->displayedName(index) == QString::fromUtf8("book.unknown"), "unknown extension remains visible");
-        for (const char *txtName : {"notes.txt", "README.md", "kobrowse.log"}) {
+        for (const char *txtName : {"notes.txt", "README.md", "kobrowse_general.log"}) {
             model.setData(index, QString::fromUtf8(txtName), Qt::DisplayRole);
             require(w.m_fileDelegate->displayedName(index) == QString::fromUtf8(txtName),
                     "text document extensions (.txt, .md, .log) remain visible in list");
@@ -2883,7 +2883,7 @@ class SettingsUiTest {
         require(log.open(QIODevice::ReadOnly) && log.readAll() == before, "disabled logging does not write");
         log.close();
 
-        // Ошибки операций пишутся в отдельный errors.log даже при выключенном
+        // Ошибки операций пишутся в отдельный kobrowse_errors.log даже при выключенном
         // логировании, а в UI показывается только краткое имя без полного пути.
         QFile::remove(QString::fromUtf8(KOBROWSE_ERROR_LOG));
         const QString brokenZip = w.m_root + "/broken-extract-fixture.zip";
@@ -2906,7 +2906,7 @@ class SettingsUiTest {
         require(saveConfig(QStringList() << "logging_enabled", QStringList() << "1"), "restore log fixture");
 
         // При ошибке вставки UI показывает краткое имя файла без префикса /mnt/onboard,
-        // kobrowse.log хранит только агрегат без личных имён, а errors.log — полный путь.
+        // kobrowse_general.log хранит только агрегат без личных имён, а kobrowse_errors.log — полный путь.
         const QString privateName = QString::fromUtf8("sensitive-name-marker-72e39.txt");
         const QString privatePath = w.m_root + "/" + privateName;
         w.m_path = w.m_root; w.load();
@@ -3524,7 +3524,7 @@ public:
                 "remove trash isolation fixtures");
         {
             // Открытое окно поиска при сигнале USB синхронно сбрасывает нативную
-            // клавиатуру до DeferredDelete и не пишет в kobrowse.log во время umount.
+            // клавиатуру до DeferredDelete и не пишет в kobrowse_general.log во время umount.
             QWidget usbHost; usbHost.resize(768, 1024); usbHost.show();
             SearchWindow *usbSearch = new SearchWindow(&usbHost, searchHost());
             g_search = usbSearch;
@@ -3955,11 +3955,11 @@ int main(int argc, char **argv) {
             && batterySessionFields(readBatteryStatus(power + "/missing")) == "battery_pct=unknown charging_or_full=unknown",
             "battery session distinguishes missing readings from discharging");
     const QByteArray root = (tmp.path() + "/onboard").toUtf8();
-    const QByteArray json = root + "/.adds/kobrowse/kobrowse.json";
+    const QByteArray json = root + "/.adds/kobrowse/config.json";
     const QByteArray home = root + "/.adds/kobrowse/home_path";
-    const QByteArray log = root + "/.adds/kobrowse/logs/kobrowse.log";
-    const QByteArray sleepLog = root + "/.adds/kobrowse/logs/sleep.log";
-    const QByteArray errorLog = root + "/.adds/kobrowse/logs/errors.log";
+    const QByteArray log = root + "/.adds/kobrowse/logs/kobrowse_general.log";
+    const QByteArray sleepLog = root + "/.adds/kobrowse/logs/kobrowse_sleep.log";
+    const QByteArray errorLog = root + "/.adds/kobrowse/logs/kobrowse_errors.log";
     const QByteArray trash = root + "/.kobrowse_trash";
     KOBROWSE_ROOT = root.constData(); KOBROWSE_JSON = json.constData();
     KOBROWSE_HOME = home.constData(); KOBROWSE_LOG = log.constData(); KOBROWSE_SLEEP_LOG = sleepLog.constData();
@@ -3988,7 +3988,7 @@ int main(int argc, char **argv) {
             && groupedKobrowse.value("indexing").isObject()
             && groupedKobrowse.value("logging").isObject()
             && groupedKobrowse.value("fonts").isObject(),
-            "kobrowse.json organized into structured setting groups");
+            "config.json organized into structured setting groups");
     require(groupedKobrowse.value("indexing").toObject().value("hide_kobo_images").toString() == "1"
             && groupedKobrowse.value("indexing").toObject().value("hide_kobo_text").toString() == "1"
             && groupedKobrowse.value("indexing").toObject().value("hide_kobo_dotfiles").toString() == "1",
@@ -4022,7 +4022,7 @@ int main(int argc, char **argv) {
     if (g_sleepLifecycle->woke) g_sleepLifecycle->woke();
     if (g_sleepLifecycle->didRestore) g_sleepLifecycle->didRestore();
     require(g_testLogConfigReads == 0 && g_testSlotScans == 0,
-            "disabled logs neither re-read kobrowse.json nor scan ELF GOT slots");
+            "disabled logs neither re-read config.json nor scan ELF GOT slots");
     require(!QFileInfo(QString::fromUtf8(log)).exists()
             && !QFileInfo(QString::fromUtf8(sleepLog)).exists(),
             "both diagnostic logs are disabled by default");
@@ -4041,7 +4041,7 @@ int main(int argc, char **argv) {
     g_testSlotScans = 0;
     klog(QString::fromUtf8("general-disabled-marker"));
     sleeplog(QString::fromUtf8("sleep-only-marker"));
-    require(kobrowse_can_suspend(nullptr), "canSuspend hook writes to sleep.log when enabled");
+    require(kobrowse_can_suspend(nullptr), "canSuspend hook writes to kobrowse_sleep.log when enabled");
     if (g_sleepLifecycle->woke) g_sleepLifecycle->woke();
     require(g_testLogConfigReads == 0 && g_testSlotScans == 1,
             "enabled sleep log uses in-memory cached flag and scans GOT slots on wake");
