@@ -20,9 +20,13 @@ int main(int argc, char **argv) {
     const QString qm = dir + "/kobrowse_en.qm";
     const QString nativeDir = work.path() + "/.kobo/Kobo";
     require(QDir().mkpath(nativeDir), "create Nickel config folder");
+    int revision = 0;
     const auto writeLocale = [&](const QByteArray &value) {
         QFile file(nativeDir + "/Kobo eReader.conf");
-        const QByteArray text = "[OtherSection]\nCurrentLocale=ru\n[ApplicationPreferences]\nCurrentLocale=" + value + "\n";
+        const QByteArray text = "[OtherSection]\nCurrentLocale=ru\n[ApplicationPreferences]\nCurrentLocale=" + value + "\n"
+            // Qt can reuse parsed INI data when mtime and size are unchanged.
+            // Vary the fixture size so rapid, same-length edits are observable.
+            + "; fixture revision " + QByteArray(8 * ++revision, 'x') + "\n";
         require(file.open(QIODevice::WriteOnly) && file.write(text) == text.size(), "write Nickel locale");
     };
     for (const auto &value : {"ru", "ru_RU", "ru-RU"}) {

@@ -104,8 +104,15 @@ the same change.
 - First assess duplicated builds, unnecessary rebuilds, SDK workarounds, and
   unclear ownership; prefer a simple solution rather than copying Kobalt's
   entire infrastructure. Do not depend on other working copies.
-- Keep documentation in `doc/` except the root `README.md` and `AGENTS.md`.
-  Respect user edits, do not delete others' data, and do not run visible UI
+- Follow the documentation index in `doc/README.md`. Update progress as work
+  lands: keep only upcoming development work and its completion criteria in
+  `doc/plan.md`; record completed changes and verified results in `doc/history/`;
+  put feature reference in `doc/reference/`, build and host CI guidance in
+  `doc/build/`, and defect evidence and status in `doc/defects/`.
+  Keep all active device checks in `tests/DEVICE-CHECKLIST.md` only. Remove
+  accepted scenarios from its pending list and record the result in history.
+  Link to the authoritative record rather than duplicating it.
+- Respect user edits, do not delete others' data, and do not run visible UI
   tests without permission. After work, stop your auxiliary processes and clean
   up your temporary directories and containers without disturbing others'
   processes, SDKs, or useful results.
