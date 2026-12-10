@@ -142,7 +142,7 @@ static const char *KOBROWSE_TRASH   = "/mnt/onboard/.kobrowse_trash"; // кор�
 static const char *KOBROWSE_LOG     = "/mnt/onboard/.adds/kobrowse/logs/kobrowse_general.log";
 static const char *KOBROWSE_SCREEN_LOG = "/mnt/onboard/.adds/kobrowse/logs/kobrowse_screen.log";
 static const char *KOBROWSE_SLEEP_LOG = "/mnt/onboard/.adds/kobrowse/logs/kobrowse_sleep.log";
-static const char *KOBROWSE_ERROR_LOG = "/mnt/onboard/.adds/kobrowse/logs/kobrowse_errors.log";
+static const char *KOBROWSE_ERROR_LOG = "/mnt/onboard/.adds/kobrowse/crash-reports/kobrowse_errors.log";
 static const int   LOG_EVENTS   = 0;   // сколько событий окна записать в лог (отладка)
 
 // Функции Nickel (libnickel), загружаются при старте плагина
@@ -388,6 +388,15 @@ static QString batterySessionFields(const BatteryStatus &battery) {
     return u8("battery_pct=%1 charging_or_full=%2")
         .arg(battery.percent < 0 ? u8("unknown") : QString::number(battery.percent),
              !battery.chargingKnown ? u8("unknown") : (battery.charging ? u8("yes") : u8("no")));
+}
+
+// Apply the destination and the native switch together; disabling never touches the folder.
+static bool applyScreenshotPreference(bool enabled) {
+    const bool folderReady = !enabled || screenshotFolderReady(u8(KOBROWSE_ROOT), true);
+    const bool applied = folderReady && (!enabled || g_originalScreenshotPath) && setNativeScreenshotsEnabled(enabled);
+    if (!applied) klog(u8("screenshot preference: enabled=%1 folder_ready=%2 path_hook=%3 native_applied=0")
+        .arg(enabled).arg(folderReady).arg(g_originalScreenshotPath != nullptr));
+    return applied;
 }
 
 // Observe Nickel's actual view, not the return value of the void dispatch.
@@ -2573,20 +2582,17 @@ private:
             return;
         }
         if (action == 3) {
-            QStringList logDirs;
-            const QString generalDir = QFileInfo(u8(KOBROWSE_LOG)).absolutePath();
-            const QString sleepDir = QFileInfo(u8(KOBROWSE_SLEEP_LOG)).absolutePath();
-            const QString errorDir = QFileInfo(u8(KOBROWSE_ERROR_LOG)).absolutePath();
-            logDirs << generalDir;
-            if (!logDirs.contains(sleepDir)) logDirs << sleepDir;
-            if (!logDirs.contains(errorDir)) logDirs << errorDir;
-            const QString legacy = u8(KOBROWSE_ROOT) + u8("/.adds/kobrowse/kobrowse.log");
+            const QString dir = QFileInfo(u8(KOBROWSE_LOG)).absolutePath();
+            const QStringList paths = QStringList() << u8(KOBROWSE_LOG) << u8(KOBROWSE_SCREEN_LOG)
+                << u8(KOBROWSE_SLEEP_LOG) << dir + u8("/kobrowse.log") << dir + u8("/screen.log")
+                << dir + u8("/sleep.log") << u8(KOBROWSE_ROOT) + u8("/.adds/kobrowse/kobrowse.log");
             bool ok = true;
-            for (const QString &logs : logDirs)
-                if (QFileInfo(logs).exists() || QFileInfo(logs).isSymLink())
-                    ok = safeLocalPath(m_root, logs) && removeTreeNoFollow(m_root, logs) && ok;
-            if (QFileInfo(legacy).exists() || QFileInfo(legacy).isSymLink())
-                ok = safeLocalPath(m_root, legacy) && QFile::remove(legacy) && ok;
+            for (const QString &path : paths)
+                if (QFileInfo(path).exists() || QFileInfo(path).isSymLink())
+                    ok = safeLocalPath(m_root, path) && QFile::remove(path) && ok;
+            if (safeLocalPath(m_root, dir) && QDir(dir).entryList(QDir::AllEntries | QDir::Hidden
+                    | QDir::System | QDir::NoDotAndDotDot).isEmpty())
+                QDir().rmdir(dir);
             showMessage(ok ? QCoreApplication::translate("Browser", "Журналы очищены") : QCoreApplication::translate("Browser", "Не удалось очистить журналы"));
             return;
         }
@@ -3426,8 +3432,7 @@ private:
         loadConfig();
         if (screenshotChanged) {
             const bool enabled = g_screenshotRestore.requested();
-            const bool applied = !usbPluggedInViewVisible() && (!enabled || g_originalScreenshotPath)
-                && setNativeScreenshotsEnabled(enabled);
+            const bool applied = !g_usbClosingWindows.load() && !usbPluggedInViewVisible() && applyScreenshotPreference(enabled);
             g_screenshotRestore.settingsApplied(applied);
         }
         if (m_deviceStatus) m_deviceStatus->refresh();
@@ -4075,7 +4080,7 @@ static int kobrowse_init() {
             }
         }
         const auto result = g_screenshotRestore.poll(g_originalScreenshotPath != nullptr,
-                                                     usbPluggedInViewVisible, setNativeScreenshotsEnabled);
+                                                     usbPluggedInViewVisible, applyScreenshotPreference);
         if (result == ScreenshotRestore<>::Result::Applied) {
             for (QWidget *widget : QApplication::allWidgets()) {
                 if (widget->objectName() != QLatin1String("kobrowseDeviceStatus")) continue;

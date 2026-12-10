@@ -568,6 +568,22 @@ class SettingsUiTest {
         g_win.clear(); testBookOpener = std::function<bool(const QString &, bool, QString &)>();
         OPEN_BOOKS = savedMode; QFile::remove(path);
     }
+    static void testAlignedKeyboardRows() {
+        require(BuiltinKeyboard::keyRowHeight(1000) == 62, "keyboard keys are ten percent shorter");
+        for (int width : {240, 768, 1138}) {
+            const int gap = 5;
+            const auto check = [=](const QVector<BuiltinKeyboard::KeyDef> &row) {
+                if (row.isEmpty()) return;
+                const auto keys = BuiltinKeyboard::alignedKeyWidths(row, width, gap);
+                int used = (keys.size() + 1) * gap;
+                for (const int key : keys) { require(key > 0, "every key has positive width"); used += key; }
+                require(used == width, "all keyboard rows share exact bottom-row edges");
+            };
+            for (const auto &layout : BuiltinKeyboard::KB)
+                for (const auto &row : layout.keys) check(row);
+            check(BuiltinKeyboard::KB_DIGITS);
+        }
+    }
     static void testScreenshotPath() {
         QTemporaryDir dir;
         require(dir.isValid(), "screenshot fixture root");
@@ -580,12 +596,19 @@ class SettingsUiTest {
         QFile obstruction(dir.filePath(".kobrowse_scr"));
         require(obstruction.open(QIODevice::WriteOnly), "create directory obstruction");
         obstruction.close();
-        require(screenshotPathInFolder(original, dir.path(), true) == original, "blocked destination falls back");
+        require(!screenshotFolderReady(dir.path(), true) && screenshotPathInFolder(original, dir.path(), true) == original,
+                "blocked destination is not replaced");
         require(obstruction.remove(), "remove directory obstruction");
-        require(screenshotPathInFolder(original, dir.path(), true) == target, "redirect creates folder and preserves index");
+        require(screenshotPathInFolder(original, dir.path(), true) == original
+                && !QFileInfo::exists(dir.filePath(".kobrowse_scr")), "hook does not create a missing directory");
+        require(screenshotFolderReady(dir.path(), true) && QFileInfo(dir.filePath(".kobrowse_scr")).isDir(),
+                "enable prepares destination before the first capture");
+        require(screenshotPathInFolder(original, dir.path(), true) == target, "redirect preserves index");
         QFile occupied(target);
         require(occupied.open(QIODevice::WriteOnly), "create occupied index");
         occupied.close();
+        require(screenshotPathInFolder(original, dir.path(), false) == original && QFileInfo(target).isFile(),
+                "disabled path leaves existing captures intact");
         require(screenshotPathInFolder(original, dir.path(), true) == target,
                 "the existing path is still returned so Nickel can check its occupancy");
     }
@@ -3633,6 +3656,7 @@ public:
         generalFixture.write("general fixture"); generalFixture.close();
         QFile sleepFixture(sleepPath); require(sleepFixture.open(QIODevice::WriteOnly), "create sleep log fixture");
         sleepFixture.write("sleep fixture"); sleepFixture.close();
+        require(QDir().mkpath(QFileInfo(errorPath).absolutePath()), "create crash reports directory");
         QFile errorFixture(errorPath); require(errorFixture.open(QIODevice::WriteOnly), "create error log fixture");
         errorFixture.write("error fixture"); errorFixture.close();
         QFile legacyFixture(legacyPath); require(legacyFixture.open(QIODevice::WriteOnly), "create legacy log fixture");
@@ -3640,9 +3664,9 @@ public:
         clearLogs->click(); require(w.m_confirm->isVisible(), "clearing diagnostic logs asks for confirmation");
         yes->click();
         require(!QFileInfo(generalPath).exists() && !QFileInfo(sleepPath).exists()
-                && !QFileInfo(errorPath).exists()
+                && QFileInfo(errorPath).isFile()
                 && !QFileInfo(legacyPath).exists() && !QFileInfo(logsDirectory).exists(),
-                "confirmed log cleanup removes general, sleep, error and legacy logs");
+                "confirmed log cleanup removes general, sleep and legacy logs but preserves crash reports");
 
         require(!w.m_allowKobo && w.m_setVals[kobo] == "0", "kobo editing disabled initially");
         w.stepSetting(kobo, 1);
@@ -3926,7 +3950,7 @@ public:
         w.close(); require(!w.m_allowKobo, "exit immediately revokes permission");
         KobrowseWindow fresh(nullptr);
         require(!fresh.m_allowKobo, "new browser starts without kobo permission");
-        testScreenshotPath(); testSuccessfulBookHandoff(); testLibraryRescanAndOpenBook(); testMinimumFirmwareEnforcement();
+        testAlignedKeyboardRows(); testScreenshotPath(); testSuccessfulBookHandoff(); testLibraryRescanAndOpenBook(); testMinimumFirmwareEnforcement();
         testTextEditorAndCreateTextFile(); testCloseBrowserLibraryRescanPrompt();
         testExitCleanup(); testRepeatedWindowCleanup(); testBookSurfaceTrace(); testSettingsChanges(); testTriggerShutdown(); testPendingWorkLifecycle(); testRunningWorkLifecycleOrdering();
     }
@@ -3959,7 +3983,7 @@ int main(int argc, char **argv) {
     const QByteArray home = root + "/.adds/kobrowse/home_path";
     const QByteArray log = root + "/.adds/kobrowse/logs/kobrowse_general.log";
     const QByteArray sleepLog = root + "/.adds/kobrowse/logs/kobrowse_sleep.log";
-    const QByteArray errorLog = root + "/.adds/kobrowse/logs/kobrowse_errors.log";
+    const QByteArray errorLog = root + "/.adds/kobrowse/crash-reports/kobrowse_errors.log";
     const QByteArray trash = root + "/.kobrowse_trash";
     KOBROWSE_ROOT = root.constData(); KOBROWSE_JSON = json.constData();
     KOBROWSE_HOME = home.constData(); KOBROWSE_LOG = log.constData(); KOBROWSE_SLEEP_LOG = sleepLog.constData();

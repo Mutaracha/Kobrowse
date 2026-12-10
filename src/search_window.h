@@ -772,7 +772,7 @@ private:
         BuiltinKeyboard::clearKeyRows(m_kbLay, m_btns);
 
         const int availW = qMax(240, this->width() - 24);
-        const int kh = qMax(24, qRound(height() * 0.069));
+        const int kh = BuiltinKeyboard::keyRowHeight(height());
         const int pad = qMax(2, qRound(availW * BuiltinKeyboard::PADDING_RATIO / BuiltinKeyboard::maxLayoutWidth(BuiltinKeyboard::KB[0])));
         m_lastKbWidth = availW;
         m_kh = kh;

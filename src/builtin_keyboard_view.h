@@ -5,6 +5,7 @@
 #include <QHBoxLayout>
 #include <QPainter>
 #include <QPainterPath>
+#include <QPalette>
 #include <QVariant>
 #include <QPushButton>
 #include <QStyle>
@@ -60,7 +61,7 @@ protected:
         if (!isIconRole(role)) return;
 
         const bool inverted = isDown() || property("locked").toBool();
-        const QColor ink = inverted ? QColor(Qt::white) : QColor(Qt::black);
+        const QColor ink = inverted || property("functionKey").toBool() ? QColor(Qt::white) : QColor(Qt::black);
 
         QPainter p(this);
         p.setRenderHint(QPainter::Antialiasing, false);
@@ -230,6 +231,31 @@ inline QString keyQss() {
     );
 }
 
+inline int keyRowHeight(int windowHeight) {
+    return qRound(qMax(24, qRound(windowHeight * 0.069)) * 0.9);
+}
+
+inline QVector<int> alignedKeyWidths(const QVector<KeyDef> &defs, int available, int gap) {
+    QVector<int> widths;
+    const double unit = keyboardRowUnit(defs, available, gap);
+    double boundary = 0;
+    int previous = 0;
+    for (const KeyDef &key : defs) {
+        boundary += key.stretch * unit;
+        const int next = qRound(boundary);
+        widths << (next - previous);
+        previous = next;
+    }
+    return widths;
+}
+
+inline QString rowKeyQss() {
+    return QString::fromLatin1(
+        "QPushButton{background:#fff;color:#000;border:0;border-radius:8px;padding:0;}"
+        "QPushButton[functionKey=\"true\"]{background:#555;color:#fff;}"
+        "QPushButton:pressed,QPushButton[locked=\"true\"]{background:#000;color:#fff;}");
+}
+
 inline void clearKeyRows(QVBoxLayout *layout, QVector<QPushButton *> &buttons) {
     while (QLayoutItem *item = layout->takeAt(0)) delete item;
     for (QPushButton *button : buttons) delete button;
@@ -241,26 +267,18 @@ inline void buildKeyRows(QWidget *box, QVBoxLayout *layout, QVector<QPushButton 
                          const QFont &keyFont, const QFont &functionFont,
                          QObject *owner, const std::function<void(QPushButton *)> &onClick) {
     const KbLayout &L = KB[index];
-    const double unit = double(availW) / maxLayoutWidth(L);
+    QPalette palette = box->palette();
+    palette.setColor(QPalette::Window, QColor(216, 216, 216));
+    box->setPalette(palette);
+    box->setAutoFillBackground(true);
     layout->setSpacing(pad);
     for (int r = -1; r < 4; ++r) {
         if (r < 0 && index != 2) continue;
         const QVector<KeyDef> &defs = r < 0 ? KB_DIGITS : L.keys[r];
         if (defs.isEmpty()) continue;
-        const double rowUnit = r == 3 ? keyboardRowUnit(defs, availW, pad) : unit;
-        QVector<int> widths;
-        int sumW = 0;
-        for (int i = 0; i < defs.size(); ++i) {
-            const int wi = qMax(8, qRound(defs.at(i).stretch * rowUnit));
-            widths << wi;
-            sumW += wi;
-        }
-        // Центрируем ряд в availW: отступ = зазор + свободное место пополам.
-        const int used = sumW + (defs.size() + 1) * pad;
-        const int side = pad + qMax(0, (availW - used) / 2);
-
+        const QVector<int> widths = alignedKeyWidths(defs, availW, pad);
         QHBoxLayout *row = new QHBoxLayout();
-        row->setContentsMargins(side, 0, side, 0);
+        row->setContentsMargins(pad, 0, pad, 0);
         row->setSpacing(pad);
         int outIdx = 0;
         for (int i = 0; i < defs.size(); ++i) {
@@ -278,7 +296,8 @@ inline void buildKeyRows(QWidget *box, QVBoxLayout *layout, QVector<QPushButton 
             b->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
             b->setFixedSize(widths.at(i), kh);
             b->setFocusPolicy(Qt::NoFocus);
-            b->setStyleSheet(keyQss());
+            b->setProperty("functionKey", d.role != "out" && d.role != "Digit");
+            b->setStyleSheet(rowKeyQss());
             b->setProperty("role", d.role);
             b->setProperty("row", r);
             if (!holdDigit.isEmpty()) b->setProperty("holdDigit", holdDigit);
