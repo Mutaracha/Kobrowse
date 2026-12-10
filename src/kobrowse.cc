@@ -2177,7 +2177,7 @@ private:
         const QStringList conflicts = PasteBatch::planDestinations(request);
         if (!conflicts.isEmpty()) {
             const QString text = QCoreApplication::translate("Browser", "Совпадения имён: %1. Сохранить под новыми именами?")
-                .arg(conflicts.size()) + u8("\n") + conflicts.mid(0, 4).join(u8("\n"));
+                .arg(conflicts.size()) + u8("\n") + QStringList(conflicts.mid(0, 4)).join(u8("\n"));
             m_pendingPaste = request;
             m_pendingDelete = ConfirmPasteConflicts;
             showConfirmation(text, QCoreApplication::translate("Browser", "Сохранить обе версии"));
