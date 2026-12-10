@@ -3620,9 +3620,10 @@ public:
         w.m_emptyTrashButton->click(); require(w.m_confirm->isVisible(), "empty trash asks for confirmation");
         w.findChild<QPushButton *>("confirmNo")->click(); require(QFileInfo(trashFixture).exists(), "cancel keeps trash");
         w.m_emptyTrashButton->click(); w.findChild<QPushButton *>("confirmYes")->click();
-        require(w.m_busy && w.m_workOverlay->isVisible(), "empty trash shows busy message");
+        require(w.m_busy && !w.m_workOverlay->isVisible(), "empty trash does not show a progress overlay");
         w.m_workTimer.stop(); QMetaObject::invokeMethod(&w.m_workTimer, "timeout", Qt::DirectConnection);
         require(!QFileInfo(trashFixture).exists(), "confirmed empty trash removes fixture");
+        require(w.m_footerNotice->text().contains(QString::fromUtf8("Удалено:")), "deletion result is reported in footer");
         w.m_trashButton->click(); QApplication::processEvents();
         require(w.m_path == w.m_root && !w.m_emptyTrashButton->isVisible(), "trash icon closes trash and returns to folder");
         {
