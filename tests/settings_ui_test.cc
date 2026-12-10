@@ -569,6 +569,12 @@ class SettingsUiTest {
         OPEN_BOOKS = savedMode; QFile::remove(path);
     }
     static void testShiftPaint() {
+        require(BuiltinKeyboard::hasLongAction(QString::fromLatin1("Sft")), "Shift participates in hold handling");
+        const int expected[2][3] = {{1, 0, 0}, {2, 2, 0}};
+        for (int held = 0; held < 2; ++held)
+            for (int state = 0; state < 3; ++state)
+                require(BuiltinKeyboard::shiftAfterPress(state, held != 0) == expected[held][state],
+                        "Only holding Shift can enable Caps Lock");
         BuiltinKeyboard::KeyButton key;
         key.resize(96, 96);
         key.setProperty("role", "Sft");

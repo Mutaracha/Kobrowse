@@ -736,7 +736,7 @@ private:
         m_host.traceAction(m_rename ? "name-input" : "search", "keyboard-key");
         const QString role = b->property("role").toString();
         if (role == "out") { onOutputChar(b->text() == "&&" ? QString::fromUtf8("&") : b->text()); return; }
-        if (role == "Sft") { m_shift = (m_shift + 1) % 3; updateKeys(); return; }
+        if (role == "Sft") { m_shift = BuiltinKeyboard::shiftAfterPress(m_shift, false); updateKeys(); return; }
         if (role == "Alt") { m_alt = (m_alt + 1) % 3; updateKeys(); return; }
         if (role == "Cmb") { m_combine = !m_combine; m_combineBuf.clear(); updateKeys(); return; }
         if (role == "Digit") { insertText(b->text()); return; }
@@ -756,6 +756,7 @@ private:
         const QString digit = b->property("holdDigit").toString();
         if (!digit.isEmpty()) { insertText(m_shift ? digit.toUpper() : digit); return; }
         const QString role = b->property("role").toString();
+        if (role == "Sft") { m_shift = BuiltinKeyboard::shiftAfterPress(m_shift, true); updateKeys(); return; }
         if (role == "Spc") { showLayoutMenu(); return; }
         if (role == "DB") { deleteWord(-1); return; }
         if (role == "DF") { deleteWord(1); return; }

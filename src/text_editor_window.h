@@ -762,7 +762,7 @@ private:
         m_host.traceAction("keyboard-key");
         const QString role = b->property("role").toString();
         if (role == QString::fromUtf8("out")) { onOutputChar(b->text() == "&&" ? QString::fromUtf8("&") : b->text()); return; }
-        if (role == QString::fromUtf8("Sft")) { m_shift = (m_shift + 1) % 3; updateFallbackKeys(); return; }
+        if (role == QString::fromUtf8("Sft")) { m_shift = BuiltinKeyboard::shiftAfterPress(m_shift, false); updateFallbackKeys(); return; }
         if (role == QString::fromUtf8("Alt")) { m_alt = (m_alt + 1) % 3; updateFallbackKeys(); return; }
         if (role == QString::fromUtf8("Cmb")) { m_combine = !m_combine; m_combineBuf.clear(); updateFallbackKeys(); return; }
         if (role == QString::fromUtf8("Digit")) { insertEditorText(b->text()); return; }
@@ -782,6 +782,7 @@ private:
         const QString digit = b->property("holdDigit").toString();
         if (!digit.isEmpty()) { insertEditorText(m_shift ? digit.toUpper() : digit); return; }
         const QString role = b->property("role").toString();
+        if (role == "Sft") { m_shift = BuiltinKeyboard::shiftAfterPress(m_shift, true); updateFallbackKeys(); return; }
         if (role == QString::fromUtf8("Spc")) {
             const int h = BuiltinKeyboard::KB.size() * (m_kh + 4) + 8;
             const int w = qMin(width() - 40, 700);

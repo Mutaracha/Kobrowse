@@ -29,8 +29,12 @@ inline QString roleLabel(const QString &role) {
     return role;
 }
 
+inline int shiftAfterPress(int state, bool held) {
+    return held ? (state == 2 ? 0 : 2) : (state == 0 ? 1 : 0);
+}
+
 inline bool hasLongAction(const QString &role) {
-    return role == "DB" || role == "DF" || role == "MB" || role == "MF";
+    return role == "Sft" || role == "DB" || role == "DF" || role == "MB" || role == "MF";
 }
 
 inline bool isIconRole(const QString &role) {
