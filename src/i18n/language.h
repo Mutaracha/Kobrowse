@@ -36,7 +36,7 @@ public:
             return false;
         }
         if (m_english) return true;
-        const QString catalogue = root + QStringLiteral("/.adds/kobrowse/kobrowse_en.qm");
+        const QString catalogue = root + QStringLiteral("/.adds/kobrowse/i18n/kobrowse_en.qm");
         if (!safeLocalPath(root, catalogue) || !QFileInfo(catalogue).isFile()) return false;
         auto *translator = new QTranslator(&app);
         if (translator->load(catalogue) && app.installTranslator(translator)) {

@@ -7,7 +7,7 @@ EXPECTED = {
     'usr/local/Kobo/imageformats/libkobrowse.so',
     'mnt/onboard/.adds/nm/kobrowse',
     'mnt/onboard/.adds/kobrowse/uninstall',
-    'mnt/onboard/.adds/kobrowse/kobrowse_en.qm',
+    'mnt/onboard/.adds/kobrowse/i18n/kobrowse_en.qm',
 }
 
 

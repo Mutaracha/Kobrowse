@@ -54,7 +54,7 @@ class PackageTest(unittest.TestCase):
         plugin = './usr/local/Kobo/imageformats/libkobrowse.so'
         menu = './mnt/onboard/.adds/nm/kobrowse'
         marker = './mnt/onboard/.adds/kobrowse/uninstall'
-        catalogue = './mnt/onboard/.adds/kobrowse/kobrowse_en.qm'
+        catalogue = './mnt/onboard/.adds/kobrowse/i18n/kobrowse_en.qm'
         old_license = './mnt/onboard/.adds/kobrowse/KOBALT-LICENSE.txt'
         cases = ('extra', 'fat_fixture', 'missing', 'missing_marker', 'empty_marker', 'legacy_license',
                  'duplicate', 'symlink', 'mode', 'owner', 'wrong_binary', 'wrong_arch', 'wrong_menu', 'missing_catalogue', 'invalid_catalogue')

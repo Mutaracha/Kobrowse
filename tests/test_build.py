@@ -52,7 +52,7 @@ class BuildTest(unittest.TestCase):
             'usr/local/Kobo/imageformats/libkobrowse.so': ARM_SO,
             'mnt/onboard/.adds/nm/kobrowse': b'touch /tmp/kobrowse.open',
             'mnt/onboard/.adds/kobrowse/uninstall': b'marker',
-            'mnt/onboard/.adds/kobrowse/kobrowse_en.qm': bytes.fromhex('3cb86418caef9c95cd211cbf60a1bddd') + b'fixture',
+            'mnt/onboard/.adds/kobrowse/i18n/kobrowse_en.qm': bytes.fromhex('3cb86418caef9c95cd211cbf60a1bddd') + b'fixture',
         }
         with tarfile.open(self.package, 'w:gz') as tar:
             for name, contents in files.items():

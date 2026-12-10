@@ -17,7 +17,8 @@ int main(int argc, char **argv) {
     require(work.isValid(), "scratch root");
     const QString dir = work.path() + "/.adds/kobrowse";
     require(QDir().mkpath(dir), "create app folder");
-    const QString qm = dir + "/kobrowse_en.qm";
+    require(QDir().mkpath(dir + "/i18n"), "create translation folder");
+    const QString qm = dir + "/i18n/kobrowse_en.qm";
     const QString nativeDir = work.path() + "/.kobo/Kobo";
     require(QDir().mkpath(nativeDir), "create Nickel config folder");
     int revision = 0;
