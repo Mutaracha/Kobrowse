@@ -12,13 +12,13 @@ public:
 
     bool requested() const { return m_requested; }
     bool pending() const { return m_pending; }
-    bool redirecting() const { return m_redirect.load(); }
-    bool routeEnabled() const { return m_redirect.load() || m_preparedRoute.load(); }
+    bool redirecting() const { return m_nativeConfirmed; }
+    bool routeEnabled() const { return m_route.load(); }
 
     void prepareStartup(bool enabled, bool usableDestination) {
         configure(enabled);
         // Nickel may already have screenshots on before FeatureSettings is ready.
-        m_preparedRoute.store(enabled && usableDestination);
+        m_route.store(enabled && usableDestination);
     }
 
     void configure(bool enabled) {
@@ -28,22 +28,22 @@ public:
         } else if (!enabled) {
             if (m_requested) m_pending = false;
             m_requested = false;
-            m_redirect.store(false);
-            m_preparedRoute.store(false);
+            m_nativeConfirmed = false;
+            m_route.store(false);
         }
     }
 
     void queue() {
         if (!m_requested) return;
         schedule();
-        m_redirect.store(false);
+        m_nativeConfirmed = false;
         // Do not drop boot routing on wake/USB requeue. The path hook
         // independently checks storage and suppresses routing during USB close.
     }
 
     void settingsApplied(bool applied) {
-        m_redirect.store(m_requested && applied);
-        if (m_requested && applied) m_preparedRoute.store(true);
+        m_nativeConfirmed = m_requested && applied;
+        if (m_requested && applied) m_route.store(true);
         m_pending = !applied;
         if (!applied) schedule();
     }
@@ -58,8 +58,8 @@ public:
         m_delay.restart();
         if (apply(m_requested)) {
             m_pending = false;
-            m_redirect.store(m_requested);
-            m_preparedRoute.store(m_requested);
+            m_nativeConfirmed = m_requested;
+            m_route.store(m_requested);
             return Result::Applied;
         }
         if (++m_attempts >= 8) {
@@ -79,7 +79,8 @@ private:
     bool m_requested = false, m_pending = false;
     int m_readyTicks = 0, m_attempts = 0;
     Clock m_delay;
-    std::atomic<bool> m_redirect{false}, m_preparedRoute{false};
+    bool m_nativeConfirmed = false;
+    std::atomic<bool> m_route{false};
 };
 
 #endif

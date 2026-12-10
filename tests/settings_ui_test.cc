@@ -2286,14 +2286,21 @@ class SettingsUiTest {
                 && w.m_workCancel->styleSheet().contains("background:black"),
                 "work overlay groups italic status text and distinct inverted cancel button inside a single card");
         require(w.m_workCancel->isVisible() && w.m_workCancel->isEnabled(), "cancel button is available immediately");
+        const QRect cardBefore = w.m_workCard->geometry();
+        const QRect buttonBefore = w.m_workCancel->geometry();
+        require(buttonBefore.bottom() < w.m_workCard->height() - 10, "cancel button has visible bottom padding");
         const QPoint cancelPoint = w.m_workCancel->mapTo(&w, w.m_workCancel->rect().center());
         touch(w, QEvent::TouchBegin, cancelPoint);
         require(w.m_busy, "touch during work does not reach the list");
         touch(w, QEvent::TouchEnd, cancelPoint);
         require(w.m_paste && w.m_paste->cancel()->requested(), "confirmed tap requests cancellation");
-        require(w.m_workCancel->text() == QString::fromUtf8("Останавливаю…")
-                && w.m_workText->text() == QString::fromUtf8("Останавливаю…"),
-                "cancel acknowledgement updates overlay concisely");
+        w.m_workCard->layout()->activate();
+        w.m_workOverlay->layout()->activate();
+        require(w.m_workCancel->text() == QString::fromUtf8("Отмена…")
+                && w.m_workText->text() == QString::fromUtf8("Копирование файлов…")
+                && !w.m_workCancel->isEnabled()
+                && w.m_workCard->geometry() == cardBefore && w.m_workCancel->geometry() == buttonBefore,
+                "cancellation preserves operation title and card and button geometry");
         finishWork(w);
         require(!w.m_workCancel->isVisible(), "cancel button disappears after the run");
         require(StandbyGuard::holders() == 0 && kobrowse_can_suspend(nullptr),
@@ -2494,14 +2501,21 @@ class SettingsUiTest {
                 "running zip creation holds StandbyGuard and denies automatic suspend");
         require(w.m_workCancel->isVisible() && w.m_workCancel->isEnabled(),
                 "zip creation exposes cancel button immediately");
+        const QRect cardBefore = w.m_workCard->geometry();
+        const QRect buttonBefore = w.m_workCancel->geometry();
+        require(buttonBefore.bottom() < w.m_workCard->height() - 10, "cancel button has visible bottom padding");
         const QPoint cancelPoint = w.m_workCancel->mapTo(&w, w.m_workCancel->rect().center());
         touch(w, QEvent::TouchBegin, cancelPoint);
         touch(w, QEvent::TouchEnd, cancelPoint);
         require(w.m_zip && w.m_zip->cancel()->requested(),
                 "tapping cancel requests cooperative cancellation of zip creation");
-        require(w.m_workCancel->text() == QString::fromUtf8("Останавливаю…")
-                && w.m_workText->text() == QString::fromUtf8("Останавливаю…"),
-                "zip cancel acknowledgement updates overlay concisely");
+        w.m_workCard->layout()->activate();
+        w.m_workOverlay->layout()->activate();
+        require(w.m_workCancel->text() == QString::fromUtf8("Отмена…")
+                && w.m_workText->text() == QString::fromUtf8("Создание архива…")
+                && !w.m_workCancel->isEnabled()
+                && w.m_workCard->geometry() == cardBefore && w.m_workCancel->geometry() == buttonBefore,
+                "cancellation preserves operation title and card and button geometry");
         finishWork(w);
         require(!w.m_workCancel->isVisible(), "zip cancel button hides after completion");
         require(StandbyGuard::holders() == 0 && kobrowse_can_suspend(nullptr),

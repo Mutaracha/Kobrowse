@@ -914,8 +914,8 @@ Original folder: </translation>
             <translation>Copying files…</translation>
         </message>
         <message>
-            <source>Останавливаю…</source>
-            <translation>Stopping…</translation>
+            <source>Отмена…</source>
+            <translation>Cancelling…</translation>
         </message>
         <message>
             <source>Устройство уходило в сон во время работы. Проверьте файлы.</source>

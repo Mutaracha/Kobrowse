@@ -1140,6 +1140,7 @@ public:
             "QPushButton#workCancel{background:black;color:white;border:2px solid black;border-radius:6px;padding:10px 28px;}"
             "QPushButton#workCancel:pressed{background:white;color:black;}"
             "QPushButton#workCancel:disabled{background:#eeeeee;color:#444444;border:2px solid #666666;}"));
+        m_workCancel->setFixedSize(m_workCancel->sizeHint().expandedTo(m_workCancel->minimumSize()));
         m_workCancel->hide();
         connect(m_workCancel, &QPushButton::clicked, [this]() { requestPasteCancel(); });
         cardLayout->addWidget(m_workText);
@@ -2183,13 +2184,22 @@ private:
         m_operationInfo->hide();
         m_paste = new PasteRunner(pasteRequest());
         connect(m_paste, &QThread::finished, this, [this]() { pasteFinished(); }, Qt::QueuedConnection);
-        m_workText->setText(QCoreApplication::translate("Browser", "Копирование файлов…"));
-        m_workCancel->setText(QCoreApplication::translate("Browser", "Отменить"));
-        m_workCancel->setEnabled(true); m_workCancel->setDown(false);
-        m_workCancel->setVisible(true);
-        m_workOverlay->setGeometry(rect());
-        m_workOverlay->show(); m_workOverlay->raise(); m_workOverlay->repaint();
+        showCancellableWork(QCoreApplication::translate("Browser", "Копирование файлов…"));
         m_paste->start();
+    }
+    void showCancellableWork(const QString &title) {
+        m_workText->setText(title);
+        m_workCancel->setText(QCoreApplication::translate("Browser", "Отменить"));
+        m_workCancel->setEnabled(true);
+        m_workCancel->setDown(false);
+        m_workCancel->show();
+        m_workOverlay->setGeometry(rect());
+        m_workOverlay->show();
+        m_workOverlay->raise();
+        // Settle the card with its visible button before the explicit E Ink paint.
+        m_workCard->layout()->activate();
+        m_workOverlay->layout()->activate();
+        m_workOverlay->repaint();
     }
     // Единственное действие отмены активного фонового потока (копирование,
     // создание ZIP или распаковка ZIP). Токен принадлежит запуску: касание от
@@ -2199,10 +2209,9 @@ private:
                            || (m_zip && m_zip->cancel()->request())
                            || (m_zipExtract && m_zipExtract->cancel()->request());
         if (!accepted) return false;
-        m_workCancel->setText(QCoreApplication::translate("Browser", "Останавливаю…"));
+        m_workCancel->setText(QCoreApplication::translate("Browser", "Отмена…"));
         m_workCancel->setEnabled(false); m_workCancel->setDown(false);
-        m_workText->setText(QCoreApplication::translate("Browser", "Останавливаю…"));
-        m_workOverlay->repaint();
+        m_workCancel->repaint();
         return true;
     }
     void pasteFinished() {
@@ -2284,12 +2293,7 @@ private:
         m_operationInfo->hide();
         m_zip = new ZipCreateRunner(req);
         connect(m_zip, &QThread::finished, this, [this]() { zipFinished(); }, Qt::QueuedConnection);
-        m_workText->setText(QCoreApplication::translate("Browser", "Создание архива…"));
-        m_workCancel->setText(QCoreApplication::translate("Browser", "Отменить"));
-        m_workCancel->setEnabled(true); m_workCancel->setDown(false);
-        m_workCancel->setVisible(true);
-        m_workOverlay->setGeometry(rect());
-        m_workOverlay->show(); m_workOverlay->raise(); m_workOverlay->repaint();
+        showCancellableWork(QCoreApplication::translate("Browser", "Создание архива…"));
         m_zip->start();
     }
     void zipFinished() {
@@ -2906,12 +2910,7 @@ private:
         m_operationInfo->hide();
         m_zipExtract = new ZipExtractRunner(req);
         connect(m_zipExtract, &QThread::finished, this, [this]() { zipExtractFinished(); }, Qt::QueuedConnection);
-        m_workText->setText(QCoreApplication::translate("Browser", "Распаковка архива…"));
-        m_workCancel->setText(QCoreApplication::translate("Browser", "Отменить"));
-        m_workCancel->setEnabled(true); m_workCancel->setDown(false);
-        m_workCancel->setVisible(true);
-        m_workOverlay->setGeometry(rect());
-        m_workOverlay->show(); m_workOverlay->raise(); m_workOverlay->repaint();
+        showCancellableWork(QCoreApplication::translate("Browser", "Распаковка архива…"));
         m_zipExtract->start();
     }
     void zipExtractFinished() {
@@ -4039,8 +4038,6 @@ static void restoreScreenshotPreferenceAtStartup() {
     const bool hook = g_originalScreenshotPath != nullptr;
     const bool folder = requested && screenshotFolderReady(u8(KOBROWSE_ROOT), false);
     screenshotRestore().prepareStartup(requested, hook && folder);
-    klog(u8("screenshot startup: config_read=%1 requested=%2 path_hook=%3 folder_ready=%4 route=%5")
-        .arg(readable).arg(requested).arg(hook).arg(folder).arg(screenshotRestore().routeEnabled()));
 }
 
 // Run on the first event-loop turn after shared-library construction.
@@ -4315,12 +4312,8 @@ static struct nh_info kobrowse_info = {
 // counter; Nickel checks existence and saves using the returned path.
 extern "C" __attribute__((visibility("default"))) QString kobrowse_screenshot_path(void *maker) {
     const QString original = g_originalScreenshotPath ? g_originalScreenshotPath(maker) : QString();
-    const bool usbClosing = g_usbClosingWindows.load();
-    const bool route = screenshotRestore().routeEnabled();
-    const QString destination = screenshotPathInFolder(original, u8(KOBROWSE_ROOT), !usbClosing && route);
-    if (!usbClosing && isGeneralLoggingEnabled())
-        klog(u8("screenshot hook: route=%1 redirected=%2").arg(route).arg(destination != original));
-    return destination;
+    return screenshotPathInFolder(original, u8(KOBROWSE_ROOT),
+                                  !g_usbClosingWindows.load() && screenshotRestore().routeEnabled());
 }
 
 static struct nh_hook kobrowse_hook[] = {
