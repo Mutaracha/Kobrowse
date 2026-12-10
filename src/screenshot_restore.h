@@ -13,12 +13,12 @@ public:
     bool requested() const { return m_requested; }
     bool pending() const { return m_pending; }
     bool redirecting() const { return m_redirect.load(); }
-    bool routeEnabled() const { return m_redirect.load() || m_startupRoute.load(); }
+    bool routeEnabled() const { return m_redirect.load() || m_preparedRoute.load(); }
 
     void prepareStartup(bool enabled, bool usableDestination) {
         configure(enabled);
         // Nickel may already have screenshots on before FeatureSettings is ready.
-        m_startupRoute.store(enabled && usableDestination && !m_redirect.load());
+        m_preparedRoute.store(enabled && usableDestination);
     }
 
     void configure(bool enabled) {
@@ -29,7 +29,7 @@ public:
             if (m_requested) m_pending = false;
             m_requested = false;
             m_redirect.store(false);
-            m_startupRoute.store(false);
+            m_preparedRoute.store(false);
         }
     }
 
@@ -37,12 +37,13 @@ public:
         if (!m_requested) return;
         schedule();
         m_redirect.store(false);
-        m_startupRoute.store(false);
+        // Do not drop boot routing on wake/USB requeue. The path hook
+        // independently checks storage and suppresses routing during USB close.
     }
 
     void settingsApplied(bool applied) {
-        m_startupRoute.store(false);
         m_redirect.store(m_requested && applied);
+        if (m_requested && applied) m_preparedRoute.store(true);
         m_pending = !applied;
         if (!applied) schedule();
     }
@@ -58,7 +59,7 @@ public:
         if (apply(m_requested)) {
             m_pending = false;
             m_redirect.store(m_requested);
-            m_startupRoute.store(false);
+            m_preparedRoute.store(m_requested);
             return Result::Applied;
         }
         if (++m_attempts >= 8) {
@@ -78,7 +79,7 @@ private:
     bool m_requested = false, m_pending = false;
     int m_readyTicks = 0, m_attempts = 0;
     Clock m_delay;
-    std::atomic<bool> m_redirect{false}, m_startupRoute{false};
+    std::atomic<bool> m_redirect{false}, m_preparedRoute{false};
 };
 
 #endif

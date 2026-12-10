@@ -49,7 +49,15 @@ static void testScreenshotRestore() {
     startup.configure(true);
     require(startup.routeEnabled(), "opening Kobrowse does not clear startup routing");
     startup.queue();
-    require(!startup.routeEnabled(), "USB recovery suspends early routing");
+    require(startup.routeEnabled(), "lifecycle requeue cannot discard prepared boot routing");
+    for (int attempt = 0; attempt < 8; ++attempt) {
+        FakeRestoreClock::now += 2000;
+        for (int tick = 0; tick < 3; ++tick)
+            startup.poll(true, [] { return false; }, [](bool) { return false; });
+        require(startup.routeEnabled(), "native retry failure does not disable archive of existing captures");
+    }
+    require(!startup.pending(), "native retries still stop after exhaustion");
+    startup.queue();
     startup.prepareStartup(true, false);
     require(!startup.routeEnabled() && startup.pending(), "unusable startup destination waits for recovery");
     startup.prepareStartup(true, true);

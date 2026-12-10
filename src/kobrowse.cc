@@ -4307,8 +4307,12 @@ static struct nh_info kobrowse_info = {
 // counter; Nickel checks existence and saves using the returned path.
 extern "C" __attribute__((visibility("default"))) QString kobrowse_screenshot_path(void *maker) {
     const QString original = g_originalScreenshotPath ? g_originalScreenshotPath(maker) : QString();
-    return screenshotPathInFolder(original, u8(KOBROWSE_ROOT),
-                                  !g_usbClosingWindows.load() && g_screenshotRestore.routeEnabled());
+    const bool usbClosing = g_usbClosingWindows.load();
+    const bool route = g_screenshotRestore.routeEnabled();
+    const QString destination = screenshotPathInFolder(original, u8(KOBROWSE_ROOT), !usbClosing && route);
+    if (!usbClosing && isGeneralLoggingEnabled())
+        klog(u8("screenshot hook: route=%1 redirected=%2").arg(route).arg(destination != original));
+    return destination;
 }
 
 static struct nh_hook kobrowse_hook[] = {
