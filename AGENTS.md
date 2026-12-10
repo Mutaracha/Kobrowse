@@ -52,7 +52,7 @@ the same change.
 - Run `bash tests/run-native-keyboard-tests.sh` and
   `bash tests/run-sleep-lifecycle-tests.sh` with Qt 5 for isolated mock Nickel
   keyboard and sleep lifecycle tests. These and ELF inspection cannot establish
-  ABI, e-ink handoff or device compatibility; see `doc/sleep-lifecycle.md`.
+  ABI, e-ink handoff or device compatibility; see `doc/reference/sleep-lifecycle.md`.
 - `libkobrowse.so` is generated; do not keep it in the repository. Never present
   an old binary as a new build. Do not blindly run `make clean`: NickelHook's
   standard rules can delete `KoboRoot.tgz` in the working directory.
