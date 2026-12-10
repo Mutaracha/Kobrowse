@@ -2822,7 +2822,7 @@ class SettingsUiTest {
         w.m_clipboard.replace(QStringList() << selected, w.m_clipboard.isCut());
         w.m_selection.add(selected);
         w.runMenuAction(BrowserMenu::ActDelete);
-        require(w.m_workText->text().contains(QString::fromUtf8("Удаление в корзину")), "trash deletion progress distinguished");
+        require(w.m_busy && !w.m_workOverlay->isVisible(), "moving to trash does not show a progress overlay");
         finishWork(w);
         const QStringList contents = QDir(w.m_trash).entryList(QDir::Files | QDir::NoDotAndDotDot);
         require(contents.size() == 1 && QRegExp("operation-selected_[0-9a-f]{5}\\.txt").exactMatch(contents.first()), "missing trash created and cryptographic tail stored");
@@ -2867,7 +2867,7 @@ class SettingsUiTest {
         require(QFileInfo(dir).isDir() && w.m_selection.isEmpty(), "cancelled deletion keeps data and deselects");
         w.m_selection.add(dir);  w.runMenuAction(BrowserMenu::ActDelete);
         w.findChild<QPushButton *>("confirmYes")->click();
-        require(w.m_workText->text().contains(QString::fromUtf8("Удаление файлов")), "permanent deletion progress distinguished");
+        require(w.m_busy && !w.m_workOverlay->isVisible(), "permanent deletion does not show a progress overlay");
         finishWork(w);
         require(!QFileInfo(dir).exists() && w.m_clipboard.isEmpty() && w.m_selection.isEmpty(), "delete removes stale clipboard descendants");
 
