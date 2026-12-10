@@ -2137,6 +2137,8 @@ private:
             m_workTimer.start(0);
             return;
         }
+        m_workCard->setMinimumWidth(qRound(380 * SCREEN_DPI / 300.0));
+        m_workCard->setMaximumWidth(QWIDGETSIZE_MAX);
         m_workCard->setMinimumHeight(0);
         m_workCard->setMaximumHeight(QWIDGETSIZE_MAX);
         m_workText->setText(text);
@@ -2195,14 +2197,19 @@ private:
         m_workCancel->setEnabled(true);
         m_workCancel->setDown(false);
         m_workCancel->show();
-        // A hidden button was previously omitted from the centered card's
-        // height calculation. Reserve both rows and margins explicitly.
+        // Size the compact card to the actual title, not a hypothetical wrap
+        // at the minimum width. Copy and ZIP use the same two-row layout.
         auto *cardLayout = static_cast<QVBoxLayout *>(m_workCard->layout());
         const QMargins margins = cardLayout->contentsMargins();
-        const int textHeight = qMax(m_workText->sizeHint().height(),
-            m_workText->heightForWidth(m_workCard->minimumWidth() - margins.left() - margins.right()));
-        m_workCard->setFixedHeight(margins.top() + textHeight + cardLayout->spacing()
-                                   + m_workCancel->height() + margins.bottom());
+        const int horizontalPadding = margins.left() + margins.right();
+        const int titleWidth = QFontMetrics(m_workText->font()).boundingRect(title).width() + 4;
+        const int minWidth = qMax(qRound(380 * SCREEN_DPI / 300.0), m_workCancel->width() + horizontalPadding);
+        const int cardWidth = qBound(minWidth, titleWidth + horizontalPadding,
+                                     qMax(minWidth, width() - horizontalPadding));
+        const int textHeight = qMax(QFontMetrics(m_workText->font()).height(),
+                                    m_workText->heightForWidth(cardWidth - horizontalPadding));
+        m_workCard->setFixedSize(cardWidth, margins.top() + textHeight + cardLayout->spacing()
+                                           + m_workCancel->height() + margins.bottom());
         m_workOverlay->setGeometry(rect());
         m_workOverlay->show();
         m_workOverlay->raise();

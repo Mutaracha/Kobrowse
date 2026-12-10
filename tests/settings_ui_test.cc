@@ -2289,6 +2289,12 @@ class SettingsUiTest {
         const QRect cardBefore = w.m_workCard->geometry();
         const QRect buttonBefore = w.m_workCancel->geometry();
         require(buttonBefore.bottom() < w.m_workCard->height() - 10, "cancel button has visible bottom padding");
+        const QLayout *progressLayout = w.m_workCard->layout();
+        const QMargins progressMargins = progressLayout->contentsMargins();
+        require(cardBefore.height() <= progressMargins.top() + progressMargins.bottom()
+                    + progressLayout->spacing() + buttonBefore.height()
+                    + QFontMetrics(w.m_workText->font()).lineSpacing() + 4,
+                "single-line progress title does not reserve a blank second line");
         const QPoint cancelPoint = w.m_workCancel->mapTo(&w, w.m_workCancel->rect().center());
         touch(w, QEvent::TouchBegin, cancelPoint);
         require(w.m_busy, "touch during work does not reach the list");
@@ -2504,6 +2510,12 @@ class SettingsUiTest {
         const QRect cardBefore = w.m_workCard->geometry();
         const QRect buttonBefore = w.m_workCancel->geometry();
         require(buttonBefore.bottom() < w.m_workCard->height() - 10, "cancel button has visible bottom padding");
+        const QLayout *progressLayout = w.m_workCard->layout();
+        const QMargins progressMargins = progressLayout->contentsMargins();
+        require(cardBefore.height() <= progressMargins.top() + progressMargins.bottom()
+                    + progressLayout->spacing() + buttonBefore.height()
+                    + QFontMetrics(w.m_workText->font()).lineSpacing() + 4,
+                "single-line progress title does not reserve a blank second line");
         const QPoint cancelPoint = w.m_workCancel->mapTo(&w, w.m_workCancel->rect().center());
         touch(w, QEvent::TouchBegin, cancelPoint);
         touch(w, QEvent::TouchEnd, cancelPoint);
