@@ -1094,7 +1094,7 @@ public:
         m_confirmText = confirmUi.text;
         m_confirmNo = confirmUi.noButton;
         m_confirmYes = confirmUi.yesButton;
-        connect(m_confirmYes, &QPushButton::clicked, [this]() { confirmDeletion(); }, false);
+        connect(m_confirmYes, &QPushButton::clicked, [this]() { confirmDeletion(); });
         connect(m_confirmNo, &QPushButton::clicked, [this]() {
             const int pending = m_pendingDelete;
             if (pending == 1) clearSelection();
