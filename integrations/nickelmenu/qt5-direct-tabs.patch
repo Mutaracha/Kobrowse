@@ -1,8 +1,8 @@
 diff --git a/src/nickelmenu.cc b/src/nickelmenu.cc
-index 470e263..32e1068 100644
+index 470e263..8f9d88a 100644
 --- a/src/nickelmenu.cc
 +++ b/src/nickelmenu.cc
-@@ -317,6 +317,61 @@ static void main_nav_button_configure(MainNavButton *btn, const char *label, con
+@@ -317,6 +317,63 @@ static void main_nav_button_configure(MainNavButton *btn, const char *label, con
      }
  }
 
@@ -57,14 +57,16 @@ index 470e263..32e1068 100644
 +                    QStringLiteral("No unique main menu item: %1").arg(QString::fromUtf8(target)));
 +            }
 +        });
-+        layout->addWidget(button);
++        // Match the stock NickelMenu tab: stretch the native hit area, not just
++        // the icon and label, across its share of the bottom bar.
++        layout->addWidget(button, 1);
 +    }
 +}
 +
  extern "C" __attribute__((visibility("default"))) void _nm_menu_hook2(MainNavView *_this, QWidget *parent) {
      NM_LOG("MainNavView::MainNavView(%p, %p)", _this, parent);
      MainNavView_MainNavView(_this, parent);
-@@ -335,7 +390,8 @@ extern "C" __attribute__((visibility("default"))) void _nm_menu_hook2(MainNavVie
+@@ -335,7 +392,8 @@ extern "C" __attribute__((visibility("default"))) void _nm_menu_hook2(MainNavVie
      NM_LOG("Default main menu has %d buttons", bl->count());
      for (int i = 0; i < bl->count(); ++i) {
          QWidget *widget = bl->itemAt(i)->widget();
@@ -74,7 +76,7 @@ index 470e263..32e1068 100644
 
          MainNavButton *btn = qobject_cast<MainNavButton*>(widget);
          if (!btn) {
-@@ -360,6 +416,8 @@ extern "C" __attribute__((visibility("default"))) void _nm_menu_hook2(MainNavVie
+@@ -360,6 +418,8 @@ extern "C" __attribute__((visibility("default"))) void _nm_menu_hook2(MainNavVie
          }
      }
 
