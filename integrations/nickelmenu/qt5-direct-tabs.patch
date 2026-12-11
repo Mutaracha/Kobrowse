@@ -19,10 +19,10 @@ index f5ad4b6..fb7ecc9 100644
          NM_ERR_RET(true, "field 2: expected val, got end of line");
 
 diff --git a/src/nickelmenu.cc b/src/nickelmenu.cc
-index 470e263..bb6d662 100644
+index 470e263..0b13537 100644
 --- a/src/nickelmenu.cc
 +++ b/src/nickelmenu.cc
-@@ -317,6 +317,89 @@ static void main_nav_button_configure(MainNavButton *btn, const char *label, con
+@@ -317,6 +317,87 @@ static void main_nav_button_configure(MainNavButton *btn, const char *label, con
      }
  }
 
@@ -58,9 +58,7 @@ index 470e263..bb6d662 100644
 +        const QByteArray enabled(config("enabled"));
 +        const QByteArray target(config("item"));
 +        if (enabled != "1") continue;
-+        QByteArray specification(config("action"));
-+        const bool kobrowseAlias = specification == "kobrowse";
-+        if (kobrowseAlias) specification = "cmd_spawn:quiet:touch /tmp/kobrowse.open";
++        const QByteArray specification(config("action"));
 +        const int colon = specification.indexOf(':');
 +        const QByteArray actionName = colon < 0 ? QByteArray() : specification.left(colon).trimmed();
 +        const QByteArray argument = colon < 0 ? QByteArray() : specification.mid(colon + 1).trimmed();
@@ -70,7 +68,7 @@ index 470e263..bb6d662 100644
 +            continue;
 +        }
 +        if (!action && (target.isEmpty() || !nm_direct_main_item(target))) continue;
-+        const QByteArray fallbackLabel = kobrowseAlias ? QByteArray("Kobrowse") : action ? actionName : target;
++        const QByteArray fallbackLabel = action ? actionName : target;
 +
 +        auto *button = reinterpret_cast<MainNavButton *>(calloc(1, 256));
 +        if (!button) return;
@@ -112,7 +110,7 @@ index 470e263..bb6d662 100644
  extern "C" __attribute__((visibility("default"))) void _nm_menu_hook2(MainNavView *_this, QWidget *parent) {
      NM_LOG("MainNavView::MainNavView(%p, %p)", _this, parent);
      MainNavView_MainNavView(_this, parent);
-@@ -335,7 +418,8 @@ extern "C" __attribute__((visibility("default"))) void _nm_menu_hook2(MainNavVie
+@@ -335,7 +416,8 @@ extern "C" __attribute__((visibility("default"))) void _nm_menu_hook2(MainNavVie
      NM_LOG("Default main menu has %d buttons", bl->count());
      for (int i = 0; i < bl->count(); ++i) {
          QWidget *widget = bl->itemAt(i)->widget();
@@ -122,7 +120,7 @@ index 470e263..bb6d662 100644
 
          MainNavButton *btn = qobject_cast<MainNavButton*>(widget);
          if (!btn) {
-@@ -360,6 +444,8 @@ extern "C" __attribute__((visibility("default"))) void _nm_menu_hook2(MainNavVie
+@@ -360,6 +442,8 @@ extern "C" __attribute__((visibility("default"))) void _nm_menu_hook2(MainNavVie
          }
      }
 
