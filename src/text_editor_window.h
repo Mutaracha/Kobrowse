@@ -12,6 +12,8 @@
 #include "text_document.h"
 #include "window_chrome.h"
 #include <QApplication>
+#include <QClipboard>
+#include <QMimeData>
 #include <QInputMethod>
 #include <QTouchEvent>
 #include <QUrl>
@@ -196,6 +198,42 @@ public:
         connect(m_editor->verticalScrollBar(), &QScrollBar::valueChanged, this, [this](int) { updatePagination(); });
         connect(m_editor->verticalScrollBar(), &QScrollBar::rangeChanged, this, [this](int, int) { updatePagination(); });
         lay->addWidget(m_editor, 1);
+
+        m_textActions = new QWidget(this);
+        auto *textActions = new QHBoxLayout(m_textActions);
+        textActions->setContentsMargins(0, 0, 0, 0);
+        textActions->setSpacing(qMax(4, m_host.settings().gap / 2));
+        const auto actionButton = [&](const QString &label, const char *name) {
+            auto *button = new QPushButton(label, m_textActions);
+            button->setObjectName(QString::fromLatin1(name));
+            button->setFocusPolicy(Qt::NoFocus);
+            button->setMinimumHeight(pillH);
+            button->setFont(fSmall);
+            button->setStyleSheet(QStringLiteral("QPushButton{border:2px solid black;background:white;color:black;padding:2px;}"
+                "QPushButton:checked,QPushButton:pressed{background:black;color:white;}"
+                "QPushButton:disabled{color:#777;border-color:#888;}"));
+            textActions->addWidget(button, 1);
+            return button;
+        };
+        m_selectText = actionButton(QCoreApplication::translate("TextEditor", "Выделить"), "textSelect");
+        m_selectText->setCheckable(true);
+        m_copyText = actionButton(QCoreApplication::translate("TextEditor", "Копировать"), "textCopy");
+        m_pasteText = actionButton(QCoreApplication::translate("TextEditor", "Вставить"), "textPaste");
+        m_undoText = actionButton(QCoreApplication::translate("TextEditor", "Отменить"), "textUndo");
+        connect(m_selectText, &QPushButton::toggled, this, [this](bool on) {
+            QTextCursor cursor = m_editor->textCursor();
+            cursor.clearSelection();
+            m_editor->setTextCursor(cursor);
+            if (on) showNotice(QCoreApplication::translate("TextEditor", "Коснитесь конца выделения"));
+        });
+        connect(m_copyText, &QPushButton::clicked, this, [this]() { m_editor->copy(); });
+        connect(m_pasteText, &QPushButton::clicked, this, [this]() { m_editor->paste(); });
+        connect(m_undoText, &QPushButton::clicked, this, [this]() { m_editor->undo(); });
+        connect(m_editor, &QTextEdit::selectionChanged, this, [this]() { updateTextActions(); });
+        connect(m_editor, &QTextEdit::undoAvailable, this, [this](bool) { updateTextActions(); });
+        connect(QApplication::clipboard(), &QClipboard::dataChanged, this, [this]() { updateTextActions(); });
+        m_textActions->hide();
+        lay->addWidget(m_textActions);
 
         m_notice = new FooterNotice(this);
         m_notice->setObjectName(QString::fromUtf8("textEditorNotice"));
@@ -477,6 +515,9 @@ public:
         m_editMode = enable;
         m_layoutMenu->hide();
         m_footer->setVisible(!m_editMode);
+        m_selectText->setChecked(false);
+        m_textActions->setVisible(m_editMode);
+        updateTextActions();
         if (profile) setupMs = phase.elapsed();
         if (m_editMode) {
             m_editor->setReadOnly(false);
@@ -774,6 +815,13 @@ private:
             enc += QStringLiteral(" (CR)");
         m_encodingLabel->setText(QCoreApplication::translate("TextEditor", "симв.: %1 · строк: %2 · %3")
                                  .arg(charCount).arg(lineCount).arg(enc));
+    }
+
+    void updateTextActions() {
+        m_copyText->setEnabled(m_editMode && m_editor->textCursor().hasSelection());
+        const QMimeData *clipboard = m_editMode ? QApplication::clipboard()->mimeData() : nullptr;
+        m_pasteText->setEnabled(clipboard && clipboard->hasText());
+        m_undoText->setEnabled(m_editMode && m_editor->document()->isUndoAvailable());
     }
 
     void updateHeaderAndFooter() {
@@ -1110,7 +1158,12 @@ private:
                     QPoint vp = m_editor->viewport()->mapFrom(this, p);
                     vp.setX(qBound(0, vp.x(), qMax(0, m_editor->viewport()->width() - 1)));
                     vp.setY(qBound(0, vp.y(), qMax(0, m_editor->viewport()->height() - 1)));
-                    m_editor->setTextCursor(m_editor->cursorForPosition(vp));
+                    const QTextCursor target = m_editor->cursorForPosition(vp);
+                    if (m_selectText->isChecked()) {
+                        QTextCursor selection = m_editor->textCursor();
+                        selection.setPosition(target.position(), QTextCursor::KeepAnchor);
+                        m_editor->setTextCursor(selection);
+                    } else m_editor->setTextCursor(target);
                     m_editor->setFocus(Qt::OtherFocusReason);
                     m_editor->ensureWholeCursorLineVisible();
                     m_editor->viewport()->update();
@@ -1167,6 +1220,8 @@ private:
     QPushButton *m_editBtn = nullptr;
     QPushButton *m_saveBtn = nullptr;
     CodeTextEdit *m_editor = nullptr;
+    QWidget *m_textActions = nullptr;
+    QPushButton *m_selectText = nullptr, *m_copyText = nullptr, *m_pasteText = nullptr, *m_undoText = nullptr;
     FooterNotice *m_notice = nullptr;
     QWidget *m_footer = nullptr;
     ChromeControl *m_prevPage = nullptr;

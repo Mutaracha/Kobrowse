@@ -1658,6 +1658,26 @@ Completed: </translation>
     <context>
         <name>TextEditor</name>
         <message>
+            <source>Выделить</source>
+            <translation>Select</translation>
+        </message>
+        <message>
+            <source>Копировать</source>
+            <translation>Copy</translation>
+        </message>
+        <message>
+            <source>Вставить</source>
+            <translation>Paste</translation>
+        </message>
+        <message>
+            <source>Отменить</source>
+            <translation>Undo</translation>
+        </message>
+        <message>
+            <source>Коснитесь конца выделения</source>
+            <translation>Tap the end of the selection</translation>
+        </message>
+        <message>
             <source>Файл изменился вне редактора. Сохранить правки отдельной копией?</source>
             <translation>File changed outside the editor. Save edits as a copy?</translation>
         </message>

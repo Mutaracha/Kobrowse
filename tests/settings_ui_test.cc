@@ -877,6 +877,31 @@ class SettingsUiTest {
                 "editor profile records the open and edit phases and only the first paint of each");
         require(count(QStringLiteral(" id=%1 ").arg(editor.profileId())) == records.size(),
                 "editor profile groups all phases under one id");
+        require(editor.m_textActions->isVisible() && !editor.m_copyText->isEnabled()
+                && !editor.m_undoText->isEnabled(), "editor starts with no selection or undo history");
+        QTextCursor start(editor.m_editor->document());
+        editor.m_editor->setTextCursor(start);
+        editor.m_selectText->click();
+        QTextCursor end = start;
+        end.setPosition(7);
+        QApplication::processEvents();
+        const QPoint tap = editor.m_editor->viewport()->mapToGlobal(editor.m_editor->cursorRect(end).center());
+        dispatchTouch(editor.m_editor->viewport(), QEvent::TouchBegin, tap);
+        dispatchTouch(editor.m_editor->viewport(), QEvent::TouchEnd, tap);
+        require(editor.m_editor->textCursor().selectedText() == "profile" && editor.m_copyText->isEnabled(),
+                "edit selection extends to tapped character");
+        editor.m_copyText->click();
+        require(QApplication::clipboard()->text() == "profile", "copy writes selected plain text to clipboard");
+        QApplication::clipboard()->setText(QStringLiteral("changed"));
+        editor.m_pasteText->click();
+        require(editor.m_editor->toPlainText() == "changed\nfixture" && editor.m_undoText->isEnabled()
+                && editor.m_dirty, "paste replaces selection and enables undo");
+        editor.m_undoText->click();
+        require(editor.m_editor->toPlainText() == doc.text && !editor.m_dirty,
+                "undo restores original text and clears dirty marker");
+        editor.setEditMode(false);
+        require(!editor.m_textActions->isVisible() && !editor.m_selectText->isChecked(),
+                "view mode hides editing tools and exits selection mode");
     }
 
     static void testTextEditorAndCreateTextFile() {
