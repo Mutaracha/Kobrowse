@@ -24,7 +24,7 @@ public:
     };
 
     explicit CodeTextEdit(QWidget *parent, double dpi) : QTextEdit(parent), m_dpi(dpi) {
-        document()->setDocumentMargin(0);
+        document()->setDocumentMargin(qMax(7, qRound(9 * m_dpi / 300.0)));
         m_gutter = new GutterWidget(this);
         m_gutter->setObjectName(QStringLiteral("textEditorGutter"));
         preferPartialEink(m_gutter);
@@ -79,7 +79,7 @@ public:
     }
 
     QVector<VisualLineSpan> collectVisualLines(int stopAfterY = -1) const {
-        if (!m_editMode && m_cachedWidth == viewport()->width() && !m_viewLines.isEmpty()) {
+        if (m_cachedWidth == viewport()->width() && !m_viewLines.isEmpty()) {
             if (stopAfterY < 0) return m_viewLines;
             const auto end = std::upper_bound(m_viewLines.constBegin(), m_viewLines.constEnd(), stopAfterY,
                 [](int y, const VisualLineSpan &line) { return y < line.top; });
@@ -145,6 +145,7 @@ public:
     }
 
     void setPaginationProfiling(bool enabled) { m_profilePagination = enabled; }
+    int layoutPasses() const { return m_layoutPasses; }
     qint64 qtLayoutMs() const { return m_qtLayoutMs; }
     qint64 lineScanMs() const { return m_lineScanMs; }
 
@@ -152,14 +153,13 @@ public:
         if (m_updatingLayout) return;
         m_updatingLayout = true;
         m_editMode = editMode;
-        const int editInset = editMode ? qMax(7, qRound(9 * m_dpi / 300.0)) : 0;
-        if (qRound(document()->documentMargin()) != editInset)
-            document()->setDocumentMargin(editInset);
         updateGutterMetrics();
 
         if (editMode || !isVisible() || viewport()->width() < 120 || viewport()->height() < 60) {
-            m_cachedWidth = -1;
-            m_viewLines.clear();
+            // The keyboard changes height, not the document's wrapping width.
+            // Retain the line cache; contentsChanged and width/font/wrap changes
+            // invalidate it independently of the current mode.
+            m_cachedHeight = -1;
             m_pageOffsets.clear();
             m_pageOffsets << 0;
             m_updatingLayout = false;
@@ -172,6 +172,7 @@ public:
         const int vpH = viewport()->height();
         const QFont docFont = document()->defaultFont();
         if (m_cachedWidth != vpW || m_cachedFont != docFont || m_cachedWrap != wordWrapMode()) {
+            ++m_layoutPasses;
             QElapsedTimer phase;
             if (m_profilePagination) phase.start();
             const bool wasBlocked = document()->blockSignals(true);
@@ -447,6 +448,7 @@ private:
     QFont m_cachedFont;
     QTextOption::WrapMode m_cachedWrap = QTextOption::NoWrap;
     bool m_showLineNumbers = true;
+    int m_layoutPasses = 0;
     bool m_editMode = false;
     bool m_updatingLayout = false;
     bool m_snappingScroll = false;

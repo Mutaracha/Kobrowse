@@ -1126,7 +1126,12 @@ public:
             m_confirm->hide(); m_pickerShade->hide();
             m_pendingDelete = 0; m_confirmSetting = -1;
             m_pendingZip.clear(); m_pendingBookConfirmation.clear();
+            PasteRequest paste = m_pendingPaste;
             m_pendingPaste = PasteRequest();
+            if (pending == ConfirmPasteConflicts && paste.cut && paste.conflicts.size() < paste.sources.size()) {
+                paste.skipConflicts = true;
+                launchPaste(paste);
+            }
             if (pending == 11) {
                 m_booksModified = false;
                 m_openHideImages = HIDE_KOBO_IMAGES;
@@ -2188,7 +2193,10 @@ private:
                 .arg(conflicts.size()) + u8("\n") + QStringList(conflicts.mid(0, 4)).join(u8("\n"));
             m_pendingPaste = request;
             m_pendingDelete = ConfirmPasteConflicts;
-            showConfirmation(text, QCoreApplication::translate("Browser", "Сохранить обе версии"));
+            const bool canSkip = request.cut && request.conflicts.size() < request.sources.size();
+            showConfirmation(text, QCoreApplication::translate("Browser", "Сохранить обе версии"),
+                canSkip ? QCoreApplication::translate("Browser", "Пропустить совпадения")
+                        : QCoreApplication::translate("Browser", "Отмена"));
             return;
         }
         launchPaste(request);

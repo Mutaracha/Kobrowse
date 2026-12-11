@@ -5,10 +5,16 @@ on:
     paths-ignore:
       - "**/*.md"
       - "doc/**"
+      - "integrations/nickelmenu/**"
+      - "scripts/build-nickelmenu-qt5.sh"
+      - ".github/workflows/nickelmenu-qt5.yml"
   pull_request:
     paths-ignore:
       - "**/*.md"
       - "doc/**"
+      - "integrations/nickelmenu/**"
+      - "scripts/build-nickelmenu-qt5.sh"
+      - ".github/workflows/nickelmenu-qt5.yml"
   workflow_dispatch:
 
 permissions:

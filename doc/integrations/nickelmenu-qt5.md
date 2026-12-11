@@ -41,3 +41,5 @@ experimental:menu_main_15505_direct_1_icon:/mnt/onboard/.adds/nm/.brow.png
 Сборка: `bash scripts/build-nickelmenu-qt5.sh` (Docker и доступ к образу kobuild). Скрипт применяет патч к закреплённому коммиту v1.1 и проверяет состав архива, ARM hard-float и зависимости Qt 5. Для возврата установите штатный пакет NickelMenu v1.1 для Qt 5.
 
 В сборку перенесено [исправление KFMon IPC из pgaskin/NickelMenu (`bc799eb`)](https://github.com/pgaskin/NickelMenu/commit/bc799ebe95a413a4857aa97a88e2b16557e6427f). Оно уже есть в релизах форка v1.2, v1.4 и v1.5, но не в базовом v1.1. Код для Qt 6 не переносился.
+
+На Kobo подтверждены прямой запуск «Файлы», сохранение меню «Опции» и равномерное размещение четырёх кнопок после исправления растяжения (`b3843a4`).

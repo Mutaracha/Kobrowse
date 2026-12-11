@@ -462,6 +462,7 @@ public:
             if (enable) { m_editClock = phase; m_editPaintPending = true; }
             else { m_editClock.invalidate(); m_editPaintPending = false; }
         }
+        const int beforeLayout = m_editor->layoutPasses();
         qint64 setupMs = 0, cursorMs = 0, keyboardMs = 0, relayoutMs = 0;
         // Raw view and editor share character offsets, including wrapped lines.
         const int sourceAnchor = m_editor->lineNumbersVisible()
@@ -474,12 +475,11 @@ public:
         m_host.traceAction(enable ? "edit-mode" : "view-mode");
         m_editMode = enable;
         m_layoutMenu->hide();
-        applyDocumentFont();
         m_footer->setVisible(!m_editMode);
         if (profile) setupMs = phase.elapsed();
         if (m_editMode) {
             m_editor->setReadOnly(false);
-            refreshDocumentContent(false);
+            refreshDocumentContent(false, true);
             if (profile) phase.restart();
             QTextCursor cur = m_editor->textCursor();
             cur.setPosition(qBound(0, sourceAnchor, m_editor->document()->characterCount() - 1));
@@ -501,7 +501,7 @@ public:
             if (m_isMarkdown) m_renderMarkdown = false;
             updateHeaderAndFooter();
             layout()->activate();
-            refreshDocumentContent(false);
+            refreshDocumentContent(false, true);
             m_editor->goToPageContainingPosition(editedPosition);
         }
         updateHeaderAndFooter();
@@ -511,6 +511,10 @@ public:
             queueProfile(QStringLiteral("edit transition: setup_ms=%1 prepare_ms=%2 paginate_ms=%3 cursor_ms=%4 keyboard_ms=%5 relayout_ms=%6 finish_ms=%7 total_ms=%8")
                 .arg(setupMs).arg(m_prepareMs).arg(m_documentPaginateMs).arg(cursorMs)
                 .arg(keyboardMs).arg(relayoutMs).arg(phase.elapsed()).arg(totalMs));
+        } else if (profile && !enable) {
+            queueProfile(QStringLiteral("view transition: total_ms=%1 prepare_ms=%2 paginate_ms=%3 layout_passes=%4")
+                .arg(phase.elapsed() + setupMs)
+                .arg(m_prepareMs).arg(m_documentPaginateMs).arg(m_editor->layoutPasses() - beforeLayout));
         }
     }
 
@@ -691,7 +695,7 @@ private:
         });
     }
 
-    void refreshDocumentContent(bool keepScrollRatio) {
+    void refreshDocumentContent(bool keepScrollRatio, bool keepSource = false) {
         QElapsedTimer phase;
         if (m_profileId) phase.start();
         const int prevPage = m_editor ? m_editor->currentPageIndex() : 0;
@@ -699,9 +703,9 @@ private:
         const bool renderedMd = (!m_editMode && m_isMarkdown && m_renderMarkdown);
         m_syncingEditor = true;
         m_editor->setLineNumbersVisible(!renderedMd);
-        m_editor->setWordWrapMode(hasLongUnbrokenRun(m_rawText)
-            ? QTextOption::WrapAnywhere
-            : QTextOption::WrapAtWordBoundaryOrAnywhere);
+        const auto wrap = hasLongUnbrokenRun(m_rawText)
+            ? QTextOption::WrapAnywhere : QTextOption::WrapAtWordBoundaryOrAnywhere;
+        if (m_editor->wordWrapMode() != wrap) m_editor->setWordWrapMode(wrap);
         if (renderedMd) {
             const int markerSize = qMax(8, m_editor->fontMetrics().xHeight());
             m_editor->setHtml(renderMarkdownToHtml(m_rawText, markerSize));
@@ -725,9 +729,10 @@ private:
                 doc->addResource(QTextDocument::ImageResource, QUrl(QString::fromUtf8("kobrowse-md:") + kind), image);
             }
             doc->markContentsDirty(0, doc->characterCount());
-        } else {
+        } else if (!keepSource || !m_documentIsSource) {
             m_editor->setPlainText(m_rawText);
         }
+        m_documentIsSource = !renderedMd;
         m_syncingEditor = false;
         if (m_profileId) m_prepareMs = phase.restart();
         m_editor->rebuildPagination(m_editMode);
@@ -1137,6 +1142,7 @@ private:
     bool m_startInEditMode = false;
     bool m_editMode = false;
     bool m_dirty = false;
+    bool m_documentIsSource = false;
     bool m_syncingEditor = false;
     bool m_nativeActive = false;
     std::function<void()> m_onSaved;

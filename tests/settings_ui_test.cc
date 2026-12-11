@@ -1205,6 +1205,7 @@ class SettingsUiTest {
             require(ce->currentPageIndex() == 1 && !g_editor->m_confirm->isVisible(), "editor jumps to requested page");
             const int anchor = ce->cursorForPosition(QPoint(0, 2)).position();
             require(anchor > 0, "page two starts after the beginning of the source");
+            const int layoutPasses = ce->layoutPasses();
             g_editor->setEditMode(true);
             QApplication::processEvents();
             require(ce->textCursor().position() == anchor && ce->cursorRect().intersects(ce->viewport()->rect()),
@@ -1221,6 +1222,7 @@ class SettingsUiTest {
             ce->setTextCursor(atEnd);
             g_editor->setEditMode(false);
             QApplication::processEvents();
+            require(ce->layoutPasses() == layoutPasses, "unchanged source reuses the viewer layout across edit mode");
             QTextCursor viewPosition(ce->document());
             viewPosition.setPosition(position);
             const int y = ce->cursorRect(viewPosition).top();
@@ -2343,6 +2345,32 @@ class SettingsUiTest {
         require(QDir().rmdir(destination) && QDir().rmdir(w.m_trash),
                 "remove legacy restore picker fixtures");
         w.clearSelection(); w.m_trashReturn.clear(); w.m_path = w.m_root; w.load();
+    }
+
+    static void testSkipMoveConflicts(KobrowseWindow &w) {
+        const QString source = w.m_root + "/move-source";
+        const QString target = w.m_root + "/move-target";
+        require(QDir().mkpath(source) && QDir().mkpath(target), "move conflict fixture directories");
+        for (const QString &path : {source + "/same.txt", source + "/free.txt", target + "/same.txt"}) {
+            QFile file(path);
+            require(file.open(QIODevice::WriteOnly) && file.write(path.toUtf8()) > 0, "write move fixture");
+        }
+        w.m_path = target; w.load();
+        w.m_clipboard.replace(QStringList() << source + "/same.txt" << source + "/free.txt", true);
+        w.startPaste();
+        require(w.m_pendingDelete == ConfirmPasteConflicts && w.m_confirm->isVisible(), "mixed move asks how to resolve conflicts");
+        w.m_confirmNo->click();
+        QFile existing(target + "/same.txt");
+        require(existing.open(QIODevice::ReadOnly) && existing.readAll() == (target + "/same.txt").toUtf8()
+                && !QFileInfo::exists(target + "/same (1).txt")
+                && QFileInfo::exists(target + "/free.txt") && !QFileInfo::exists(source + "/free.txt")
+                && QFileInfo::exists(source + "/same.txt") && w.m_clipboard.isCut()
+                && w.m_clipboard.paths() == (QStringList() << source + "/same.txt"),
+                "skipping conflicts moves the clear file and retains only the conflict in the cut clipboard");
+        existing.close();
+        require(QDir(source).removeRecursively() && QDir(target).removeRecursively(), "remove move fixtures");
+        w.m_clipboard.replace(QStringList(), false);
+        w.m_path = w.m_root; w.load();
     }
 
     static void slowChunkHook(OperationCancel *, qint64) { QThread::msleep(60); }
@@ -3516,7 +3544,7 @@ public:
                 "closing rename cancels selection without changing file");
         QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
         require(cancelledForm.isNull(), "cancelled form destroyed"); QFile::remove(renamePath);
-        testFolderIcons(w); testRowSeparators(w); testNames(w); testPathLabel(w); testFooter(w); testOperationDetails(w); testCancellablePaste(w); testUsbStopsPaste(); testSleepStopsPaste(); testPasteAfterUsbClosure(); testCancellableZipCreate(w); testUsbStopsZipCreate(); testSleepStopsZipCreate(); testCancellableZipExtract(w); testLifecycleStopsZipExtract(false); testLifecycleStopsZipExtract(true); testTouchFeedback(w);
+        testFolderIcons(w); testRowSeparators(w); testNames(w); testPathLabel(w); testFooter(w); testOperationDetails(w); testSkipMoveConflicts(w); testCancellablePaste(w); testUsbStopsPaste(); testSleepStopsPaste(); testPasteAfterUsbClosure(); testCancellableZipCreate(w); testUsbStopsZipCreate(); testSleepStopsZipCreate(); testCancellableZipExtract(w); testLifecycleStopsZipExtract(false); testLifecycleStopsZipExtract(true); testTouchFeedback(w);
         require(w.m_sortButtons.size() == 3 && w.m_sortButtons[0]->text().contains(QString::fromUtf8("↑")), "default sort header");
         const QPoint sortTap = w.m_sortButtons[1]->mapTo(&w, w.m_sortButtons[1]->rect().center());
         touch(w, QEvent::TouchBegin, sortTap); touch(w, QEvent::TouchEnd, sortTap); QApplication::processEvents();

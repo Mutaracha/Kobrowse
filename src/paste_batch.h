@@ -18,6 +18,8 @@ struct PasteRequest {
     QString directory;   // папка назначения
     QStringList sources; // выбранные элементы в порядке копирования
     QStringList destinations; // snapshot: one exact destination per source
+    QSet<int> conflicts; // entries requiring a numbered destination
+    bool skipConflicts = false;
     bool cut;
     bool allowAdds;
     bool allowKobo;
@@ -53,6 +55,7 @@ inline QStringList planDestinations(PasteRequest &request) {
     QStringList conflicts;
     QSet<QString> reserved;
     request.destinations.clear();
+    request.conflicts.clear();
     const QDir directory(request.directory);
     for (const QString &source : request.sources) {
         const QFileInfo info(source);
@@ -72,8 +75,10 @@ inline QStringList planDestinations(PasteRequest &request) {
         }
         reserved.insert(candidate.toCaseFolded());
         request.destinations << directory.filePath(candidate);
-        if (candidate != name)
+        if (candidate != name) {
+            request.conflicts.insert(request.destinations.size() - 1);
             conflicts << QString::fromUtf8("%1 → %2").arg(name, candidate);
+        }
     }
     return conflicts;
 }
@@ -101,6 +106,10 @@ inline PasteOutcome runPaste(PasteRequest request, OperationCancel *cancel) {
             out.cancelled = true;
             out.remaining << request.sources.mid(i);
             break;
+        }
+        if (request.skipConflicts && request.conflicts.contains(i)) {
+            out.remaining << source;
+            continue;
         }
         QString error;
         const QFileInfo info(source);
