@@ -50,6 +50,22 @@ class ExtractTest(unittest.TestCase):
         self.run_extract(zip_bytes([('../escape', b'x')]), mode='preview', good=False)
         self.assertFalse(self.stages())
 
+    def test_selective_extraction_checks_all_payloads_and_publishes_only_selected(self):
+        data = zip_bytes([('nested/keep.txt', b'keep'), ('nested/omit.txt', b'omit'), ('outside', b'outside')])
+        bad = bytearray(data)
+        second = bad.index(b'PK\x03\x04', 4)
+        bad[second + 30 + len('nested/omit.txt')] ^= 0xff
+        self.run_extract(bytes(bad), mode='select', good=False)
+        self.assertFalse((self.root / 'nested').exists())
+        self.assertFalse(self.stages())
+        self.run_extract(zip_bytes([('other', b'changed')]), mode='select', good=False)
+        (self.root / 'nested').mkdir()
+        self.run_extract(data, mode='select')
+        self.assertEqual((self.root / 'nested_1/keep.txt').read_bytes(), b'keep')
+        self.assertEqual(sorted(p.name for p in (self.root / 'nested_1').iterdir()), ['keep.txt'])
+        self.assertFalse((self.root / 'outside').exists())
+        self.assertFalse(self.stages())
+
     def test_extract_preserves_existing_and_renames_only_top_level(self):
         prior = self.root / 'Книги'
         prior.mkdir()

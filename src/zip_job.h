@@ -67,6 +67,8 @@ struct ZipExtractRequest {
     const ZipExtractHooks *hooks;
     ZipExtractChunkHook chunkHook;
     bool previewOnly = false;
+    bool selective = false;
+    QSet<QString> selected;
     ZipExtractRequest() : allowAdds(false), allowKobo(false), hooks(nullptr) {}
 };
 

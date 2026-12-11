@@ -100,14 +100,14 @@ public:
           directoryOffset_(0), directoryBytes_(0), endRecordOffset_(0), entryCount_(0),
           expandedBytes_(0) {}
 
-    bool run(ZipContents *contents = nullptr) {
+    bool run(ZipContents *contents = nullptr, const QSet<QString> *selected = nullptr) {
         error_.clear();
         if (cancelled()) return false;
         if (!prepareSource()) return false;
         if (!readEndRecord()) return false;
         if (!readDirectory()) return false;
         if (!readLocalRecords()) return false;
-        if (!contents && !verifyEntryBodies()) return false;
+        if (!contents && !verifyEntryBodies(selected)) return false;
         if (!verifySourceUnchanged()) return false;
         if (contents) {
             contents->entries.reserve(entries_.size());
@@ -360,18 +360,31 @@ private:
         return true;
     }
 
-    bool verifyEntryBodies() {
-        if (sink_ && !sink_->beginArchive(expandedBytes_, entries_.size(), error_)) return false;
-        for (int index = 0; index < entries_.size(); ++index) {
+    bool verifyEntryBodies(const QSet<QString> *selected) {
+        quint64 bytes = expandedBytes_;
+        int count = entries_.size();
+        if (selected) {
+            bytes = 0; count = 0;
+            for (const auto &entry : entries_) {
+                if (cancelled()) return false;
+                if (selected->contains(QString::fromUtf8(entry.rawName))) {
+                    bytes += entry.plainBytes; ++count;
+                }
+            }
+            if (!count || count != selected->size())
+                return reject(error_, QCoreApplication::translate("Zip", "Выбранные записи ZIP недоступны"));
+        }
+        if (sink_ && !sink_->beginArchive(bytes, count, error_)) return false;
+        for (const auto &entry : entries_) {
             if (cancelled()) return false;
-            const ZipEntry &entry = entries_.at(index);
-            const QString name = QString::fromUtf8(entry.rawName.constData(), entry.rawName.size());
-            if (sink_ && !sink_->begin(name, entry.directory, error_)) return false;
-            if (!streamAndCheck(entry)) {
+            const QString name = QString::fromUtf8(entry.rawName);
+            ZipSink *output = (!selected || selected->contains(name)) ? sink_ : nullptr;
+            if (output && !output->begin(name, entry.directory, error_)) return false;
+            if (!streamAndCheck(entry, output)) {
                 if (error_.isEmpty()) error_ = QCoreApplication::translate("Zip", "Повреждённые данные или CRC ZIP");
                 return false;
             }
-            if (sink_ && !sink_->end(error_)) return false;
+            if (output && !output->end(error_)) return false;
         }
         return true;
     }
@@ -387,7 +400,7 @@ private:
         return true;
     }
 
-    bool streamAndCheck(const ZipEntry &entry) {
+    bool streamAndCheck(const ZipEntry &entry, ZipSink *output) {
         if (!source_.seek(entry.dataOffset)) return false;
         quint64 packedRemaining = entry.packedBytes;
         quint64 plainProduced = 0;
@@ -402,7 +415,7 @@ private:
                 const int block = int(qMin<quint64>(packedRemaining, kTransferBlockBytes));
                 if (!readPayloadBlock(compressed, block)) return false;
                 checksum = crc32(checksum, reinterpret_cast<const Bytef *>(compressed), uInt(block));
-                if (sink_ && !sink_->write(compressed, block, error_)) return false;
+                if (output && !output->write(compressed, block, error_)) return false;
                 packedRemaining -= quint64(block);
                 plainProduced += quint64(block);
             }
@@ -438,7 +451,7 @@ private:
             if (quint64(produced) > quint64(entry.plainBytes) - plainProduced) return false;
             plainProduced += quint64(produced);
             checksum = crc32(checksum, reinterpret_cast<const Bytef *>(expanded), uInt(produced));
-            if (produced && sink_ && !sink_->write(expanded, produced, error_)) return false;
+            if (produced && output && !output->write(expanded, produced, error_)) return false;
 
             if (code == Z_STREAM_END) finished = true;
             else if (code != Z_OK || (produced == 0 && inputBefore == stream->avail_in)) return false;
@@ -469,9 +482,9 @@ private:
 }
 
 bool processZipArchive(QIODevice &source, QString &error, ZipSink *sink,
-                       OperationCancel *cancel) {
+                       OperationCancel *cancel, const QSet<QString> *selected) {
     ZipArchiveInspector inspection(source, error, sink, cancel);
-    return inspection.run();
+    return inspection.run(nullptr, selected);
 }
 
 bool listZipArchive(QIODevice &source, ZipContents &contents, QString &error, OperationCancel *cancel) {

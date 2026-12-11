@@ -3167,8 +3167,8 @@ class SettingsUiTest {
         QTreeWidgetItem item; item.setData(0, ROLE_PATH, archive); item.setData(0, ROLE_DIR, false);
         w.onItem(&item);
         finishWork(w);
-        require(w.m_confirm->isVisible() && w.m_zipPreviewText->isVisible()
-                && w.m_zipPreviewText->toPlainText().contains(QStringLiteral("fixture-book.txt"))
+        require(w.m_confirm->isVisible() && w.m_zipPreviewList->isVisible()
+                && w.m_zipPreviewList->item(1)->text().contains(QStringLiteral("fixture-book.txt"))
                 && w.m_confirmText->text().contains(QString::fromUtf8("7 Б")),
                 "ZIP preview shows names and expanded bytes before writing");
         require(!QFileInfo(w.m_root + "/fixture-book_1.txt").exists(), "no extraction before confirmation");
@@ -3176,6 +3176,11 @@ class SettingsUiTest {
         require(!QFileInfo(w.m_root + "/fixture-book_1.txt").exists(), "cancel leaves archive untouched");
         w.onItem(&item);
         finishWork(w);
+        auto *entry = w.m_zipPreviewList->item(1);
+        entry->setCheckState(Qt::Unchecked);
+        require(!w.m_confirmYes->isEnabled(), "empty ZIP selection cannot be extracted");
+        entry->setCheckState(Qt::Checked);
+        require(w.m_confirmYes->isEnabled(), "selecting a ZIP entry enables extraction");
         w.findChild<QPushButton *>("confirmYes")->click();
         require(w.m_busy && w.m_zipExtract && !w.m_workTimer.isActive() && w.m_workOverlay->isVisible(),
                 "extract starts in background worker and shows busy overlay immediately");

@@ -1106,12 +1106,12 @@ Original folder: </translation>
             <translation>Reading ZIP…</translation>
         </message>
         <message>
-            <source>Новые имена при распаковке: %1</source>
-            <translation>Renamed on extraction: %1</translation>
+            <source> · новое имя</source>
+            <translation> · New name on extraction</translation>
         </message>
         <message>
-            <source>Записей: %1 · После распаковки: %2</source>
-            <translation>Entries: %1 · Expanded: %2</translation>
+            <source>Выбрано: %1 из %2 · После распаковки: %3</source>
+            <translation>Selected: %1 of %2 · Expanded: %3</translation>
         </message>
         <message>
             <source>Распаковать</source>
@@ -2040,6 +2040,10 @@ Close without saving?</translation>
         <message>
             <source>Повреждён локальный заголовок ZIP</source>
             <translation>Damaged local ZIP header</translation>
+        </message>
+        <message>
+            <source>Выбранные записи ZIP недоступны</source>
+            <translation>The selected ZIP entries are unavailable</translation>
         </message>
         <message>
             <source>Повреждённые данные или CRC ZIP</source>

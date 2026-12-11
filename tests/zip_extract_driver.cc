@@ -33,8 +33,11 @@ int main(int argc, char **argv) {
         for (const auto &name : preview.conflicts) result << "conflict:" << name << '\n';
         return 0;
     }
+    const QSet<QString> selected = QSet<QString>() << QStringLiteral("nested/keep.txt");
     const bool ok = extractZipArchive(QString::fromLocal8Bit(argv[1]), QString::fromLocal8Bit(argv[2]),
-                                      output, error, false, mode.isEmpty() ? nullptr : &hooks);
+                                      output, error, false, mode.isEmpty() ? nullptr : &hooks,
+                                      false, nullptr, ZipExtractChunkHook(), nullptr, nullptr,
+                                      mode == "select" ? &selected : nullptr);
     if (!ok) { QTextStream(stderr) << error << '\n'; return 1; }
     QTextStream(stdout) << output << '\n'; return 0;
 }

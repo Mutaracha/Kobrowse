@@ -102,7 +102,7 @@
 #include "file_mutations.h"
 #include "paste_batch.h"
 #include "paste_job.h"
-#include <QPlainTextEdit>
+#include <QListWidget>
 #include "zip_job.h"
 #include "standby_guard.h"
 #include "zip_writer.h"
@@ -1132,13 +1132,15 @@ public:
         m_confirmText = confirmUi.text;
         m_confirmNo = confirmUi.noButton;
         m_confirmYes = confirmUi.yesButton;
-        m_zipPreviewText = new QPlainTextEdit(m_confirm);
-        m_zipPreviewText->setFont(m_confirmText->font());
-        m_zipPreviewText->setReadOnly(true);
-        m_zipPreviewText->setTextInteractionFlags(Qt::NoTextInteraction);
-        m_zipPreviewText->setFocusPolicy(Qt::NoFocus);
-        static_cast<QVBoxLayout *>(m_confirm->layout())->insertWidget(1, m_zipPreviewText);
-        m_zipPreviewText->hide();
+        m_zipPreviewList = new QListWidget(m_confirm);
+        m_zipPreviewList->setFont(m_confirmText->font());
+        m_zipPreviewList->setSelectionMode(QAbstractItemView::NoSelection);
+        m_zipPreviewList->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
+        m_zipPreviewList->setWordWrap(true);
+        m_zipPreviewList->setFocusPolicy(Qt::NoFocus);
+        static_cast<QVBoxLayout *>(m_confirm->layout())->insertWidget(1, m_zipPreviewList);
+        m_zipPreviewList->hide();
+        connect(m_zipPreviewList, &QListWidget::itemChanged, [this]() { updateZipSelection(); });
         connect(m_confirmYes, &QPushButton::clicked, [this]() { confirmDeletion(); });
         connect(m_confirmNo, &QPushButton::clicked, [this]() {
             const int pending = m_pendingDelete;
@@ -1491,17 +1493,25 @@ protected:
             e->accept(); return true;
         }
         if (t == QEvent::TouchBegin) {
-            m_zipPreviewDrag = m_confirm->isVisible() && m_zipPreviewText->isVisible()
-                && m_zipPreviewText->rect().contains(m_zipPreviewText->mapFrom(this, p));
+            m_zipPreviewDrag = m_confirm->isVisible() && m_zipPreviewList->isVisible()
+                && m_zipPreviewList->rect().contains(m_zipPreviewList->mapFrom(this, p));
             if (m_zipPreviewDrag) {
-                m_zipPreviewTouchY = p.y();
-                m_zipPreviewScroll = m_zipPreviewText->verticalScrollBar()->value();
+                m_zipPreviewPress = p; m_zipPreviewMoved = pts.size() != 1;
+                m_zipPreviewScroll = m_zipPreviewList->verticalScrollBar()->value();
             }
         }
         if (m_zipPreviewDrag) {
-            if (t == QEvent::TouchUpdate && pts.size() == 1) {
-                const int lineHeight = qMax(1, m_zipPreviewText->fontMetrics().lineSpacing());
-                m_zipPreviewText->verticalScrollBar()->setValue(m_zipPreviewScroll + (m_zipPreviewTouchY - p.y()) / lineHeight);
+            if (t == QEvent::TouchUpdate) {
+                if (pts.size() != 1 || (p - m_zipPreviewPress).manhattanLength() > SWIPE_PX)
+                    m_zipPreviewMoved = true;
+                if (pts.size() == 1 && m_zipPreviewMoved)
+                    m_zipPreviewList->verticalScrollBar()->setValue(m_zipPreviewScroll + m_zipPreviewPress.y() - p.y());
+            }
+            if (t == QEvent::TouchEnd && pts.size() == 1 && !m_zipPreviewMoved
+                && (p - m_zipPreviewPress).manhattanLength() <= SWIPE_PX) {
+                auto *item = m_zipPreviewList->itemAt(m_zipPreviewList->viewport()->mapFrom(this, p));
+                if (item && item->data(Qt::UserRole).isValid())
+                    item->setCheckState(item->checkState() == Qt::Checked ? Qt::Unchecked : Qt::Checked);
             }
             if (t == QEvent::TouchEnd || t == QEvent::TouchCancel) m_zipPreviewDrag = false;
             e->accept(); return true;
@@ -1764,8 +1774,8 @@ private:
     void placeConfirmation() {
         if (m_pendingDelete == 9) {
             const int cap = qMax(48, height() * 2 / 5);
-            const int wanted = (m_zipPreviewText->blockCount() + 1) * m_zipPreviewText->fontMetrics().lineSpacing() + 12;
-            m_zipPreviewText->setFixedHeight(qBound(48, wanted, cap));
+            const int wanted = (m_zipPreviewList->count() + 1) * m_zipPreviewList->fontMetrics().lineSpacing() + 12;
+            m_zipPreviewList->setFixedHeight(qBound(48, wanted, cap));
         }
         placeConfirmationCard(this, m_confirm, confirmationMetrics(), m_pendingDelete == 12,
                               m_pendingDelete == ConfirmPasteConflicts);
@@ -1774,7 +1784,7 @@ private:
                           const QString &yesText = QCoreApplication::translate("Browser", "Да"),
                           const QString &noText = QCoreApplication::translate("Browser", "Отмена")) {
         if (m_pagePad) m_pagePad->setVisible(m_pendingDelete == 12);
-        m_zipPreviewText->setVisible(m_pendingDelete == 9);
+        m_zipPreviewList->setVisible(m_pendingDelete == 9);
         if (!text.isEmpty()) m_confirmText->setText(text);
         if (m_confirmYes) {
             m_confirmYes->setText(yesText);
@@ -2676,7 +2686,14 @@ private:
         }
         if (action == 9) {
             const QString path = m_pendingZip; m_pendingZip.clear();
-            if (!path.isEmpty()) extractSelectedZip(path);
+            if (!path.isEmpty()) {
+                QSet<QString> selected;
+                for (int i = 0; i < m_zipPreviewList->count(); ++i) {
+                    const auto *item = m_zipPreviewList->item(i);
+                    if (item->checkState() == Qt::Checked) selected.insert(item->data(Qt::UserRole).toString());
+                }
+                if (!selected.isEmpty()) startZipExtract(path, false, &selected);
+            }
             return;
         }
         if (action == 5 || action == 6) {
@@ -3001,8 +3018,7 @@ private:
 
     // Распаковка выполняется в отдельном потоке, чтобы длительная проверка и
     // запись архива не блокировали цикл событий Qt и поддерживали отмену, сон и USB.
-    void extractSelectedZip(const QString &path) { startZipExtract(path); }
-    void startZipExtract(const QString &path, bool previewOnly = false) {
+    void startZipExtract(const QString &path, bool previewOnly = false, const QSet<QString> *selected = nullptr) {
         if (m_busy || m_paste || m_zip || m_zipExtract || path.isEmpty()) return;
         if (inTrashView() || pathWithin(path, m_trash) || trashSubtreePath(m_root, path)) {
             showMessage(QCoreApplication::translate("Browser", "Открытие и распаковка файлов в корзине недоступны"));
@@ -3016,6 +3032,7 @@ private:
         req.allowKobo = m_allowKobo;
         req.chunkHook = m_zipExtractHook;
         req.previewOnly = previewOnly;
+        if (selected) { req.selective = true; req.selected = *selected; }
         klog(previewOnly ? u8("zip preview start") : u8("zip extract start"));
         m_busy = true; m_busyTouches = 0; m_cancelTouch = false; m_overlayHidePending = false;
         m_work = std::function<void()>(); m_operationDetail.clear(); m_holdTimer.stop();
@@ -3050,21 +3067,42 @@ private:
         if (!isVisible() || g_usbClosingWindows.load() || usbPluggedInViewVisible()
             || m_path != QFileInfo(out.archive).absolutePath()) return;
         const auto &preview = out.preview;
-        QStringList lines;
-        lines << QFileInfo(out.archive).fileName() << QString();
-        if (!preview.conflicts.isEmpty()) {
-            lines << QCoreApplication::translate("Browser", "Новые имена при распаковке: %1").arg(preview.conflicts.size());
-            lines << preview.conflicts << QString();
+        const QSet<QString> conflicts = preview.conflicts.toSet();
+        m_zipPreviewList->blockSignals(true);
+        m_zipPreviewList->clear();
+        auto *heading = new QListWidgetItem(QFileInfo(out.archive).fileName(), m_zipPreviewList);
+        heading->setFlags(Qt::ItemIsEnabled);
+        for (const auto &entry : preview.contents.entries) {
+            QString label = entry.directory ? entry.name : entry.name + u8("  ·  ") + humanSize(entry.bytes);
+            if (conflicts.contains(entry.name.section(QLatin1Char('/'), 0, 0)))
+                label += QCoreApplication::translate("Browser", " · новое имя");
+            auto *item = new QListWidgetItem(label, m_zipPreviewList);
+            item->setFlags(Qt::ItemIsEnabled | Qt::ItemIsUserCheckable);
+            item->setData(Qt::UserRole, entry.name);
+            item->setData(Qt::UserRole + 1, entry.bytes);
+            item->setCheckState(Qt::Checked);
         }
-        for (const auto &entry : preview.contents.entries)
-            lines << (entry.directory ? entry.name : entry.name + u8("  ·  ") + humanSize(entry.bytes));
-        m_zipPreviewText->setPlainText(lines.join(QLatin1Char('\n')));
-        m_zipPreviewText->verticalScrollBar()->setValue(0);
+        m_zipPreviewList->blockSignals(false);
+        m_zipPreviewList->scrollToTop();
         m_pendingZip = out.archive;
         m_pendingDelete = 9;
-        showConfirmation(QCoreApplication::translate("Browser", "Записей: %1 · После распаковки: %2")
-                .arg(preview.contents.entries.size()).arg(humanSize(preview.contents.totalBytes)),
-            QCoreApplication::translate("Browser", "Распаковать"));
+        showConfirmation(QString(), QCoreApplication::translate("Browser", "Распаковать"));
+        updateZipSelection();
+    }
+
+    void updateZipSelection() {
+        if (m_pendingDelete != 9) return;
+        quint64 bytes = 0;
+        int count = 0;
+        for (int i = 0; i < m_zipPreviewList->count(); ++i) {
+            const auto *item = m_zipPreviewList->item(i);
+            if (item->checkState() != Qt::Checked) continue;
+            ++count; bytes += item->data(Qt::UserRole + 1).toULongLong();
+        }
+        m_confirmYes->setEnabled(count > 0);
+        m_confirmText->setText(QCoreApplication::translate("Browser", "Выбрано: %1 из %2 · После распаковки: %3")
+            .arg(count).arg(m_zipPreviewList->count() - 1).arg(humanSize(bytes)));
+        placeConfirmation();
     }
 
     void applyZipExtractOutcome(const ZipExtractOutcome &out) {
@@ -3731,10 +3769,12 @@ private:
     BrowserSort m_trashSort = SortDate;
     bool m_trashSortAscending = false;
     QLabel       *m_info = nullptr;
-    QPlainTextEdit *m_zipPreviewText = nullptr;
+    QListWidget *m_zipPreviewList = nullptr;
     ZipExtractOutcome m_readyZipPreview;
     bool m_zipPreviewDrag = false;
-    int m_zipPreviewTouchY = 0, m_zipPreviewScroll = 0;
+    bool m_zipPreviewMoved = false;
+    QPoint m_zipPreviewPress;
+    int m_zipPreviewScroll = 0;
     QTextEdit    *m_operationInfo = nullptr;
     bool          m_operationInfoTouch = false;
     int           m_operationInfoScrollStart = 0;

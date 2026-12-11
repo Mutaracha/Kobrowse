@@ -1,6 +1,7 @@
 #ifndef KOBROWSE_ZIP_EXTRACT_H
 #define KOBROWSE_ZIP_EXTRACT_H
 #include <QString>
+#include <QSet>
 #include <QStringList>
 #include "zip_validator.h"
 #include <functional>
@@ -33,5 +34,5 @@ bool extractZipArchive(const QString &root, const QString &archive, QString &pub
                        QString &error, bool allowAdds = false, const ZipExtractHooks *hooks = nullptr,
                        bool allowKobo = false, OperationCancel *cancel = nullptr,
                        const ZipExtractChunkHook &chunkHook = ZipExtractChunkHook(),
-                       int *publishedCount = nullptr, bool *affectedBooks = nullptr);
+                       int *publishedCount = nullptr, bool *affectedBooks = nullptr, const QSet<QString> *selected = nullptr);
 #endif

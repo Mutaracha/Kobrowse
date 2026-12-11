@@ -127,7 +127,8 @@ ZipExtractOutcome runZipExtract(const ZipExtractRequest &request, OperationCance
     bool affectedBooks = false;
     const bool ok = extractZipArchive(request.root, request.archive, published, error,
                                       request.allowAdds, request.hooks, request.allowKobo,
-                                      cancel, request.chunkHook, &publishedCount, &affectedBooks);
+                                      cancel, request.chunkHook, &publishedCount, &affectedBooks,
+                                      request.selective ? &request.selected : nullptr);
     ::sync();
     out.publishedCount = publishedCount;
     out.affectedBooks = affectedBooks;

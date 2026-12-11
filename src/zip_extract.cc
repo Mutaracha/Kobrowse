@@ -251,7 +251,7 @@ bool extractZipArchive(const QString &root, const QString &archive, QString &pub
                        QString &error, bool allowAdds, const ZipExtractHooks *hooks,
                        bool allowKobo, OperationCancel *cancel,
                        const ZipExtractChunkHook &chunkHook, int *publishedCount,
-                       bool *affectedBooks) {
+                       bool *affectedBooks, const QSet<QString> *selected) {
     published.clear(); error.clear();
     if (publishedCount) *publishedCount = 0;
     if (affectedBooks) *affectedBooks = false;
@@ -271,7 +271,7 @@ bool extractZipArchive(const QString &root, const QString &archive, QString &pub
     bool extracted;
     {
         StageSink sink(stage, hooks, cancel, chunkHook);
-        extracted = processZipArchive(source, error, &sink, cancel);
+        extracted = processZipArchive(source, error, &sink, cancel, selected);
     } // Close any incomplete output before cleanup.
     source.close();
     if (!extracted) {

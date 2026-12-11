@@ -2,6 +2,7 @@
 #define KOBROWSE_ZIP_VALIDATOR_H
 #include <QIODevice>
 #include <QString>
+#include <QSet>
 #include <QVector>
 
 class OperationCancel;
@@ -28,7 +29,7 @@ public:
 // An already-open regular file is used for the entire operation. A null sink
 // only validates; a non-null sink receives payloads while CRC is checked.
 bool processZipArchive(QIODevice &source, QString &error, ZipSink *sink = nullptr,
-                       OperationCancel *cancel = nullptr);
+                       OperationCancel *cancel = nullptr, const QSet<QString> *selected = nullptr);
 inline bool validateZipArchive(QIODevice &source, QString &error,
                                OperationCancel *cancel = nullptr) {
     return processZipArchive(source, error, nullptr, cancel);
