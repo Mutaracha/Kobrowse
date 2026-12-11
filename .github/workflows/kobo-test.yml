@@ -57,6 +57,7 @@ jobs:
         run: |
           if ! bash tests/run-fat-policy-tests.sh > build/fat-test.log 2>&1; then
             cat build/fat-test.log
+            grep -E "(error:|undefined reference|FAIL:)" build/fat-test.log | head -n 8 | while IFS= read -r line; do echo "::error::$line"; done
             tail -n 15 build/fat-test.log | while IFS= read -r line; do echo "::error::$line"; done
             exit 1
           fi
