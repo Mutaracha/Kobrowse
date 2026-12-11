@@ -2911,6 +2911,7 @@ class SettingsUiTest {
         w.m_zipExtractHook = slowExtractChunkHook;
         QTreeWidgetItem item; item.setData(0, ROLE_PATH, archive); item.setData(0, ROLE_DIR, false);
         w.onItem(&item);
+        finishWork(w);
         require(w.m_confirm->isVisible(), "extract asks confirmation");
         w.findChild<QPushButton *>("confirmYes")->click();
         require(w.m_busy && w.m_zipExtract && !w.m_workTimer.isActive(),

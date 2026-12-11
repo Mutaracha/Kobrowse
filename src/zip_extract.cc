@@ -182,15 +182,23 @@ bool copyReserved(const QString &root, const QString &from, const QString &to,
     return ok;
 }
 
+QString foldedZipName(const QString &name) {
+    return name.normalized(QString::NormalizationForm_C).toCaseFolded();
+}
+
+bool exactZipNameOccupied(const QString &parent, const QString &name) {
+    const QFileInfo candidate(parent + QLatin1Char('/') + name);
+    return candidate.exists() || candidate.isSymLink(); // FAT short aliases and dangling links
+}
+
 bool nameOccupied(const QString &parent, const QString &name, bool &occupied) {
     QFileInfoList entries;
     if (!operationEntries(parent, entries)) return false;
-    const QString folded = name.normalized(QString::NormalizationForm_C).toCaseFolded();
+    const QString folded = foldedZipName(name);
     occupied = false;
     for (const QFileInfo &entry : entries)
-        if (entry.fileName().normalized(QString::NormalizationForm_C).toCaseFolded() == folded) { occupied = true; break; }
-    const QFileInfo candidate(parent + QLatin1Char('/') + name);
-    if (candidate.exists() || candidate.isSymLink()) occupied = true; // FAT short aliases
+        if (foldedZipName(entry.fileName()) == folded) { occupied = true; break; }
+    if (!occupied) occupied = exactZipNameOccupied(parent, name);
     return true;
 }
 }
@@ -226,15 +234,14 @@ bool previewZipArchive(const QString &root, const QString &archive, ZipPreview &
     }
     QSet<QString> occupied, seen;
     for (const auto &entry : existing)
-        occupied.insert(entry.fileName().normalized(QString::NormalizationForm_C).toCaseFolded());
+        occupied.insert(foldedZipName(entry.fileName()));
     for (const auto &entry : result.contents.entries) {
         if (cancel && cancel->requested()) return false;
         const QString name = entry.name.section(QLatin1Char('/'), 0, 0);
         if (seen.contains(name)) continue;
         seen.insert(name);
-        const QFileInfo target(parent + QLatin1Char('/') + name);
-        if (occupied.contains(name.normalized(QString::NormalizationForm_C).toCaseFolded())
-            || target.exists() || target.isSymLink()) result.conflicts << name;
+        if (occupied.contains(foldedZipName(name)) || exactZipNameOccupied(parent, name))
+            result.conflicts << name;
     }
     preview = result;
     return true;
