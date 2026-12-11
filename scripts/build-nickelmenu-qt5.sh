@@ -17,7 +17,7 @@ git -C "$work" apply "$root/integrations/nickelmenu/qt5-direct-tabs.patch"
 "${CONTAINER_ENGINE:-docker}" run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp \
     -e PKG_CONFIG_LIBDIR=/tc/qt5/sysroot/usr/lib/pkgconfig:/tc/qt5/sysroot/usr/share/pkgconfig \
     -v "$work:/work" -w /work --entrypoint bash "$sdk" -euc \
-    'make -j2 all CROSS_COMPILE=/tc/qt5/bin/ PKG_CONFIG=pkg-config MOC=/tc/qt5/sysroot/usr/bin/moc VERSION=fork-v1.1-direct-tabs && make koboroot CROSS_COMPILE=/tc/qt5/bin/ PKG_CONFIG=pkg-config VERSION=fork-v1.1-direct-tabs'
+    'make -j2 all CFLAGS=-Wno-error=unused-result CROSS_COMPILE=/tc/qt5/bin/ PKG_CONFIG=pkg-config MOC=/tc/qt5/sysroot/usr/bin/moc VERSION=fork-v1.1-direct-tabs && make koboroot CROSS_COMPILE=/tc/qt5/bin/ PKG_CONFIG=pkg-config VERSION=fork-v1.1-direct-tabs'
 python3 - "$work/KoboRoot.tgz" "$work/src/libnm.so" <<'PY'
 import pathlib, subprocess, sys, tarfile
 archive, binary = sys.argv[1:]
