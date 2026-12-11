@@ -3,7 +3,6 @@
 
 #include "../file_policy.h"
 #include <QCoreApplication>
-#include <QLocale>
 #include <QSettings>
 #include <QPointer>
 #include <QTranslator>
@@ -26,15 +25,6 @@ inline bool wantsEnglish(const QString &root, const QString &value) {
     if (mode != QLatin1String("auto")) return mode == QLatin1String("en");
     const QString locale = nickelLocale(root).toLower();
     return locale != QLatin1String("ru") && locale != QLatin1String("ru_ru") && locale != QLatin1String("ru-ru");
-}
-
-inline bool keyboardWantsEnglish(const QString &root, const QString &value) {
-    const QString mode = languageMode(value);
-    if (mode != QLatin1String("auto")) return mode == QLatin1String("en");
-    QString locale = nickelLocale(root);
-    if (locale.isEmpty()) locale = QLocale::system().name();
-    return locale.section(QLatin1Char('_'), 0, 0).section(QLatin1Char('-'), 0, 0)
-        .compare(QLatin1String("ru"), Qt::CaseInsensitive) != 0;
 }
 
 class LanguageSession {

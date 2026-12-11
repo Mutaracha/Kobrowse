@@ -32,16 +32,15 @@ int main(int argc, char **argv) {
     };
     for (const auto &value : {"ru", "ru_RU", "ru-RU"}) {
         writeLocale(value);
-        require(!KobrowseUi::keyboardWantsEnglish(work.path(), "auto")
-                && KobrowseUi::keyboardWantsEnglish(work.path(), "en"), "keyboard follows Russian system locale unless overridden");
         require(!KobrowseUi::wantsEnglish(work.path(), "auto"), "auto recognizes Russian locales");
     }
     for (const auto &value : {"en", "fr_CA", "uk-UA", ""}) {
         writeLocale(value);
-        require(KobrowseUi::keyboardWantsEnglish(work.path(), "auto")
-                && !KobrowseUi::keyboardWantsEnglish(work.path(), "ru"), "keyboard falls back to English for unsupported layouts unless overridden");
         require(KobrowseUi::wantsEnglish(work.path(), "auto"), "other locales select English");
     }
+    require(QFile::remove(nativeDir + "/Kobo eReader.conf") && KobrowseUi::wantsEnglish(work.path(), "auto"),
+            "missing Kobo config uses the same English default for both automatic choices");
+    writeLocale("");
     require(!language.refresh(work.path(), "auto", app) && KobrowseUi::pageGo() == QString::fromUtf8("Перейти"),
             "missing catalogue falls back to Russian");
     require(QFile::copy(QString::fromLocal8Bit(argv[1]), qm), "stage compiled catalogue");

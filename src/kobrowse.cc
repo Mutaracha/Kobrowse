@@ -683,7 +683,8 @@ static void setKeyboardDefaultLanguage(const QString &value) {
     static QString previousMode;
     static int previousLayout = -1;
     const QString mode = KobrowseUi::languageMode(value);
-    const int index = KobrowseUi::keyboardWantsEnglish(u8(KOBROWSE_ROOT), mode) ? 1 : 0;
+    // Resolve System exactly like the interface Auto option, independently of ui_language.
+    const int index = KobrowseUi::wantsEnglish(u8(KOBROWSE_ROOT), mode) ? 1 : 0;
     if (mode != previousMode || index != previousLayout) {
         previousMode = mode;
         previousLayout = index;
