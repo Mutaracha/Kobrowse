@@ -13,11 +13,14 @@ git -C "$work" fetch -q --depth 1 https://github.com/nicoverbruggen/NickelMenu "
 git -C "$work" checkout -q --detach FETCH_HEAD
 [[ $(git -C "$work" rev-parse HEAD) == "$upstream" ]]
 git -C "$work" submodule update --init
-git -C "$work" apply "$root/integrations/nickelmenu/qt5-direct-tabs.patch"
+# pgaskin/NickelMenu master: bc799ebe95a413a4857aa97a88e2b16557e6427f.
+# This fix is in fork-v1.2+, but not our Qt 5-only fork-v1.1 base.
+git -C "$work" apply "$root/integrations/nickelmenu/upstream-bc799eb-kfmon.patch" \
+    "$root/integrations/nickelmenu/qt5-direct-tabs.patch"
 "${CONTAINER_ENGINE:-docker}" run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp \
     -e PKG_CONFIG_LIBDIR=/tc/qt5/sysroot/usr/lib/pkgconfig:/tc/qt5/sysroot/usr/share/pkgconfig \
     -v "$work:/work" -w /work --entrypoint bash "$sdk" -euc \
-    'make -j2 all CFLAGS="-O2 -march=armv7-a -mtune=cortex-a8 -mfpu=neon -mfloat-abi=hard -mthumb -Wno-error=unused-result" CROSS_COMPILE=/tc/qt5/bin/ PKG_CONFIG=pkg-config MOC=/tc/qt5/sysroot/usr/bin/moc VERSION=fork-v1.1-direct-tabs && make koboroot CROSS_COMPILE=/tc/qt5/bin/ PKG_CONFIG=pkg-config VERSION=fork-v1.1-direct-tabs'
+    'make -j2 all CFLAGS="-O2 -march=armv7-a -mtune=cortex-a8 -mfpu=neon -mfloat-abi=hard -mthumb -Wno-error=unused-result" CROSS_COMPILE=/tc/qt5/bin/ PKG_CONFIG=pkg-config MOC=/tc/qt5/sysroot/usr/bin/moc VERSION=fork-v1.1-direct-tabs-kfmon && make koboroot CROSS_COMPILE=/tc/qt5/bin/ PKG_CONFIG=pkg-config VERSION=fork-v1.1-direct-tabs-kfmon'
 python3 - "$work/KoboRoot.tgz" "$work/src/libnm.so" <<'PY'
 import pathlib, subprocess, sys, tarfile
 archive, binary = sys.argv[1:]
