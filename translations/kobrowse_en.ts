@@ -918,7 +918,7 @@ Original folder: </translation>
             <translation>Skip</translation>
         </message>
         <message>
-            <source>Сохранить обе версии</source>
+            <source>Сохранить обе</source>
             <translation>Keep both</translation>
         </message>
         <message>

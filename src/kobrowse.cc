@@ -2195,7 +2195,7 @@ private:
             m_pendingPaste = request;
             m_pendingDelete = ConfirmPasteConflicts;
             const bool canSkip = request.cut && request.conflicts.size() < request.sources.size();
-            showConfirmation(text, QCoreApplication::translate("Browser", "Сохранить обе версии"),
+            showConfirmation(text, QCoreApplication::translate("Browser", "Сохранить обе"),
                 canSkip ? QCoreApplication::translate("Browser", "Пропустить")
                         : QCoreApplication::translate("Browser", "Отмена"));
             return;

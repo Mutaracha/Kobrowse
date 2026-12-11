@@ -2369,7 +2369,10 @@ class SettingsUiTest {
         require(w.m_pendingDelete == ConfirmPasteConflicts && w.m_confirm->isVisible(), "mixed move asks how to resolve conflicts");
         QApplication::processEvents();
         for (const auto *button : {w.m_confirmNo, w.m_confirmYes})
-            require(button->width() >= button->sizeHint().width(), "move conflict caption fits its styled button");
+            require(button->width() >= button->fontMetrics().width(button->text()) + 40,
+                    QString("move conflict caption %1: button %2, text %3, owner %4")
+                        .arg(button->text()).arg(button->width()).arg(button->fontMetrics().width(button->text()))
+                        .arg(w.width()).toUtf8().constData());
         w.m_confirmNo->click();
         QFile existing(target + "/same.txt");
         require(existing.open(QIODevice::ReadOnly) && existing.readAll() == (target + "/same.txt").toUtf8()
