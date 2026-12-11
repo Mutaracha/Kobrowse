@@ -123,7 +123,7 @@ struct SettingsPanelActions {
     std::function<ChromeControl *(QWidget *)> makeClose;
     std::function<QPushButton *(QHBoxLayout *, const QFont &, const QString &, int, int)> makeButton;
     std::function<QPushButton *(QHBoxLayout *, const QFont &, const char *, int, int, int, int)> makeStepButton;
-    std::function<void()> close, finishNumber, resetHome, clearLogs, resetTab;
+    std::function<void()> close, finishNumber, resetHome, clearLogs, resetTab, showAbout;
     std::function<void(int)> selectTab;
     std::function<void(SettingGroup)> toggleGroup, refreshGroup;
     std::function<void(int, int)> step;
@@ -345,6 +345,12 @@ struct SettingsPanel {
                 clearLogs->setFixedWidth(QFontMetrics(fBtn).width(QCoreApplication::translate("KobrowseSettings", "Очистить журнал")) + 2 * metrics.buttonMargin + 8); actionRow->addStretch(1);
                 QObject::connect(clearLogs, &QPushButton::clicked, owner, actions.clearLogs);
                 items->addLayout(actionRow);
+                QHBoxLayout *aboutRow = new QHBoxLayout();
+                QPushButton *about = actions.makeButton(aboutRow, fBtn, QCoreApplication::translate("KobrowseSettings", "О программе"), rowH, 0);
+                about->setObjectName(QString::fromUtf8("settingsAbout"));
+                aboutRow->addStretch(1);
+                QObject::connect(about, &QPushButton::clicked, owner, actions.showAbout);
+                items->addLayout(aboutRow);
             }
             groupLayout->addWidget(body);
             m_groupBlocks[g] = block; m_groupBodies[g] = body;

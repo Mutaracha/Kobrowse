@@ -3943,6 +3943,19 @@ public:
         QPushButton *clearLogs = w.findChild<QPushButton *>("settingsClearLog");
         require(yes && no && reset && close && clearLogs && kobo >= 0
                 && logging >= 0 && sleepLogging >= 0, "settings controls exist");
+        auto *about = w.findChild<QPushButton *>("settingsAbout");
+        require(about, "settings About control exists");
+        const auto draftBeforeAbout = w.m_setVals;
+        about->click();
+        const QString info = w.m_confirmText->text();
+        require(w.m_confirm->isVisible() && yes->isVisible() && !no->isVisible()
+                && info.contains(QString::fromLatin1(KOBROWSE_BUILD_NUMBER))
+                && info.contains(QString::fromLatin1(KOBROWSE_BUILD_COMMIT))
+                && info.contains("config.json") && info.contains("logs/") && info.contains("crash-reports/kobrowse_errors.log"),
+                "About identifies the running build and storage paths");
+        yes->click();
+        require(!w.m_confirm->isVisible() && w.m_panel.m_settings->isVisible() && w.m_setVals == draftBeforeAbout,
+                "closing About returns to the same settings without changes");
         require(QString::fromUtf8(SET_ITEMS[logging].label) == QString::fromUtf8("Записывать журнал отладки")
                 && QString::fromUtf8(SET_ITEMS[sleepLogging].label) == QString::fromUtf8("Записывать журнал сна")
                 && w.m_panel.m_switches[logging]->isChecked() && !w.m_panel.m_switches[sleepLogging]->isChecked()

@@ -873,6 +873,7 @@ static QPointer<KobrowseWindow> g_win;
 static void kobrowse_open(const std::function<void(KobrowseWindow &)> &afterCreate = {});
 static constexpr int ConfirmLanguageRestart = 14;
 static constexpr int ConfirmPasteConflicts = 15;
+static constexpr int ShowAbout = 16;
 
 // A normal close/reopen resumes the current Nickel session without writing
 // browsing history to the device or restoring temporary system permissions.
@@ -1790,7 +1791,10 @@ private:
             m_confirmYes->setText(yesText);
             m_confirmYes->setEnabled(true);
         }
-        if (m_confirmNo) m_confirmNo->setText(noText);
+        if (m_confirmNo) {
+            m_confirmNo->setText(noText);
+            m_confirmNo->setVisible(m_pendingDelete != ShowAbout);
+        }
         placeConfirmation(); m_pickerShade->setGeometry(rect()); m_pickerShade->show(); m_pickerShade->raise();
         m_confirm->show(); m_confirm->raise();
     }
@@ -2636,6 +2640,7 @@ private:
         if (action == 12 && (page < 1 || page > m_pages.count())) return;
         m_pendingDelete = 0;
         m_confirm->hide(); m_pickerShade->hide();
+        if (action == ShowAbout) return;
         if (action == ConfirmPasteConflicts) {
             const PasteRequest request = m_pendingPaste;
             m_pendingPaste = PasteRequest();
@@ -3412,6 +3417,21 @@ private:
         };
         actions.resetHome = [this]() {
             m_resetHomeDraft = true; saveSettings(); updateHomeDraft();
+        };
+        actions.showAbout = [this]() {
+            const QDir base(QFileInfo(u8(KOBROWSE_JSON)).absolutePath());
+            const QString build = QCoreApplication::translate("KobrowseSettings", "Kobrowse · сборка %1")
+                .arg(QString::fromLatin1(KOBROWSE_BUILD_NUMBER));
+            const QString settings = QCoreApplication::translate("KobrowseSettings", "Настройки: %1")
+                .arg(base.relativeFilePath(u8(KOBROWSE_JSON)));
+            const QString logs = QCoreApplication::translate("KobrowseSettings", "Журналы: %1")
+                .arg(base.relativeFilePath(QFileInfo(u8(KOBROWSE_LOG)).absolutePath()) + QLatin1Char('/'));
+            const QString errors = QCoreApplication::translate("KobrowseSettings", "Ошибки: %1")
+                .arg(base.relativeFilePath(u8(KOBROWSE_ERROR_LOG)));
+            m_pendingDelete = ShowAbout;
+            showConfirmation((QStringList() << build << QString::fromLatin1(KOBROWSE_BUILD_COMMIT)
+                << QString() << base.absolutePath() + QLatin1Char('/') << settings << logs << errors).join(QLatin1Char('\n')),
+                QCoreApplication::translate("KobrowseSettings", "Закрыть"));
         };
         actions.clearLogs = [this]() {
             m_pendingDelete = 3;

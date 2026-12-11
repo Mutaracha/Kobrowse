@@ -236,6 +236,30 @@
     <context>
         <name>KobrowseSettings</name>
         <message>
+            <source>О программе</source>
+            <translation>About</translation>
+        </message>
+        <message>
+            <source>Kobrowse · сборка %1</source>
+            <translation>Kobrowse · build %1</translation>
+        </message>
+        <message>
+            <source>Настройки: %1</source>
+            <translation>Settings: %1</translation>
+        </message>
+        <message>
+            <source>Журналы: %1</source>
+            <translation>Logs: %1</translation>
+        </message>
+        <message>
+            <source>Ошибки: %1</source>
+            <translation>Errors: %1</translation>
+        </message>
+        <message>
+            <source>Закрыть</source>
+            <translation>Close</translation>
+        </message>
+        <message>
             <source>Включает штатные снимки и сохраняет их в .kobrowse_scr. При выключении кнопка питания снова работает штатно.</source>
             <translation>Enables native screenshots and saves them in .kobrowse_scr. Turn this off to restore normal power button behavior.</translation>
         </message>
