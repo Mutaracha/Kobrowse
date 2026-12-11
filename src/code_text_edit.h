@@ -24,9 +24,7 @@ public:
     };
 
     explicit CodeTextEdit(QWidget *parent, double dpi) : QTextEdit(parent), m_dpi(dpi) {
-        // Both modes use the viewport padding; a document margin would shift
-        // the first editable line relative to the paged view.
-        document()->setDocumentMargin(0);
+        document()->setDocumentMargin(qMax(7, qRound(9 * m_dpi / 300.0)));
         m_gutter = new GutterWidget(this);
         m_gutter->setObjectName(QStringLiteral("textEditorGutter"));
         preferPartialEink(m_gutter);
@@ -196,7 +194,7 @@ public:
             m_pageOffsets.clear();
             int idx = 0;
             while (idx < m_viewLines.size()) {
-                const int pageTop = qMax(0, m_viewLines.at(idx).top);
+                const int pageTop = qMax(0, m_viewLines.at(idx).top - textTopInset());
                 int endIdx = idx;
                 while (endIdx + 1 < m_viewLines.size() && m_viewLines.at(endIdx + 1).bottom - pageTop <= vpH)
                     ++endIdx;
@@ -269,7 +267,7 @@ public:
         const QTextLayout *layout = block.layout();
         const QTextLine line = layout ? layout->lineForTextPosition(cursor.positionInBlock()) : QTextLine();
         const QRectF bounds = document()->documentLayout()->blockBoundingRect(block);
-        const int documentY = qFloor(bounds.top() + (line.isValid() ? line.y() : 0));
+        const int documentY = qFloor(bounds.top() + (line.isValid() ? line.y() : 0)) - textTopInset();
         const auto nextPage = std::upper_bound(m_pageOffsets.constBegin(), m_pageOffsets.constEnd(), documentY);
         goToPage(int(nextPage - m_pageOffsets.constBegin()) - 1);
     }
@@ -308,7 +306,7 @@ public:
         const int lineBottom = qMax(lineTop + 1, qCeil(lr.bottom()));
         const int scrollY = sb->value();
         const int vpH = qMax(40, viewport()->height());
-        const int inset = editScrollInset();
+        const int inset = textTopInset();
         if (lineTop < scrollY + inset) {
             m_snappingScroll = true;
             sb->setValue(qMax(0, lineTop - inset));
@@ -381,7 +379,8 @@ protected:
         const int scrollY = verticalScrollBar() ? verticalScrollBar()->value() : 0;
         const QVector<VisualLineSpan> lines = m_editMode ? collectVisualLines(scrollY + vpH) : collectVisualLines();
         int firstIdx = -1, lastIdx = -1;
-        computeVisibleLineWindow(lines, scrollY, vpH, firstIdx, lastIdx);
+        const int inset = m_editMode ? 0 : textTopInset();
+        computeVisibleLineWindow(lines, scrollY + inset, vpH - inset, firstIdx, lastIdx);
         QPainter mask(viewport());
         if (firstIdx < 0 || lastIdx < firstIdx) {
             mask.fillRect(0, 0, vpW, vpH, Qt::white);
@@ -426,9 +425,7 @@ private:
         m_gutter->setGeometry(0, 2, m_gutterW, qMax(1, height() - 3));
     }
 
-    int editScrollInset() const {
-        return m_editMode ? qRound(document()->documentMargin()) : 0;
-    }
+    int textTopInset() const { return qRound(document()->documentMargin()); }
 
     void snapScrollToWholeLine(int val) {
         QScrollBar *sb = verticalScrollBar();
@@ -436,7 +433,7 @@ private:
         const int vpH = qMax(40, viewport()->height());
         const QVector<VisualLineSpan> lines = collectVisualLines(val + vpH + 8);
         if (lines.isEmpty()) return;
-        const int inset = editScrollInset();
+        const int inset = textTopInset();
         int bestTop = qMax(0, lines.first().top - inset);
         int bestDist = qAbs(val - bestTop);
         for (int i = 1; i < lines.size(); ++i) {
@@ -467,7 +464,8 @@ private:
         const int scrollY = verticalScrollBar() ? verticalScrollBar()->value() : 0;
         const QVector<VisualLineSpan> lines = m_editMode ? collectVisualLines(scrollY + vpH + 8) : collectVisualLines();
         int firstIdx = -1, lastIdx = -1;
-        computeVisibleLineWindow(lines, scrollY, vpH, firstIdx, lastIdx);
+        const int inset = m_editMode ? 0 : textTopInset();
+        computeVisibleLineWindow(lines, scrollY + inset, vpH - inset, firstIdx, lastIdx);
         if (firstIdx < 0 || lastIdx < firstIdx) return;
 
         const int vpOffsetY = viewport()->y() - g->y();

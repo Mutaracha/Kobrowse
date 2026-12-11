@@ -467,7 +467,7 @@ public:
         qint64 setupMs = 0, cursorMs = 0, keyboardMs = 0, relayoutMs = 0;
         // Raw view and editor share character offsets, including wrapped lines.
         const int sourceAnchor = m_editor->lineNumbersVisible()
-            ? m_editor->cursorForPosition(QPoint(0, 2)).position() : 0;
+            ? m_editor->cursorForPosition(QPoint(0, qRound(m_editor->document()->documentMargin()) + 2)).position() : 0;
         const int editedPosition = enable ? -1 : m_editor->textCursor().position();
         if (!enable && m_editor) {
             m_rawText = m_editor->toPlainText();

@@ -1203,7 +1203,7 @@ class SettingsUiTest {
             for (int i = 1; i < digits; ++i) erase->click();
             g_editor->m_confirmYes->click();
             require(ce->currentPageIndex() == 1 && !g_editor->m_confirm->isVisible(), "editor jumps to requested page");
-            const int anchor = ce->cursorForPosition(QPoint(0, 2)).position();
+            const int anchor = ce->cursorForPosition(QPoint(0, qRound(ce->document()->documentMargin()) + 2)).position();
             require(anchor > 0, "page two starts after the beginning of the source");
             QTextCursor firstLine(ce->document());
             firstLine.setPosition(anchor);
