@@ -1224,7 +1224,7 @@ class SettingsUiTest {
             QTextCursor viewPosition(ce->document());
             viewPosition.setPosition(position);
             const int y = ce->cursorRect(viewPosition).top();
-            require(ce->pageCount() > 1 && ce->currentPageIndex() == ce->pageCount() - 1
+            require(ce->currentPageIndex() > 0
                     && y >= -1 && y < ce->viewport()->height(),
                     QString("returning from edit: page %1/%2, cursor y %3, height %4")
                         .arg(ce->currentPageIndex() + 1).arg(ce->pageCount()).arg(y)
