@@ -702,7 +702,7 @@ protected:
             m_confirmShade->setGeometry(rect());
             placeConfirmationCard(this, m_confirm, m_host.settings().confirmation, m_pageJumpOpen);
         }
-        if (m_editMode) {
+        if (m_editMode || m_navigationOpen) {
             if (m_nativeActive && m_nativeKeyboard) {
                 m_nativeKeyboard->place();
             } else if (m_kbBox && m_kbBox->isVisible()) {
