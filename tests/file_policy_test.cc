@@ -371,14 +371,23 @@ int main(int argc, char **argv) {
         writeFile(searchRoot + "/Shelf/.alpha beta.txt", "hidden");
         writeFile(searchRoot + "/Shelf/alpha beta.kobrowse_tmp", "partial");
         writeFile(searchRoot + "/.kobrowse_trash/alpha beta.epub", "deleted");
-        const auto books = findLocalFiles(searchRoot, "BETA  alpha", true, true);
+        const auto books = findLocalFiles(searchRoot, "BETA  alpha", SearchScope::Books, true);
         require(books.size() == 1 && books.first().name == "Alpha beta.epub" && books.first().relativeParent.isEmpty(),
                 "search uses all tokens case-insensitively, skips trash and hides parent in book mode");
-        const auto visible = findLocalFiles(searchRoot, "alpha beta", false, false);
-        const auto all = findLocalFiles(searchRoot, "alpha beta", false, true);
+        const auto visible = findLocalFiles(searchRoot, "alpha beta", SearchScope::All, false);
+        const auto all = findLocalFiles(searchRoot, "alpha beta", SearchScope::All, true);
         require(visible.size() == 1 && all.size() == 2 && visible.first().relativeParent == "/Shelf",
                 "file search honors hidden scope and labels the parent without listing partial files");
-        require(findLocalFiles(searchRoot, "  ", false, true).isEmpty(), "blank search does not scan all files");
+        require(findLocalFiles(searchRoot, "  ", SearchScope::All, true).isEmpty(), "blank search does not scan all files");
+        writeFile(searchRoot + "/Shelf/alpha beta.png", "image");
+        writeFile(searchRoot + "/Shelf/alpha beta.tgz", "archive");
+        const auto images = findLocalFiles(searchRoot, "alpha beta", SearchScope::Images, false);
+        const auto archives = findLocalFiles(searchRoot, "alpha beta", SearchScope::Archives, false);
+        const auto text = findLocalFiles(searchRoot, "alpha beta", SearchScope::Text, true);
+        require(images.size() == 1 && images.first().name.endsWith(".png")
+                && archives.size() == 1 && archives.first().name.endsWith(".tgz")
+                && text.size() == 1 && text.first().name.endsWith(".txt"),
+                "search selects images, archives and text before collecting results");
     }
     {
         const QString configPath = root + "/settings-store.json";

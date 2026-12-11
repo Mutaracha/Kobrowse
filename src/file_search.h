@@ -10,12 +10,30 @@ struct FileSearchResult {
     QString path, name, relativeParent;
 };
 
+enum class SearchScope { All, Books, Text, Images, Archives, Count };
+
+inline bool matchesSearchScope(const QString &name, SearchScope scope) {
+    switch (scope) {
+    case SearchScope::All: return true;
+    case SearchScope::Books: return isBookFileName(name);
+    case SearchScope::Text: return isTextFileName(name);
+    case SearchScope::Images: return isImageFileName(name);
+    case SearchScope::Archives: {
+        const auto kind = fileKind(name);
+        return kind == FileArchive || kind == FileTgz;
+    }
+    case SearchScope::Count: return false;
+    }
+    return false;
+}
+
 inline QVector<FileSearchResult> findLocalFiles(const QString &volumeRoot, const QString &query,
-                                                bool booksOnly, bool showHidden) {
+                                                SearchScope scope, bool showHidden) {
     QVector<FileSearchResult> matches;
     const QStringList tokens = query.split(QRegExp(QLatin1String("\\s+")), QString::SkipEmptyParts);
     if (tokens.isEmpty()) return matches;
     const QString root = QDir::cleanPath(QFileInfo(volumeRoot).absoluteFilePath());
+    const bool booksOnly = scope == SearchScope::Books;
     const bool includeHidden = !booksOnly && showHidden;
     const int limit = 300;
     QStringList queue;
@@ -32,7 +50,7 @@ inline QVector<FileSearchResult> findLocalFiles(const QString &volumeRoot, const
             const QString path = QDir::cleanPath(fi.absoluteFilePath());
             if (!pathWithin(path, root) || trashSubtreePath(root, path)) continue;
             if (fi.isDir()) { queue << path; continue; }
-            if (!fi.isFile() || (booksOnly && !isBookFileName(path))) continue;
+            if (!fi.isFile() || !matchesSearchScope(name, scope)) continue;
             bool matchesAll = true;
             for (const QString &token : tokens)
                 if (!name.contains(token, Qt::CaseInsensitive)) { matchesAll = false; break; }

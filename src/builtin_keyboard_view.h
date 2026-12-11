@@ -39,7 +39,7 @@ inline bool hasLongAction(const QString &role) {
 
 inline bool isIconRole(const QString &role) {
     return role == "DB" || role == "DF" || role == "MB" || role == "MF" ||
-           role == "Sft" || role == "Ret" || role == "Cls" || role == "Book" || role == "Lang" || role == "ClearInput";
+           role == "Sft" || role == "Ret" || role == "Cls" || role == "Filter" || role == "Lang" || role == "ClearInput";
 }
 
 // Клавиша с векторной иконкой вместо длинной подписи. Фон/рамку рисует QSS,
@@ -118,30 +118,17 @@ protected:
             return;
         }
 
-        if (role == "Book") {
-            const qreal s = qMin(w, h) * 0.54;
-            const qreal ox = (w - s) / 2.0;
-            const qreal oy = (h - s) / 2.0;
-            p.save();
-            p.setRenderHint(QPainter::Antialiasing, true);
-            p.translate(ox, oy);
-            p.scale(s / 24.0, s / 24.0);
-            p.setPen(QPen(ink, 1.8, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-            QPainterPath leftPage;
-            leftPage.moveTo(3.5, 5.5);
-            leftPage.quadTo(8.0, 4.7, 12.0, 6.8);
-            leftPage.lineTo(12.0, 19.2);
-            leftPage.quadTo(8.0, 17.1, 3.5, 17.9);
-            leftPage.closeSubpath();
-            p.drawPath(leftPage);
-            QPainterPath rightPage;
-            rightPage.moveTo(12.0, 6.8);
-            rightPage.quadTo(16.0, 4.7, 20.5, 5.5);
-            rightPage.lineTo(20.5, 17.9);
-            rightPage.quadTo(16.0, 17.1, 12.0, 19.2);
-            rightPage.closeSubpath();
-            p.drawPath(rightPage);
-            p.restore();
+        if (role == "Filter") {
+            const qreal s = qMin(w, h) * 0.27;
+            QPainterPath funnel;
+            funnel.moveTo(cx - s, cy - s * 0.7);
+            funnel.lineTo(cx + s, cy - s * 0.7);
+            funnel.lineTo(cx + s * 0.23, cy + s * 0.1);
+            funnel.lineTo(cx + s * 0.23, cy + s * 0.8);
+            funnel.lineTo(cx - s * 0.23, cy + s * 0.5);
+            funnel.lineTo(cx - s * 0.23, cy + s * 0.1);
+            funnel.closeSubpath();
+            p.drawPath(funnel);
             return;
         }
 

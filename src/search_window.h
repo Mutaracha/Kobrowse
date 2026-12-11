@@ -36,7 +36,8 @@ struct SearchPlace {
     QString query;
     QVector<FileSearchResult> results;
     int cursor = 0, topRow = -1, pixelOffset = 0;
-    bool searched = false, booksOnly = false, showHidden = false;
+    bool searched = false, showHidden = false;
+    SearchScope scope = SearchScope::All;
 };
 
 struct SearchHost {
@@ -308,16 +309,20 @@ public:
         });
         top->addWidget(m_backspaceBtn);
 
-        m_bookModeBtn = new BuiltinKeyboard::KeyButton(m_inputBar);
-        m_bookModeBtn->setObjectName(QString::fromUtf8("searchBookScope"));
-        m_bookModeBtn->setAccessibleName(QCoreApplication::translate("SearchWindow", "Область поиска: книги или все файлы"));
-        m_bookModeBtn->setProperty("role", "Book");
-        m_bookModeBtn->setProperty("barCell", true);
-        m_bookModeBtn->setFocusPolicy(Qt::NoFocus);
-        m_bookModeBtn->setStyleSheet(barCellQss);
-        m_bookModeBtn->setFixedSize(cellW, barH);
-        connect(m_bookModeBtn, &QPushButton::clicked, this, [this]() { setBooksOnly(!m_booksOnly); });
-        top->addWidget(m_bookModeBtn);
+        m_filterBtn = new BuiltinKeyboard::KeyButton(m_inputBar);
+        m_filterBtn->setObjectName(QString::fromUtf8("searchTypeFilter"));
+        m_filterBtn->setAccessibleName(QCoreApplication::translate("SearchWindow", "Фильтр по типу файла"));
+        m_filterBtn->setProperty("role", "Filter");
+        m_filterBtn->setProperty("barCell", true);
+        m_filterBtn->setFocusPolicy(Qt::NoFocus);
+        m_filterBtn->setStyleSheet(barCellQss);
+        m_filterBtn->setFixedSize(cellW, barH);
+        connect(m_filterBtn, &QPushButton::clicked, this, [this]() {
+            const bool show = m_scopeChoices->isHidden();
+            m_scopeChoices->setVisible(show);
+            m_scopeLabel->setVisible(!show);
+        });
+        top->addWidget(m_filterBtn);
 
         panelLayout->addWidget(m_inputBar);
         lay->addWidget(m_entryPanel);
@@ -336,6 +341,31 @@ public:
         scopeFont.setLetterSpacing(QFont::AbsoluteSpacing, qMax(0.5, 0.8 * uiScale));
         m_scopeLabel->setFont(scopeFont);
         scopeLay->addWidget(m_scopeLabel, 1);
+        m_scopeChoices = new QWidget(m_scopeBar);
+        auto *choices = new QHBoxLayout(m_scopeChoices);
+        choices->setContentsMargins(0, 0, 0, 0);
+        choices->setSpacing(qMax(4, qRound(6 * uiScale)));
+        const QString labels[] = {
+            QCoreApplication::translate("SearchWindow", "Все"),
+            QCoreApplication::translate("SearchWindow", "Книги"),
+            QCoreApplication::translate("SearchWindow", "Текст"),
+            QCoreApplication::translate("SearchWindow", "Изображения"),
+            QCoreApplication::translate("SearchWindow", "Архивы")
+        };
+        for (int i = 0; i < int(SearchScope::Count); ++i) {
+            auto *button = new QPushButton(labels[i], m_scopeChoices);
+            button->setFont(scopeFont);
+            button->setFocusPolicy(Qt::NoFocus);
+            button->setMinimumHeight(qMax(32, qRound(44 * uiScale)));
+            button->setCheckable(true);
+            button->setStyleSheet(QStringLiteral("QPushButton{border:1px solid black;background:white;color:black;}"
+                "QPushButton:checked,QPushButton:pressed{background:black;color:white;}"));
+            choices->addWidget(button, 1);
+            m_scopeButtons.append(button);
+            connect(button, &QPushButton::clicked, this, [this, i]() { setSearchScope(SearchScope(i)); });
+        }
+        m_scopeChoices->hide();
+        scopeLay->addWidget(m_scopeChoices, 1);
         lay->addWidget(m_scopeBar);
 
         m_hintBox = new QWidget(this);
@@ -435,14 +465,20 @@ public:
         qApp->installEventFilter(this);
     }
 
-    void setBooksOnly(bool booksOnly) {
-        if (m_booksOnly == booksOnly) {
-            updateScopeUi();
-            return;
-        }
-        m_booksOnly = booksOnly;
+    void setSearchScope(SearchScope scope) {
+        m_scopeChoices->hide();
+        m_scopeLabel->show();
+        const bool changed = m_scope != scope;
+        m_scope = scope;
         updateScopeUi();
-        if (m_hasSearched && !m_field->text().trimmed().isEmpty()) doSearch();
+        if (!changed || !m_hasSearched) return;
+        if (!m_field->text().trimmed().isEmpty()) doSearch();
+        else {
+            m_list->clear(); m_paths.clear(); m_results.clear();
+            m_hasSearched = false;
+            m_hintBox->show();
+            showMsg(QString());
+        }
     }
 
     void startRename(const QString &name, const std::function<QString(const QString &)> &submit, const QString &title,
@@ -450,7 +486,7 @@ public:
                      int initialCursor = -1) {
         m_rename = submit; m_cancelled = cancelled; m_title->setText(title); m_actionText = action;
         if (m_deviceStatusBox) m_deviceStatusBox->hide();
-        if (m_bookModeBtn) m_bookModeBtn->hide();
+        if (m_filterBtn) m_filterBtn->hide();
         if (m_scopeBar) m_scopeBar->hide();
         if (m_hintBox) m_hintBox->hide();
         m_backspaceBtn->show();
@@ -487,7 +523,7 @@ public:
     void restorePlace(const SearchPlace &place) {
         m_field->setText(place.query);
         setCursorPos(place.cursor);
-        m_booksOnly = place.booksOnly;
+        m_scope = place.scope;
         if (!place.searched || place.showHidden != m_host.settings().showHidden) return;
         setSearchResults(place.results);
         m_keyboardDismissed = true;
@@ -509,7 +545,7 @@ protected:
             place.topRow = top.isValid() ? top.row() : -1;
             place.pixelOffset = top.isValid() ? -m_list->visualRect(top).top() : 0;
             place.searched = m_hasSearched;
-            place.booksOnly = m_booksOnly;
+            place.scope = m_scope;
             place.showHidden = m_resultsShowHidden;
             m_host.rememberPlace(this, place);
         }
@@ -879,17 +915,21 @@ private:
     }
     void updateScopeUi() {
         if (m_rename) return;
-        if (m_bookModeBtn) {
-            m_bookModeBtn->setProperty("locked", m_booksOnly);
-            m_bookModeBtn->style()->unpolish(m_bookModeBtn);
-            m_bookModeBtn->style()->polish(m_bookModeBtn);
-            m_bookModeBtn->update();
+        if (m_filterBtn) {
+            m_filterBtn->setProperty("locked", m_scope != SearchScope::All);
+            m_filterBtn->style()->unpolish(m_filterBtn);
+            m_filterBtn->style()->polish(m_filterBtn);
+            m_filterBtn->update();
         }
-        if (m_scopeLabel) {
-            m_scopeLabel->setText(m_booksOnly
-                ? QCoreApplication::translate("SearchWindow", "ОБЛАСТЬ ПОИСКА: ТОЛЬКО КНИГИ")
-                : QCoreApplication::translate("SearchWindow", "ОБЛАСТЬ ПОИСКА: ВСЕ ФАЙЛЫ"));
-        }
+        const QString scopes[] = {
+            QCoreApplication::translate("SearchWindow", "ОБЛАСТЬ ПОИСКА: ВСЕ ФАЙЛЫ"),
+            QCoreApplication::translate("SearchWindow", "ОБЛАСТЬ ПОИСКА: ТОЛЬКО КНИГИ"),
+            QCoreApplication::translate("SearchWindow", "ОБЛАСТЬ ПОИСКА: ТЕКСТ"),
+            QCoreApplication::translate("SearchWindow", "ОБЛАСТЬ ПОИСКА: ИЗОБРАЖЕНИЯ"),
+            QCoreApplication::translate("SearchWindow", "ОБЛАСТЬ ПОИСКА: АРХИВЫ")
+        };
+        m_scopeLabel->setText(scopes[int(m_scope)]);
+        for (int i = 0; i < m_scopeButtons.size(); ++i) m_scopeButtons.at(i)->setChecked(i == int(m_scope));
     }
     void doSearch() {
         m_host.traceAction(m_rename ? "name-input" : "search", "submit-search");
@@ -897,7 +937,7 @@ private:
         const QString q = m_field->text().trimmed();
         if (q.isEmpty()) { showMsg(QCoreApplication::translate("SearchWindow", "Введите часть названия")); return; }
         const SearchSettings settings = m_host.settings();
-        setSearchResults(findLocalFiles(settings.root, q, m_booksOnly, settings.showHidden));
+        setSearchResults(findLocalFiles(settings.root, q, m_scope, settings.showHidden));
         dismissSearchKeyboard();
         m_host.log(QString::fromUtf8("ksearch results: %1").arg(m_paths.size()));
     }
@@ -1025,7 +1065,7 @@ private:
             m_touchActive = true;
             m_press.restart(); m_pressPos = p; m_moved = false; m_twoFinger = false;
             m_longBtn = buttonAt(p); m_longFired = false; m_longTimer.stop();
-            if (m_longBtn && m_longBtn != m_backspaceBtn && m_longBtn != m_bookModeBtn
+            if (m_longBtn && m_longBtn != m_backspaceBtn && m_longBtn != m_filterBtn
                 && (BuiltinKeyboard::hasLongAction(m_longBtn->property("role").toString()) || m_longBtn->property("holdDigit").isValid()))
                 m_longTimer.start();
             else m_longBtn = nullptr;
@@ -1139,10 +1179,13 @@ private:
     ConfirmationCardUi m_rescanCard;
     QWidget *m_rescanShade = nullptr;
     QString m_pendingRescanBook;
-    QPushButton *m_closeBtn = nullptr, *m_backspaceBtn = nullptr, *m_bookModeBtn = nullptr;
+    QPushButton *m_closeBtn = nullptr, *m_backspaceBtn = nullptr, *m_filterBtn = nullptr;
     QWidget *m_entryPanel = nullptr, *m_inputBar = nullptr, *m_scopeBar = nullptr, *m_hintBox = nullptr;
     QLabel *m_scopeLabel = nullptr, *m_hintLabel = nullptr;
-    bool m_booksOnly = false, m_hasSearched = false, m_keyboardDismissed = false, m_inputMethodUnavailable = false;
+    QWidget *m_scopeChoices = nullptr;
+    QVector<QPushButton *> m_scopeButtons;
+    SearchScope m_scope = SearchScope::All;
+    bool m_hasSearched = false, m_keyboardDismissed = false, m_inputMethodUnavailable = false;
     QHBoxLayout *m_titleRow = nullptr, *m_inputRow = nullptr;
     QWidget *m_kbBox = nullptr;
     QVBoxLayout *m_kbLay = nullptr;

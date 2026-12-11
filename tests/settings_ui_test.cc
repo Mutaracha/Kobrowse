@@ -815,11 +815,11 @@ class SettingsUiTest {
         SearchPlace place;
         place.query = QStringLiteral("sample draft");
         place.cursor = 6;
-        place.booksOnly = true;
+        place.scope = SearchScope::Images;
         place.searched = true;
         place.showHidden = SHOW_HIDDEN;
         for (int i = 0; i < 50; ++i) {
-            const auto name = QStringLiteral("sample-%1.epub").arg(i);
+            const auto name = QStringLiteral("sample-%1.png").arg(i);
             place.results.append(FileSearchResult{QStringLiteral("/saved/") + name, name, QString()});
         }
         search->restorePlace(place);
@@ -839,7 +839,7 @@ class SettingsUiTest {
         const auto before = KobrowseIoTest::counts().qtListings;
         search->restorePlace(g_searchPlace);
         search->show(); QApplication::processEvents();
-        require(search->m_field->text() == place.query && search->cursorPos() == 6 && search->m_booksOnly
+        require(search->m_field->text() == place.query && search->cursorPos() == 6 && search->m_scope == SearchScope::Images
                 && search->m_paths.size() == 50 && !search->isSearchKeyboardVisible()
                 && search->m_list->verticalScrollBar()->value() == scrollPosition
                 && KobrowseIoTest::counts().qtListings == before,
@@ -1651,8 +1651,8 @@ class SettingsUiTest {
                 && search->m_title->text() == QString::fromUtf8("Поиск")
                 && search->m_closeBtn != nullptr && search->m_closeBtn->objectName() == "closeSearch"
                 && search->m_backspaceBtn != nullptr && search->m_backspaceBtn->property("role").toString() == "ClearInput"
-                && search->m_bookModeBtn != nullptr && search->m_bookModeBtn->property("role").toString() == "Book"
-                && !search->m_booksOnly
+                && search->m_filterBtn != nullptr && search->m_filterBtn->property("role").toString() == "Filter"
+                && search->m_scope == SearchScope::All
                 && search->m_scopeLabel->text() == QString::fromUtf8("ОБЛАСТЬ ПОИСКА: ВСЕ ФАЙЛЫ")
                 && !initialHint.isEmpty()
                 && search->m_hintLabel->styleSheet().contains("#505050"),
@@ -1710,9 +1710,12 @@ class SettingsUiTest {
                 && !search->m_kbBox->isVisible(),
                 "all-files search with SHOW_HIDDEN=false omits hidden paths and auto-hides keyboard again");
 
-        search->m_bookModeBtn->click();
-        require(search->m_booksOnly
-                && search->m_bookModeBtn->property("locked").toBool()
+        search->m_filterBtn->click();
+        require(search->m_scopeChoices->isVisible() && search->m_scope == SearchScope::All,
+                "filter button displays choices without changing scope");
+        search->m_scopeButtons.at(int(SearchScope::Books))->click();
+        require(search->m_scope == SearchScope::Books
+                && search->m_filterBtn->property("locked").toBool()
                 && search->m_scopeLabel->text() == QString::fromUtf8("ОБЛАСТЬ ПОИСКА: ТОЛЬКО КНИГИ")
                 && search->m_hintLabel->text() == initialHint
                 && search->m_deviceStatus->statusText() == QString::fromUtf8("Найдено: 1")
@@ -1721,8 +1724,14 @@ class SettingsUiTest {
 
         // Switch back to all-files and tap non-book results: .json opens TextEditorWindow,
         // .png opens ImageViewerWindow, and .bin reveals parent folder in KobrowseWindow.
-        search->m_bookModeBtn->click();
-        require(!search->m_booksOnly && search->m_paths.contains(jsonPath)
+        search->m_filterBtn->click();
+        search->m_scopeButtons.at(int(SearchScope::Images))->click();
+        require(search->m_scope == SearchScope::Images && !search->m_paths.contains(jsonPath)
+                && search->m_paths.contains(imgInSub) && !search->m_paths.contains(epubInDir),
+                "image filter keeps images and excludes books and text");
+        search->m_filterBtn->click();
+        search->m_scopeButtons.at(int(SearchScope::All))->click();
+        require(search->m_scope == SearchScope::All && search->m_paths.contains(jsonPath)
                 && search->m_paths.contains(imgInSub) && search->m_paths.contains(binInSub),
                 "toggling book mode off restores all-files search results");
         const int jsonIdx = search->m_paths.indexOf(jsonPath);

@@ -645,8 +645,40 @@
             <translation>SEARCH SCOPE: BOOKS ONLY</translation>
         </message>
         <message>
-            <source>Область поиска: книги или все файлы</source>
-            <translation>Search scope: books or all files</translation>
+            <source>Все</source>
+            <translation>All</translation>
+        </message>
+        <message>
+            <source>Книги</source>
+            <translation>Books</translation>
+        </message>
+        <message>
+            <source>Текст</source>
+            <translation>Text</translation>
+        </message>
+        <message>
+            <source>Изображения</source>
+            <translation>Images</translation>
+        </message>
+        <message>
+            <source>Архивы</source>
+            <translation>Archives</translation>
+        </message>
+        <message>
+            <source>ОБЛАСТЬ ПОИСКА: ТЕКСТ</source>
+            <translation>SEARCH SCOPE: TEXT</translation>
+        </message>
+        <message>
+            <source>ОБЛАСТЬ ПОИСКА: ИЗОБРАЖЕНИЯ</source>
+            <translation>SEARCH SCOPE: IMAGES</translation>
+        </message>
+        <message>
+            <source>ОБЛАСТЬ ПОИСКА: АРХИВЫ</source>
+            <translation>SEARCH SCOPE: ARCHIVES</translation>
+        </message>
+        <message>
+            <source>Фильтр по типу файла</source>
+            <translation>File type filter</translation>
         </message>
         <message>
             <source>Обновить и открыть</source>
