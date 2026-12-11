@@ -1205,11 +1205,16 @@ class SettingsUiTest {
             require(ce->currentPageIndex() == 1 && !g_editor->m_confirm->isVisible(), "editor jumps to requested page");
             const int anchor = ce->cursorForPosition(QPoint(0, 2)).position();
             require(anchor > 0, "page two starts after the beginning of the source");
+            QTextCursor firstLine(ce->document());
+            firstLine.setPosition(anchor);
+            const int viewTop = ce->cursorRect(firstLine).top();
             const int layoutPasses = ce->layoutPasses();
             g_editor->setEditMode(true);
             QApplication::processEvents();
             require(ce->textCursor().position() == anchor && ce->cursorRect().intersects(ce->viewport()->rect()),
                     "edit mode anchors the visible source page instead of resetting to the start");
+            require(qAbs(ce->cursorRect().top() - viewTop) <= 1,
+                    "the first visible line shares its vertical inset in both modes");
             const auto editLines = ce->collectVisualLines();
             require(editLines.size() > 5, "scrolled edit fixture has multiple lines");
             const int inset = qRound(ce->document()->documentMargin());
@@ -1245,12 +1250,15 @@ class SettingsUiTest {
         browser->openFile(bigLog);
         require(browser->m_workOverlay->isVisible() && browser->m_workCancel->isEnabled() && !g_editor,
                 "large text shows a cancellable opening card before preparing the editor");
+        QApplication::processEvents();
+        require(browser->m_pendingTextEditor && browser->m_pendingTextEditor->m_editor->layoutPasses() == 0,
+                "large open yields before finishing the first pagination pass");
         browser->m_workCancel->click();
-        for (int i = 0; i < 3; ++i) QApplication::processEvents();
+        for (int i = 0; i < 4; ++i) QApplication::processEvents();
         require(!browser->m_workOverlay->isVisible() && !g_editor,
                 "cancel returns to the browser without opening the editor");
         browser->openFile(bigLog);
-        for (int i = 0; i < 3; ++i) QApplication::processEvents();
+        for (int i = 0; i < 500 && browser->m_busy; ++i) QApplication::processEvents();
         require(!browser->m_workOverlay->isVisible() && !browser->m_confirm->isVisible() && g_editor && g_editor->isVisible(),
                 "opening a 520 KiB file starts the viewer without a size prompt");
         g_editor->close();
@@ -2359,6 +2367,9 @@ class SettingsUiTest {
         w.m_clipboard.replace(QStringList() << source + "/same.txt" << source + "/free.txt", true);
         w.startPaste();
         require(w.m_pendingDelete == ConfirmPasteConflicts && w.m_confirm->isVisible(), "mixed move asks how to resolve conflicts");
+        QApplication::processEvents();
+        for (const auto *button : {w.m_confirmNo, w.m_confirmYes})
+            require(button->width() >= button->sizeHint().width(), "move conflict caption fits its styled button");
         w.m_confirmNo->click();
         QFile existing(target + "/same.txt");
         require(existing.open(QIODevice::ReadOnly) && existing.readAll() == (target + "/same.txt").toUtf8()

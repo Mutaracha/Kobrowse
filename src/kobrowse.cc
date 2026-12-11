@@ -793,7 +793,7 @@ static bool ktext_open(QWidget *fallbackHost, const QString &root, const QString
     QElapsedTimer phase = openTimer;
     const qint64 preWidgetMs = phase.isValid() ? phase.restart() : 0;
     g_editor = new TextEditorWindow(host, root, trash, path, doc, allowAdds, allowKobo, startInEditMode,
-                                   textEditorHost(), onSaved, openTimer);
+                                   textEditorHost(), onSaved, openTimer, covered);
     const qint64 constructMs = phase.isValid() ? phase.restart() : 0;
     attachSleepWindow(g_editor.data());
     const qint64 attachMs = phase.isValid() ? phase.restart() : 0;
@@ -2195,7 +2195,7 @@ private:
             m_pendingDelete = ConfirmPasteConflicts;
             const bool canSkip = request.cut && request.conflicts.size() < request.sources.size();
             showConfirmation(text, QCoreApplication::translate("Browser", "Сохранить обе версии"),
-                canSkip ? QCoreApplication::translate("Browser", "Пропустить совпадения")
+                canSkip ? QCoreApplication::translate("Browser", "Пропустить")
                         : QCoreApplication::translate("Browser", "Отмена"));
             return;
         }
@@ -3035,13 +3035,19 @@ private:
             } else {
                 m_textCancelled = true;
             }
-            // Let queued input run after the synchronous Qt layout, before publication.
-            QTimer::singleShot(0, this, [this]() {
-                if (!m_textOpening) return;
-                m_textReady = true;
-                if (!m_busyTouches) finishTextOpen();
-            });
+            QTimer::singleShot(0, this, [this]() { advanceTextOpen(); });
         });
+    }
+
+    void advanceTextOpen() {
+        if (!m_textOpening) return;
+        if (!m_textCancelled && isVisible() && !usbPluggedInViewVisible() && m_pendingTextEditor
+            && !m_pendingTextEditor->stepOpeningLayout()) {
+            QTimer::singleShot(0, this, [this]() { advanceTextOpen(); });
+            return;
+        }
+        m_textReady = true;
+        if (!m_busyTouches) finishTextOpen();
     }
 
     QString openTextEditorNow(const QString &path, bool startInEditMode, qint64 preflightMs, bool covered, bool trashPreview) {

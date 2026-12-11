@@ -914,8 +914,8 @@ Original folder: </translation>
             <translation>Name conflicts: %1. Save under new names?</translation>
         </message>
         <message>
-            <source>Пропустить совпадения</source>
-            <translation>Skip conflicts</translation>
+            <source>Пропустить</source>
+            <translation>Skip</translation>
         </message>
         <message>
             <source>Сохранить обе версии</source>

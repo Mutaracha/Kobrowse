@@ -48,7 +48,7 @@ public:
     TextEditorWindow(QWidget *parent, const QString &root, const QString &trash, const QString &path,
                      const TextDocumentData &doc, bool allowAdds, bool allowKobo, bool startInEditMode,
                      const TextEditorHost &host, const std::function<void()> &onSaved = std::function<void()>(),
-                     const QElapsedTimer &openClock = QElapsedTimer())
+                     const QElapsedTimer &openClock = QElapsedTimer(), bool staged = false)
         : QWidget(parent), m_host(host), m_openClock(openClock),
           m_root(root), m_trash(trash), m_path(path),
           m_rawText(doc.text), m_savedText(doc.text),
@@ -345,6 +345,7 @@ public:
         });
 
         m_editor->setReadOnly(true);
+        if (staged) m_editor->beginOpeningLayout();
         // Opening directly into edit mode creates only the editable document.
         if (!m_startInEditMode) refreshDocumentContent(false);
         updateHeaderAndFooter();
@@ -516,6 +517,15 @@ public:
                 .arg(phase.elapsed() + setupMs)
                 .arg(m_prepareMs).arg(m_documentPaginateMs).arg(m_editor->layoutPasses() - beforeLayout));
         }
+    }
+
+    bool stepOpeningLayout() {
+        if (!m_editor->stepOpeningLayout()) return false;
+        updatePagination();
+        queueProfile(QStringLiteral("opening layout complete: from_open_ms=%1 qt_layout_ms=%2 line_scan_ms=%3")
+            .arg(m_openClock.isValid() ? m_openClock.elapsed() : 0)
+            .arg(m_editor->qtLayoutMs()).arg(m_editor->lineScanMs()));
+        return true;
     }
 
     void refreshConfiguredFont() {

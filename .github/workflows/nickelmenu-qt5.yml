@@ -4,7 +4,7 @@ on:
     paths:
       - '.github/workflows/nickelmenu-qt5.yml'
       - 'scripts/build-nickelmenu-qt5.sh'
-      - 'integrations/nickelmenu/**'
+      - 'integrations/nickelmenu/**/*.patch'
 
 permissions:
   contents: read

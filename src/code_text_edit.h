@@ -24,7 +24,9 @@ public:
     };
 
     explicit CodeTextEdit(QWidget *parent, double dpi) : QTextEdit(parent), m_dpi(dpi) {
-        document()->setDocumentMargin(qMax(7, qRound(9 * m_dpi / 300.0)));
+        // Both modes use the viewport padding; a document margin would shift
+        // the first editable line relative to the paged view.
+        document()->setDocumentMargin(0);
         m_gutter = new GutterWidget(this);
         m_gutter->setObjectName(QStringLiteral("textEditorGutter"));
         preferPartialEink(m_gutter);
@@ -150,7 +152,7 @@ public:
     qint64 lineScanMs() const { return m_lineScanMs; }
 
     void rebuildPagination(bool editMode) {
-        if (m_updatingLayout) return;
+        if (m_updatingLayout || m_openingLayout) return;
         m_updatingLayout = true;
         m_editMode = editMode;
         updateGutterMetrics();
@@ -207,6 +209,43 @@ public:
         m_updatingLayout = false;
         if (m_gutter && m_gutter->isVisible()) m_gutter->update();
         viewport()->update();
+    }
+
+    void beginOpeningLayout() {
+        m_openingLayout = true;
+        m_openingWidth = -1;
+        document()->documentLayout()->installEventFilter(this);
+    }
+
+    // Advance Qt's lazy layout, yielding to touch events between slices. Qt
+    // cannot interrupt one paragraph internally (notably a long unbroken log).
+    bool stepOpeningLayout() {
+        if (!m_openingLayout) return true;
+        const int width = viewport()->width();
+        if (width != m_openingWidth) {
+            m_openingWidth = width;
+            m_openingBlock = document()->begin();
+            if (qRound(document()->textWidth()) != width) document()->setTextWidth(width);
+        }
+        QElapsedTimer phase;
+        phase.start();
+        auto *layout = document()->documentLayout();
+        while (m_openingBlock.isValid()) {
+            // Ask for a later block, not every line, so Qt can reuse checkpoints.
+            const int pos = m_openingBlock.position();
+            m_openingBlock = document()->findBlock(qMin(pos + 2048, document()->characterCount() - 1));
+            layout->blockBoundingRect(m_openingBlock);
+            m_openingBlock = m_openingBlock.next();
+            if (phase.elapsed() >= 20 && m_openingBlock.isValid()) {
+                if (m_profilePagination) m_qtLayoutMs += phase.elapsed();
+                return false;
+            }
+        }
+        if (m_profilePagination) m_qtLayoutMs += phase.elapsed();
+        layout->removeEventFilter(this);
+        m_openingLayout = false;
+        rebuildPagination(false);
+        return true;
     }
 
     int pageCount() const { return qMax(1, m_pageOffsets.size()); }
@@ -325,7 +364,16 @@ protected:
         placeGutter();
     }
 
+    bool eventFilter(QObject *object, QEvent *event) override {
+        // Qt's own lazy timer grows its work exponentially. During opening,
+        // the slices above drive the same layout without those long callbacks.
+        if (m_openingLayout && object == document()->documentLayout() && event->type() == QEvent::Timer)
+            return true;
+        return QTextEdit::eventFilter(object, event);
+    }
+
     void paintEvent(QPaintEvent *e) override {
+        if (m_openingLayout) return;
         QTextEdit::paintEvent(e);
         const int vpW = viewport()->width();
         const int vpH = viewport()->height();
@@ -408,6 +456,7 @@ private:
     }
 
     void paintGutter(QWidget *g) {
+        if (m_openingLayout) return;
         QPainter p(g);
         p.fillRect(g->rect(), Qt::white);
         p.setPen(QPen(QColor(150, 150, 150), 1, Qt::SolidLine, Qt::FlatCap));
@@ -448,6 +497,9 @@ private:
     QFont m_cachedFont;
     QTextOption::WrapMode m_cachedWrap = QTextOption::NoWrap;
     bool m_showLineNumbers = true;
+    bool m_openingLayout = false;
+    int m_openingWidth = -1;
+    QTextBlock m_openingBlock;
     int m_layoutPasses = 0;
     bool m_editMode = false;
     bool m_updatingLayout = false;
