@@ -17,7 +17,13 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - run: bash scripts/build-nickelmenu-qt5.sh
+      - run: |
+          if ! bash scripts/build-nickelmenu-qt5.sh > "$RUNNER_TEMP/nickelmenu.log" 2>&1; then
+            cat "$RUNNER_TEMP/nickelmenu.log"
+            grep -E 'error:|Error [0-9]|AssertionError|undefined reference' "$RUNNER_TEMP/nickelmenu.log" | head -n 12 | while IFS= read -r line; do echo "::error::$line"; done
+            exit 1
+          fi
+          cat "$RUNNER_TEMP/nickelmenu.log"
       - uses: actions/upload-artifact@v7
         with:
           name: NickelMenu-Qt5-direct-tabs-${{ github.run_number }}-${{ github.sha }}
