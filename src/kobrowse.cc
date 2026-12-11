@@ -696,6 +696,8 @@ static ConfirmationMetrics confirmationMetrics() {
     return {SCREEN_DPI, GAP, BTN_HEIGHT};
 }
 
+static SearchPlace g_searchPlace;
+
 static SearchHost searchHost() {
     return {
         []() -> SearchSettings {
@@ -718,7 +720,8 @@ static SearchHost searchHost() {
         bookOpenDenial, bookNotInLibraryMessage,
         [](const QString &path, QString &error, bool *missing) { return openBook(path, true, error, missing); },
         openNonBookSearchResult, rescanLibraryAndOpenBook,
-        hideBrowserForBookRescan, closeBrowserAfterBookOpen, restoreBrowserAfterBookRescan
+        hideBrowserForBookRescan, closeBrowserAfterBookOpen, restoreBrowserAfterBookRescan,
+        [](QWidget *window, const SearchPlace &place) { if (g_search == window) g_searchPlace = place; }
     };
 }
 
@@ -735,6 +738,7 @@ static void ksearch_open() {
     if (!host) { klog(u8("ksearch: no host")); return; }
     screenTrace("action", "search", "open");
     g_search = new SearchWindow(host, searchHost());
+    g_search->restorePlace(g_searchPlace);
     attachSleepWindow(g_search);
     g_search->setGeometry(host->rect());
     g_search->show(); g_search->raise();

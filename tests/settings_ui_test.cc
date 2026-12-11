@@ -806,6 +806,48 @@ class SettingsUiTest {
         QFile::remove(versionPath);
         QFile::remove(markerPath);
     }
+    static void testSearchPlace() {
+        const SearchPlace saved = g_searchPlace;
+        QWidget host; host.resize(768, 1024); host.show();
+        auto *search = new SearchWindow(&host, searchHost());
+        g_search = search;
+        search->setGeometry(host.rect());
+        SearchPlace place;
+        place.query = QStringLiteral("sample draft");
+        place.cursor = 6;
+        place.booksOnly = true;
+        place.searched = true;
+        place.showHidden = SHOW_HIDDEN;
+        for (int i = 0; i < 50; ++i) {
+            const auto name = QStringLiteral("sample-%1.epub").arg(i);
+            place.results.append(FileSearchResult{QStringLiteral("/saved/") + name, name, QString()});
+        }
+        search->restorePlace(place);
+        search->show(); QApplication::processEvents();
+        search->m_list->scrollToItem(search->m_list->topLevelItem(12), QAbstractItemView::PositionAtTop);
+        auto *scroll = search->m_list->verticalScrollBar();
+        scroll->setValue(scroll->value() + 7);
+        const int scrollPosition = scroll->value();
+        require(scrollPosition > 0, "search snapshot starts below first result");
+        search->close();
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        require(!g_search && g_searchPlace.topRow == 12 && g_searchPlace.pixelOffset == 7,
+                "closing search captures the visible result and its pixel offset");
+        search = new SearchWindow(&host, searchHost());
+        g_search = search;
+        search->setGeometry(host.rect());
+        const auto before = KobrowseIoTest::counts().qtListings;
+        search->restorePlace(g_searchPlace);
+        search->show(); QApplication::processEvents();
+        require(search->m_field->text() == place.query && search->cursorPos() == 6 && search->m_booksOnly
+                && search->m_paths.size() == 50 && !search->isSearchKeyboardVisible()
+                && search->m_list->verticalScrollBar()->value() == scrollPosition
+                && KobrowseIoTest::counts().qtListings == before,
+                "reopening search restores query, scope and scroll without rescanning");
+        search->close(); QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        g_searchPlace = saved;
+    }
+
     static void testEditorProfile() {
         static QStringList records;
         records.clear();
@@ -4208,7 +4250,7 @@ public:
         KobrowseWindow fresh(nullptr);
         require(!fresh.m_allowKobo, "new browser starts without kobo permission");
         testAlignedKeyboardRows(); testShiftPaint(); testScreenshotPath(); testSuccessfulBookHandoff(); testLibraryRescanAndOpenBook(); testMinimumFirmwareEnforcement();
-        testEditorProfile(); testTextEditorAndCreateTextFile(); testCloseBrowserLibraryRescanPrompt();
+        testSearchPlace(); testEditorProfile(); testTextEditorAndCreateTextFile(); testCloseBrowserLibraryRescanPrompt();
         testExitCleanup(); testRepeatedWindowCleanup(); testBookSurfaceTrace(); testSettingsChanges(); testTriggerShutdown(); testPendingWorkLifecycle(); testRunningWorkLifecycleOrdering();
     }
 };

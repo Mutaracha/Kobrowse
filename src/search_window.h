@@ -32,6 +32,13 @@ struct SearchSettings {
     ConfirmationMetrics confirmation;
 };
 
+struct SearchPlace {
+    QString query;
+    QVector<FileSearchResult> results;
+    int cursor = 0, topRow = -1, pixelOffset = 0;
+    bool searched = false, booksOnly = false, showHidden = false;
+};
+
 struct SearchHost {
     SearchSettings (*settings)();
     QFont (*bodyFont)();
@@ -49,6 +56,7 @@ struct SearchHost {
     void (*rescanBook)(const QString &, const std::function<void()> &, const std::function<void(const QString &)> &);
     bool (*hideBrowser)();
     void (*closeBrowser)(), (*restoreBrowser)(bool);
+    void (*rememberPlace)(QWidget *, const SearchPlace &);
 };
 
 class QueryField : public QWidget {
@@ -476,10 +484,35 @@ public:
         static_cast<QVBoxLayout *>(layout())->insertStretch(0, 1);
         updateKeys();
     }
+    void restorePlace(const SearchPlace &place) {
+        m_field->setText(place.query);
+        setCursorPos(place.cursor);
+        m_booksOnly = place.booksOnly;
+        if (!place.searched || place.showHidden != m_host.settings().showHidden) return;
+        setSearchResults(place.results);
+        m_keyboardDismissed = true;
+        m_kbBox->hide();
+        m_restoreRow = place.topRow;
+        m_restoreOffset = place.pixelOffset;
+    }
+
     ~SearchWindow() { qApp->removeEventFilter(this); m_host.release(this); }
 
 protected:
     void closeEvent(QCloseEvent *event) override {
+        if (!m_rename && !m_host.usbClosing() && m_host.rememberPlace) {
+            const QModelIndex top = m_list->indexAt(QPoint(1, 0));
+            SearchPlace place;
+            place.query = m_field->text();
+            place.results = m_results;
+            place.cursor = cursorPos();
+            place.topRow = top.isValid() ? top.row() : -1;
+            place.pixelOffset = top.isValid() ? -m_list->visualRect(top).top() : 0;
+            place.searched = m_hasSearched;
+            place.booksOnly = m_booksOnly;
+            place.showHidden = m_resultsShowHidden;
+            m_host.rememberPlace(this, place);
+        }
         m_edgeBrightness.cancel();
         m_longTimer.stop(); m_inputTimer.stop(); m_submitTimer.stop(); m_msgTimer.stop();
         qApp->removeEventFilter(this);
@@ -514,6 +547,16 @@ protected:
         const int w = qMax(240, this->width() - 24);
         if (m_kbBox && m_kbLay->count() && w != m_lastKbWidth) buildKeyboard();
         if (!m_keyboardDismissed || m_rename) beginInputProbe();
+        if (m_restoreRow >= 0) {
+            layout()->activate();
+            m_list->doItemsLayout();
+            if (auto *item = m_list->topLevelItem(m_restoreRow)) {
+                m_list->scrollToItem(item, QAbstractItemView::PositionAtTop);
+                auto *scroll = m_list->verticalScrollBar();
+                scroll->setValue(scroll->value() + m_restoreOffset);
+            }
+            m_restoreRow = -1;
+        }
     }
     void hideEvent(QHideEvent *e) override {
         m_edgeBrightness.cancel();
@@ -853,10 +896,17 @@ private:
         hideRescanMenu();
         const QString q = m_field->text().trimmed();
         if (q.isEmpty()) { showMsg(QCoreApplication::translate("SearchWindow", "Введите часть названия")); return; }
-        m_list->clear(); m_paths.clear();
-        m_hasSearched = true;
         const SearchSettings settings = m_host.settings();
-        for (const FileSearchResult &result : findLocalFiles(settings.root, q, m_booksOnly, settings.showHidden)) {
+        setSearchResults(findLocalFiles(settings.root, q, m_booksOnly, settings.showHidden));
+        dismissSearchKeyboard();
+        m_host.log(QString::fromUtf8("ksearch results: %1").arg(m_paths.size()));
+    }
+    void setSearchResults(const QVector<FileSearchResult> &results) {
+        m_list->clear(); m_paths.clear();
+        m_results = results;
+        m_hasSearched = true;
+        m_resultsShowHidden = m_host.settings().showHidden;
+        for (const FileSearchResult &result : results) {
             m_paths << result.path;
             QTreeWidgetItem *item = new QTreeWidgetItem(m_list);
             item->setText(0, result.name);
@@ -865,8 +915,6 @@ private:
         if (m_hintBox && !m_rename) m_hintBox->setVisible(m_paths.isEmpty());
         if (m_paths.isEmpty()) showMsg(QCoreApplication::translate("SearchWindow", "Ничего не найдено"));
         else showMsg(QCoreApplication::translate("SearchWindow", "Найдено: %n", nullptr, m_paths.size()));
-        dismissSearchKeyboard();
-        m_host.log(QString::fromUtf8("ksearch results: %1").arg(m_paths.size()));
     }
     enum SearchMenuAction { SearchActClose = 0, SearchActRescanOpen = 1 };
     void placeRescanMenu() {
@@ -1102,6 +1150,9 @@ private:
     QVector<QPushButton *> m_btns;
     QFont m_fKey, m_fFunc;
     QStringList m_paths;
+    QVector<FileSearchResult> m_results;
+    bool m_resultsShowHidden = false;
+    int m_restoreRow = -1, m_restoreOffset = 0;
     std::function<QString(const QString &)> m_rename;
     std::function<void()> m_cancelled;
     bool m_completed = false;
