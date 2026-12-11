@@ -420,7 +420,7 @@ private:
                 plainProduced += quint64(block);
             }
         } else if (!inflatePayload(entry, packedRemaining, plainProduced, checksum,
-                                   compressed, expanded)) {
+                                   compressed, expanded, output)) {
             return false;
         }
         return plainProduced == entry.plainBytes && quint32(checksum) == entry.crc;
@@ -428,7 +428,7 @@ private:
 
     bool inflatePayload(const ZipEntry &entry, quint64 &packedRemaining,
                         quint64 &plainProduced, uLong &checksum,
-                        char *compressed, char *expanded) {
+                        char *compressed, char *expanded, ZipSink *output) {
         Inflater inflater;
         if (!inflater.ready()) return false;
         z_stream *stream = inflater.state();
