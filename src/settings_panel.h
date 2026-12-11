@@ -39,7 +39,7 @@ protected:
 };
 
 // Пункты экрана «Настройки»: ключ config.json, подпись, тип, шаг, пределы, знаков после запятой
-enum SetType { S_NUM, S_FONT, S_BOOL, S_LANGUAGE };
+enum SetType { S_NUM, S_FONT, S_BOOL, S_LANGUAGE, S_KEYBOARD_LANGUAGE };
 struct SetItem { const char *key, *label; SetType type; double step, lo, hi; int dec; };
 static const SetItem SET_ITEMS[] = {
     { "list_pt",       QT_TRANSLATE_NOOP("KobrowseSettings", "Размер шрифта списка"),    S_NUM,  0.5, 7,   14,   1 },
@@ -58,7 +58,7 @@ static const SetItem SET_ITEMS[] = {
     { "hide_kobo_text",     QT_TRANSLATE_NOOP("KobrowseSettings", "Скрывать текстовые файлы редактора"), S_BOOL, 0, 0, 1, 0 },
     { "archive_screenshots", QT_TRANSLATE_NOOP("KobrowseSettings", "Скриншоты кнопкой питания"), S_BOOL, 0, 0, 1, 0 },
     { "use_native_keyboard", QT_TRANSLATE_NOOP("KobrowseSettings", "Системная клавиатура Kobo"),      S_BOOL, 0, 0, 1, 0 },
-    { "keyboard_default_english", QT_TRANSLATE_NOOP("KobrowseSettings", "Английская раскладка по умолчанию"), S_BOOL, 0, 0, 1, 0 },
+    { "keyboard_default_language", QT_TRANSLATE_NOOP("KobrowseSettings", "Язык клавиатуры по умолчанию"), S_KEYBOARD_LANGUAGE, 0, 0, 0, 0 },
     { "hide_kobo_dotfiles", QT_TRANSLATE_NOOP("KobrowseSettings", "Скрывать папки и файлы с точкой"),    S_BOOL, 0, 0, 1, 0 },
     { "ui_language", QT_TRANSLATE_NOOP("KobrowseSettings", "Язык"), S_LANGUAGE, 0, 0, 0, 0 },
 };
@@ -138,7 +138,7 @@ struct SettingsPanel {
     FooterNotice *m_settingsNotice = nullptr;
     QList<QLabel *> m_setLabels;
     QStringList m_fonts;
-    QVector<SettingChoiceButton *> m_fontChoices, m_languageChoices;
+    QVector<SettingChoiceButton *> m_fontChoices, m_languageChoices, m_keyboardLanguageChoices;
     QScrollArea *m_settingsScroll = nullptr;
     QWidget *m_groupBlocks[GroupCount] = {}, *m_groupBodies[GroupCount] = {};
     QPushButton *m_advancedButtons[GroupCount] = {};
@@ -258,7 +258,7 @@ struct SettingsPanel {
                         : key == QString::fromUtf8("show_hidden") ? QCoreApplication::translate("KobrowseSettings", "Включает файлы и папки с точкой в начале имени.")
                         : key == QString::fromUtf8("trash_enabled") ? QCoreApplication::translate("KobrowseSettings", "Без корзины удаление необратимо и требует подтверждения.")
                         : key == QString::fromUtf8("archive_screenshots") ? KobrowseUi::screenshotHint()
-                        : key == QString::fromUtf8("keyboard_default_english") ? QCoreApplication::translate("KobrowseSettings", "Только для клавиатуры Kobrowse; язык интерфейса не меняется.")
+                        : key == QString::fromUtf8("keyboard_default_language") ? QCoreApplication::translate("KobrowseSettings", "Только для клавиатуры Kobrowse; язык интерфейса не меняется.")
                         : key == QString::fromUtf8("use_native_keyboard") ? QCoreApplication::translate("KobrowseSettings", "При выключении используется встроенная клавиатура Kobrowse.")
                         : key == QString::fromUtf8("open_books") ? QCoreApplication::translate("KobrowseSettings", "Действует в списке файлов и в поиске.")
                         : key == QString::fromUtf8("hide_kobo_images") ? QCoreApplication::translate("KobrowseSettings", "Исключает изображения из библиотеки Kobo. В Kobrowse они остаются доступны.")
@@ -283,15 +283,16 @@ struct SettingsPanel {
                     toggle->setAccessibleName(settingLabel);
                     r->addWidget(toggle);
                     QObject::connect(toggle, &QPushButton::clicked, owner, [step, i]() { step(i, 1); });
-                } else if (SET_ITEMS[i].type == S_LANGUAGE) {
-                    const char *labels[] = {QT_TRANSLATE_NOOP("KobrowseSettings", "Авто"),
+                } else if (SET_ITEMS[i].type == S_LANGUAGE || SET_ITEMS[i].type == S_KEYBOARD_LANGUAGE) {
+                    const bool keyboard = SET_ITEMS[i].type == S_KEYBOARD_LANGUAGE;
+                    const char *labels[] = {keyboard ? QT_TRANSLATE_NOOP("KobrowseSettings", "Системный") : QT_TRANSLATE_NOOP("KobrowseSettings", "Авто"),
                         QT_TRANSLATE_NOOP("KobrowseSettings", "Русский"), QT_TRANSLATE_NOOP("KobrowseSettings", "Английский")};
                     const char *values[] = {"auto", "ru", "en"};
                     for (int option = 0; option < 3; ++option) {
                         auto *button = new SettingChoiceButton(QCoreApplication::translate("KobrowseSettings", labels[option]), fBtn, false, line, metrics.buttonMargin, metrics.buttonPen);
                         const QString mode = QString::fromLatin1(values[option]);
-                        button->setObjectName(QString::fromUtf8("languageChoice_") + mode);
-                        m_languageChoices << button;
+                        button->setObjectName(QString::fromLatin1(keyboard ? "keyboardLanguageChoice_" : "languageChoice_") + mode);
+                        (keyboard ? m_keyboardLanguageChoices : m_languageChoices) << button;
                         r->addWidget(button, 1);
                         QObject::connect(button, &QPushButton::clicked, owner, [chooseLanguage, i, mode]() { chooseLanguage(i, mode); });
                     }

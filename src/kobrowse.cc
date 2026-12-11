@@ -165,7 +165,7 @@ static int     KEY_PX = 34;             // кегль поля запроса; �
 static int     SEARCH_LIST_PX = 42;
 static QString SEARCH_LIST_FONT;
 static bool    SHOW_HIDDEN = true, TRASH_ENABLED = true, ALLOW_ADDS = false, OPEN_BOOKS = true;
-static void setKeyboardDefaultLanguage(bool english);
+static void setKeyboardDefaultLanguage(const QString &mode);
 static bool    USE_NATIVE_KEYBOARD = true;
 // NickelHook can call the path hook during shared-library construction.
 static ScreenshotRestore<> &screenshotRestore() {
@@ -334,7 +334,7 @@ static void loadConfig() {
     const bool requested = num("archive_screenshots", 0, 0, 1) != 0;
     screenshotRestore().configure(requested);
     USE_NATIVE_KEYBOARD = num("use_native_keyboard", 1, 0, 1) != 0;
-    setKeyboardDefaultLanguage(num("keyboard_default_english", 0, 0, 1) != 0);
+    setKeyboardDefaultLanguage(canUpdate ? configValue(st, u8("keyboard_default_language")).toString() : QString());
     HIDE_KOBO_DOTFILES = num("hide_kobo_dotfiles", 1, 0, 1) != 0;
     setNickelIndexFilterOptions(HIDE_KOBO_IMAGES, HIDE_KOBO_TEXT, HIDE_KOBO_DOTFILES);
     ensureNickelIndexFilterHooks();
@@ -679,11 +679,14 @@ static const char *KSEARCH_TRIGGER = "/tmp/ksearch.open";
 
 using namespace BuiltinKeyboard;
 static BuiltinKeyboard::Session g_keyboardSession;
-static void setKeyboardDefaultLanguage(bool english) {
-    static int previous = -1;
-    const int index = english ? 1 : 0;
-    if (index != previous) {
-        previous = index;
+static void setKeyboardDefaultLanguage(const QString &value) {
+    static QString previousMode;
+    static int previousLayout = -1;
+    const QString mode = KobrowseUi::languageMode(value);
+    const int index = KobrowseUi::keyboardWantsEnglish(u8(KOBROWSE_ROOT), mode) ? 1 : 0;
+    if (mode != previousMode || index != previousLayout) {
+        previousMode = mode;
+        previousLayout = index;
         g_keyboardSession.select(index);
     }
 }
@@ -702,7 +705,7 @@ static void closeBrowserAfterBookOpen();
 static bool hideBrowserForBookRescan();
 static void restoreBrowserAfterBookRescan(bool wasVisible);
 static void browserClosed(QWidget *window);
-static void openNonBookSearchResult(QWidget *fallbackHost, const QString &path);
+static void openLocalSearchResult(QWidget *fallbackHost, const QString &path, bool revealOnly);
 
 static ConfirmationMetrics confirmationMetrics() {
     return {SCREEN_DPI, GAP, BTN_HEIGHT};
@@ -731,7 +734,7 @@ static SearchHost searchHost() {
         },
         bookOpenDenial, bookNotInLibraryMessage,
         [](const QString &path, QString &error, bool *missing) { return openBook(path, true, error, missing); },
-        openNonBookSearchResult, rescanLibraryAndOpenBook,
+        openLocalSearchResult, rescanLibraryAndOpenBook,
         hideBrowserForBookRescan, closeBrowserAfterBookOpen, restoreBrowserAfterBookRescan,
         [](QWidget *window, const SearchPlace &place) { if (g_search == window) g_searchPlace = place; }
     };
@@ -1366,7 +1369,7 @@ public:
         return true;
     }
 
-    void revealSearchResult(const QString &path) {
+    void revealSearchResult(const QString &path, bool revealOnly) {
         if (path.isEmpty() || !safeLocalPath(m_root, path)) return;
         if (m_panel.m_settings && m_panel.m_settings->isVisible()) showSettings(false);
         if (m_confirm && m_confirm->isVisible()) {
@@ -1390,7 +1393,7 @@ public:
         }
         show();
         raise();
-        if (fi.isFile() && !fi.isSymLink()) {
+        if (!revealOnly && fi.isFile() && !fi.isSymLink()) {
             if (isTextFileName(path)) openTextFile(path, false);
             else if (isViewerImageFileName(path)) openImageFile(path);
             else if (path.endsWith(u8(".zip"), Qt::CaseInsensitive)) startZipExtract(path, true);
@@ -3564,7 +3567,7 @@ private:
                         if (c != x) v = QString::number(c, 'f', SET_ITEMS[i].dec);
                     }
                 }
-                if (SET_ITEMS[i].type == S_LANGUAGE) v = KobrowseUi::languageMode(v);
+                if (SET_ITEMS[i].type == S_LANGUAGE || SET_ITEMS[i].type == S_KEYBOARD_LANGUAGE) v = KobrowseUi::languageMode(v);
                 m_setVals << v;
             }
             m_initialSetVals = m_setVals;
@@ -3665,10 +3668,11 @@ private:
                     if (!anySelected) m_panel.m_fontChoices[0]->setSelected(true);
                 }
             }
-            if (SET_ITEMS[i].type == S_LANGUAGE) {
+            if (SET_ITEMS[i].type == S_LANGUAGE || SET_ITEMS[i].type == S_KEYBOARD_LANGUAGE) {
+                const auto &choices = SET_ITEMS[i].type == S_LANGUAGE ? m_panel.m_languageChoices : m_panel.m_keyboardLanguageChoices;
                 const QStringList modes = QStringList() << "auto" << "ru" << "en";
-                for (int j = 0; j < m_panel.m_languageChoices.size(); ++j)
-                    m_panel.m_languageChoices[j]->setSelected(v == modes.at(j));
+                for (int j = 0; j < choices.size(); ++j)
+                    choices[j]->setSelected(v == modes.at(j));
             }
             if (m_panel.m_switches[i]) m_panel.m_switches[i]->setChecked(v.toDouble() != 0);
         }
@@ -4060,7 +4064,7 @@ static void kobrowse_open(const std::function<void(KobrowseWindow &)> &afterCrea
     klog(u8("window shown, host %1x%2, dpi %3").arg(host->width()).arg(host->height()).arg(SCREEN_DPI));
 }
 
-static void openNonBookSearchResult(QWidget *fallbackHost, const QString &path) {
+static void openLocalSearchResult(QWidget *fallbackHost, const QString &path, bool revealOnly) {
     if (path.isEmpty()) return;
     KobrowseWindow *browser = g_win ? g_win.data()
         : (fallbackHost ? fallbackHost->findChild<KobrowseWindow *>() : nullptr);
@@ -4069,11 +4073,11 @@ static void openNonBookSearchResult(QWidget *fallbackHost, const QString &path) 
         browser = g_win.data();
     }
     if (browser) {
-        browser->revealSearchResult(path);
+        browser->revealSearchResult(path, revealOnly);
         return;
     }
     const QFileInfo fi(path);
-    if (fallbackHost && fi.isFile() && !fi.isSymLink()) {
+    if (!revealOnly && fallbackHost && fi.isFile() && !fi.isSymLink()) {
         if (isTextFileName(path)) {
             TextDocumentData doc;
             QString err;

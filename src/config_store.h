@@ -25,7 +25,7 @@ inline const KeyDefault *knownKeys(int &count) {
         {"sleep_logging_enabled", "0"},
         {"show_hidden", "1"},
         {"archive_screenshots", "0"},
-        {"use_native_keyboard", "1"}, {"keyboard_default_english", "0"},
+        {"use_native_keyboard", "1"}, {"keyboard_default_language", "auto"},
         {"open_books", "1"},
         {"hide_kobo_images", "1"},
         {"hide_kobo_text", "1"},
@@ -74,7 +74,7 @@ inline bool cleanGroupedSettings(QJsonObject &kb, QString (*listFont)()) {
         "scale_pct", "icon_pt", "btn_radius_pt", "btn_font", "btn_pt", "msg_pt",
         "gap_pt", "btn_margin_pt", "btn_height_pt", "btn_pen_pt",
         "key_font_pt", "func_pt", "key_pt", "search_list_pt", "search_list_font",
-        "allow_kobo_session"
+        "allow_kobo_session", "keyboard_default_english"
     };
     const auto dropObsolete = [](QJsonObject &obj) {
         for (const char *key : obsoleteKeys) obj.remove(QString::fromLatin1(key));

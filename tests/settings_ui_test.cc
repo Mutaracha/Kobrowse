@@ -565,6 +565,7 @@ class SettingsUiTest {
         require(!openBook(filePath, true, error) && calls == 0 && error.contains(QString::fromUtf8("выключено")),
                 "central open gateway cannot bypass disabled open_books");
         SearchWindow *search = new SearchWindow(&w, searchHost()); search->resize(768, 1024); search->show(); QApplication::processEvents();
+        search->m_scope = SearchScope::Books;
         search->m_paths << filePath;
         QTreeWidgetItem *result = new QTreeWidgetItem(search->m_list, QStringList() << "book-policy-fixture");
         search->openResult(result);
@@ -585,6 +586,7 @@ class SettingsUiTest {
         KobrowseWindow *browser = new KobrowseWindow(&host); g_win = browser; browser->show();
         SearchWindow *search = new SearchWindow(&host, searchHost()); g_search = search; search->show();
         QPointer<KobrowseWindow> browserGuard(browser); QPointer<SearchWindow> searchGuard(search);
+        search->m_scope = SearchScope::Books;
         search->m_paths << path;
         QTreeWidgetItem *item = new QTreeWidgetItem(search->m_list, QStringList() << "handoff");
         search->openResult(item);
@@ -737,6 +739,7 @@ class SettingsUiTest {
         QApplication::processEvents();
         browserGuard = browser;
         QPointer<SearchWindow> searchGuard(search);
+        search->m_scope = SearchScope::Books;
         search->m_paths << path;
         QTreeWidgetItem *searchRow = new QTreeWidgetItem(search->m_list, QStringList() << "unindexed-book.epub");
         search->openResult(searchRow);
@@ -1784,8 +1787,7 @@ class SettingsUiTest {
                 && search->m_paths.size() == 1 && search->m_paths.at(0) == epubInDir,
                 "toggling book mode keeps hint static, updates header count, and filters results to books only");
 
-        // Switch back to all-files and tap non-book results: .json opens TextEditorWindow,
-        // .png opens ImageViewerWindow, and .bin reveals parent folder in KobrowseWindow.
+        // All-files reveals supported files without launching them; a typed scope still opens its viewer.
         search->m_filterBtn->click();
         search->m_scopeButtons.at(int(SearchScope::Images))->click();
         require(search->m_scope == SearchScope::Images && !search->m_paths.contains(jsonPath)
@@ -1802,10 +1804,8 @@ class SettingsUiTest {
         QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
         QApplication::processEvents();
         require(g_search == nullptr && browser->isVisible() && browser->m_path == subDir
-                && !g_editor.isNull() && g_editor->isVisible() && bookOpenerCalls == 0,
-                "opening .json from search closes SearchWindow, navigates browser to parent folder, and opens TextEditorWindow");
-        g_editor->close();
-        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+                && g_editor.isNull() && browser->m_lastMarked == jsonPath && bookOpenerCalls == 0,
+                "all-files .json result reveals the marked file without opening the editor");
 
         browser->m_path = root;
         browser->load();
@@ -1813,6 +1813,7 @@ class SettingsUiTest {
         g_search = search;
         search->resize(768, 1024);
         search->show();
+        search->m_scope = SearchScope::Images;
         search->m_field->setText(QString::fromUtf8("searchable-cover"));
         search->doSearch();
         require(search->m_paths.size() == 1 && search->m_paths.at(0) == imgInSub, "png result found in search");
@@ -4285,6 +4286,16 @@ public:
             if (lbl->text() == QString::fromUtf8("Список и текст")) foundFontsHeading = true;
         }
         require(foundFontsHeading, "GroupListFont heading renamed to Список и текст");
+        const int keyboardLanguage = row("keyboard_default_language");
+        require(keyboardLanguage >= 0 && w.m_panel.m_keyboardLanguageChoices.size() == 3,
+                "keyboard has a separate system/Russian/English preference");
+        w.m_panel.m_keyboardLanguageChoices[1]->click();
+        QJsonObject keyboardSettings;
+        require(configRead(keyboardSettings, false)
+                && configValue(keyboardSettings, "keyboard_default_language").toString() == "ru"
+                && g_keyboardSession.layout() == 0, "Russian keyboard preference applies without UI language restart");
+        w.m_panel.m_keyboardLanguageChoices[0]->click();
+        require(w.m_panel.m_keyboardLanguageChoices[0]->isSelected(), "keyboard can fall back to system language");
         const int language = row("ui_language");
         require(language >= 0 && w.m_panel.m_languageChoices.size() == 3
                 && w.m_panel.m_settingRows[language]->y() < w.m_panel.m_settingRows[font]->y(), "language is first in the Text tab");

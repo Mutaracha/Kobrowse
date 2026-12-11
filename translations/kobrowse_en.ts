@@ -236,8 +236,12 @@
     <context>
         <name>KobrowseSettings</name>
         <message>
-            <source>Английская раскладка по умолчанию</source>
-            <translation>English keyboard by default</translation>
+            <source>Системный</source>
+            <translation>System</translation>
+        </message>
+        <message>
+            <source>Язык клавиатуры по умолчанию</source>
+            <translation>Default keyboard language</translation>
         </message>
         <message>
             <source>Только для клавиатуры Kobrowse; язык интерфейса не меняется.</source>

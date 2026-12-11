@@ -53,7 +53,7 @@ struct SearchHost {
     std::function<void(const QString &)> (*keyboardLogger)();
     QString (*bookDenial)(), (*missingBookMessage)();
     bool (*openBook)(const QString &, QString &, bool *);
-    void (*openNonBook)(QWidget *, const QString &);
+    void (*openLocalResult)(QWidget *, const QString &, bool revealOnly);
     void (*rescanBook)(const QString &, const std::function<void()> &, const std::function<void(const QString &)> &);
     bool (*hideBrowser)();
     void (*closeBrowser)(), (*restoreBrowser)(bool);
@@ -1017,10 +1017,10 @@ private:
             showMsg(QCoreApplication::translate("SearchWindow", "Ссылка недоступна"));
             return;
         }
-        if (!isBook(path)) {
+        if (m_scope == SearchScope::All || !isBook(path)) {
             QWidget *fallbackHost = parentWidget();
             close();
-            m_host.openNonBook(fallbackHost, path);
+            m_host.openLocalResult(fallbackHost, path, m_scope == SearchScope::All);
             return;
         }
         const QString denial = m_host.bookDenial();
