@@ -31,15 +31,25 @@ experimental:menu_main_15505_icon_active:/mnt/onboard/.adds/nm/.brow.png
 
 ```text
 experimental:menu_main_15505_direct_1_enabled:1
-experimental:menu_main_15505_direct_1_action:kobrowse
+experimental:menu_main_15505_direct_1_action:cmd_spawn:quiet:touch /tmp/kobrowse.open
 experimental:menu_main_15505_direct_1_label:Файлы
 experimental:menu_main_15505_direct_1_icon:/mnt/onboard/.adds/nm/.brow.png
 ```
 
-`action:kobrowse` запускает Kobrowse независимо от пункта «Файлы» в `.adds/nm/kobrowse`. Сохраните пункт, если хотите открывать Kobrowse и через «Опции», или закомментируйте его, если нужна только прямая кнопка. При наличии `action` старый параметр `item` игнорируется. Без `action` параметр `item` по-прежнему ссылается на единственный одноимённый пункт `main`. `label` необязателен (по умолчанию `Kobrowse` или значение `item` соответственно); `icon_active` необязателен (по умолчанию тот же пользовательский значок, если задан). Чтобы скрыть кнопку, удалите её `enabled` или замените `1` на `0`. После изменений перезапустите Kobo. Кнопка «Опции» и штатные кнопки продолжают работать по прежним настройкам.
+`action:cmd_spawn:quiet:touch /tmp/kobrowse.open` запускает Kobrowse независимо от пункта «Файлы» в `.adds/nm/kobrowse`. Сохраните пункт, если хотите открывать Kobrowse и через «Опции», или закомментируйте его, если нужна только прямая кнопка. При наличии `action` старый параметр `item` игнорируется. Без `action` параметр `item` по-прежнему ссылается на единственный одноимённый пункт `main`. `label` необязателен (по умолчанию имя действия или значение `item` соответственно); `icon_active` необязателен (по умолчанию тот же пользовательский значок, если задан). Чтобы скрыть кнопку, удалите её `enabled` или замените `1` на `0`. После изменений перезапустите Kobo. Кнопка «Опции» и штатные кнопки продолжают работать по прежним настройкам.
 
 Сборка: `bash scripts/build-nickelmenu-qt5.sh` (Docker и доступ к образу kobuild). Скрипт применяет патч к закреплённому коммиту v1.1 и проверяет состав архива, ARM hard-float и зависимости Qt 5. Для возврата установите штатный пакет NickelMenu v1.1 для Qt 5.
 
 В сборку перенесено [исправление KFMon IPC из pgaskin/NickelMenu (`bc799eb`)](https://github.com/pgaskin/NickelMenu/commit/bc799ebe95a413a4857aa97a88e2b16557e6427f). Оно уже есть в релизах форка v1.2, v1.4 и v1.5, но не в базовом v1.1. Код для Qt 6 не переносился.
 
 На Kobo подтверждены прямой запуск «Файлы», сохранение меню «Опции» и равномерное размещение четырёх кнопок после исправления растяжения (`b3843a4`).
+
+Значение `action` имеет тот же формат `действие:аргумент`, что и хвост `menu_item`. Например, отдельная кнопка выключения без пункта меню:
+
+```text
+experimental:menu_main_15505_direct_2_enabled:1
+experimental:menu_main_15505_direct_2_action:power:shutdown
+experimental:menu_main_15505_direct_2_label:Выключить
+```
+
+Кнопка **выключает Kobo сразу**. При необходимости задайте `direct_2_icon` с путём к своей иконке. Старое `action:kobrowse` остаётся сокращением для `cmd_spawn:quiet:touch /tmp/kobrowse.open`, а не отдельным механизмом запуска.

@@ -423,6 +423,10 @@ class SettingsUiTest {
                 "page turns with or without marks do not rescan or write settings");
         w.clearSelection();
         w.turnPage(1);
+        auto *parentRow = w.m_list->topLevelItem(0);
+        require(w.m_pages.index() > 0 && parentRow && parentRow->data(0, ROLE_PARENT).toBool()
+                && !parentRow->isHidden() && w.m_list->itemAt(QPoint(1, 2)) == parentRow,
+                "nested folder pins its parent row above the entries on a later page");
         const BrowserPlace place{w.m_path, w.currentPageAnchor()};
         require(!place.anchor.isEmpty(), "later page has a stable file anchor");
         const auto visible = [&w](const QString &path) {
@@ -435,7 +439,8 @@ class SettingsUiTest {
         inserted.close();
         w.load();
         require(visible(place.anchor), "refresh follows the anchored file rather than its old row index");
-        w.m_path = originalPath; w.load();
+        w.onItem(w.m_list->topLevelItem(0));
+        require(w.m_path == w.m_root, "parent row on a later page navigates up");
         require(w.restoreBrowserPlace(place) && w.m_path == folder && visible(place.anchor),
                 "restoring a place opens the folder and reveals the saved file");
         require(QFile::remove(place.anchor) && w.restoreBrowserPlace(place) && w.m_pages.index() == 0,

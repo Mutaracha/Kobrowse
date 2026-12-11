@@ -81,7 +81,8 @@ public:
         const int detailHeight = QFontMetrics(detailFont()).lineSpacing() * 2;
         const int originHeight = idx.data(ROLE_RESTORE_PATH).toString().isEmpty() ? 0 : QFontMetrics(detailFont()).lineSpacing();
         const int wanted = qMax(iconSize(), qMax(int(qCeil(h)) + originHeight, detailHeight)) + 2 * PAD_V + 1;
-        return QSize(m_view->width(), m_maxHeight > 0 ? qMin(wanted, m_maxHeight) : wanted);
+        return QSize(m_view->width(), m_maxHeight > 0 && !idx.data(ROLE_PARENT).toBool()
+            ? qMin(wanted, m_maxHeight) : wanted);
     }
     void paint(QPainter *p, const QStyleOptionViewItem &opt, const QModelIndex &idx) const override {
         const bool mark = idx.data(ROLE_MARK).toBool();

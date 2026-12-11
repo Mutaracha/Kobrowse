@@ -1,8 +1,28 @@
+diff --git a/src/config.c b/src/config.c
+index f5ad4b6..fb7ecc9 100644
+--- a/src/config.c
++++ b/src/config.c
+@@ -502,7 +502,14 @@ static bool nm_config_parse__line_experimental(const char *type, char **line, nm
+     if (!ex_out->key)
+         NM_ERR_RET(true, "field 2: expected key, got end of line");
+
+-    ex_out->val = strtrim(strsep(line, ":"));
++    // A direct tab action uses the same action:argument tail as menu_item.
++    // Preserve embedded colons only for these keys; legacy options are unchanged.
++    const char *prefix = "menu_main_15505_direct_";
++    const size_t prefix_len = strlen(prefix);
++    const bool direct_action = !strncmp(ex_out->key, prefix, prefix_len)
++        && ex_out->key[prefix_len] >= '1' && ex_out->key[prefix_len] <= '4'
++        && !strcmp(ex_out->key + prefix_len + 1, "_action");
++    ex_out->val = strtrim(direct_action ? *line : strsep(line, ":"));
+     if (!ex_out->val)
+         NM_ERR_RET(true, "field 2: expected val, got end of line");
+
 diff --git a/src/nickelmenu.cc b/src/nickelmenu.cc
-index 470e263..4dbfc2f 100644
+index 470e263..bb6d662 100644
 --- a/src/nickelmenu.cc
 +++ b/src/nickelmenu.cc
-@@ -317,6 +317,74 @@ static void main_nav_button_configure(MainNavButton *btn, const char *label, con
+@@ -317,6 +317,89 @@ static void main_nav_button_configure(MainNavButton *btn, const char *label, con
      }
  }
 
@@ -21,6 +41,13 @@ index 470e263..4dbfc2f 100644
 +    return match;
 +}
 +
++static nm_action_fn_t nm_direct_action(const QByteArray &name) {
++#define X(action) if (name == #action) return NM_ACTION(action);
++    NM_ACTIONS
++#undef X
++    return nullptr;
++}
++
 +static void nm_add_direct_tabs(MainNavView *view, QHBoxLayout *layout) {
 +    // Slots are independent of the stock tab indices and all default to off.
 +    for (int slot = 1; slot <= 4; ++slot) {
@@ -30,12 +57,20 @@ index 470e263..4dbfc2f 100644
 +        };
 +        const QByteArray enabled(config("enabled"));
 +        const QByteArray target(config("item"));
-+        const QByteArray action(config("action"));
-+        const bool openKobrowse = action == "kobrowse";
 +        if (enabled != "1") continue;
-+        if (!openKobrowse && (!action.isEmpty() || target.isEmpty() || !nm_direct_main_item(target))) continue;
-+        // An explicit action is independent of the contents of the main menu.
-+        const QByteArray fallbackLabel = openKobrowse ? QByteArray("Kobrowse") : target;
++        QByteArray specification(config("action"));
++        const bool kobrowseAlias = specification == "kobrowse";
++        if (kobrowseAlias) specification = "cmd_spawn:quiet:touch /tmp/kobrowse.open";
++        const int colon = specification.indexOf(':');
++        const QByteArray actionName = colon < 0 ? QByteArray() : specification.left(colon).trimmed();
++        const QByteArray argument = colon < 0 ? QByteArray() : specification.mid(colon + 1).trimmed();
++        const auto action = nm_direct_action(actionName);
++        if (!specification.isEmpty() && !action) {
++            NM_LOG("Invalid direct tab action in slot %d (expected action:argument)", slot);
++            continue;
++        }
++        if (!action && (target.isEmpty() || !nm_direct_main_item(target))) continue;
++        const QByteArray fallbackLabel = kobrowseAlias ? QByteArray("Kobrowse") : action ? actionName : target;
 +
 +        auto *button = reinterpret_cast<MainNavButton *>(calloc(1, 256));
 +        if (!button) return;
@@ -54,12 +89,12 @@ index 470e263..4dbfc2f 100644
 +            delete button;
 +            continue;
 +        }
-+        QObject::connect(shim, &QPushButton::pressed, button, [target, openKobrowse] {
-+            if (openKobrowse) {
-+                char command[] = "quiet:touch /tmp/kobrowse.open";
-+                char title[] = "Kobrowse";
-+                nm_menu_action_t launch = {command, true, false, NM_ACTION(cmd_spawn), nullptr};
-+                nm_menu_item_t entry = {NM_MENU_LOCATION(main), title, &launch};
++        QObject::connect(shim, &QPushButton::pressed, button, [target, action, argument, fallbackLabel] {
++            if (action) {
++                QByteArray arg = argument;
++                QByteArray title = fallbackLabel;
++                nm_menu_action_t launch = {arg.data(), true, false, action, nullptr};
++                nm_menu_item_t entry = {NM_MENU_LOCATION(main), title.data(), &launch};
 +                nm_menu_item_do(&entry, nullptr, nullptr);
 +            } else if (auto *item = nm_direct_main_item(target)) {
 +                nm_menu_item_do(item, nullptr, nullptr);
@@ -77,7 +112,7 @@ index 470e263..4dbfc2f 100644
  extern "C" __attribute__((visibility("default"))) void _nm_menu_hook2(MainNavView *_this, QWidget *parent) {
      NM_LOG("MainNavView::MainNavView(%p, %p)", _this, parent);
      MainNavView_MainNavView(_this, parent);
-@@ -335,7 +403,8 @@ extern "C" __attribute__((visibility("default"))) void _nm_menu_hook2(MainNavVie
+@@ -335,7 +418,8 @@ extern "C" __attribute__((visibility("default"))) void _nm_menu_hook2(MainNavVie
      NM_LOG("Default main menu has %d buttons", bl->count());
      for (int i = 0; i < bl->count(); ++i) {
          QWidget *widget = bl->itemAt(i)->widget();
@@ -87,7 +122,7 @@ index 470e263..4dbfc2f 100644
 
          MainNavButton *btn = qobject_cast<MainNavButton*>(widget);
          if (!btn) {
-@@ -360,6 +429,8 @@ extern "C" __attribute__((visibility("default"))) void _nm_menu_hook2(MainNavVie
+@@ -360,6 +444,8 @@ extern "C" __attribute__((visibility("default"))) void _nm_menu_hook2(MainNavVie
          }
      }
 

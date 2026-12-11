@@ -2873,12 +2873,15 @@ private:
     void recalculatePages() {
         if (!m_list || !m_list->isVisible() || m_list->viewport()->height() <= 1) return;
         const int available = m_list->viewport()->height();
+        const auto *first = m_list->topLevelItem(0);
+        const bool pinParent = first && first->data(0, ROLE_PARENT).toBool();
         m_fileDelegate->setMaxRowHeight(available);
         std::vector<int> heights;
         const QStyleOptionViewItem option;
         for (int i = 0; i < m_list->topLevelItemCount(); ++i)
             heights.push_back(m_fileDelegate->sizeHint(option, m_list->model()->index(i, 0)).height());
-        m_pages.rebuild(heights, available);
+        if (pinParent) m_fileDelegate->setMaxRowHeight(qMax(1, available - heights.front()));
+        m_pages.rebuild(heights, available, pinParent);
         if (!m_pendingPageAnchor.isEmpty()) {
             for (int i = 0; i < m_list->topLevelItemCount(); ++i) {
                 if (m_list->topLevelItem(i)->data(0, ROLE_PATH).toString() == m_pendingPageAnchor) {
@@ -2897,7 +2900,7 @@ private:
         const int begin = m_pages.beginRow(), end = m_pages.endRow();
         for (int i = 0; i < m_list->topLevelItemCount(); ++i) {
             QTreeWidgetItem *item = m_list->topLevelItem(i);
-            const bool hidden = i < begin || i >= end;
+            const bool hidden = !item->data(0, ROLE_PARENT).toBool() && (i < begin || i >= end);
             if (item->isHidden() != hidden) item->setHidden(hidden);
         }
         m_list->doItemsLayout(); m_list->scrollToTop();

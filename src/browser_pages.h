@@ -13,9 +13,15 @@ public:
     int beginRow() const { return count() ? m_starts[m_index] : 0; }
     int endRow() const { return count() ? m_starts[m_index + 1] : 0; }
 
-    void rebuild(const std::vector<int> &heights, int available) {
+    void rebuild(const std::vector<int> &heights, int available, bool pinFirstRow = false) {
         const int anchor = beginRow();
-        m_starts = pageBoundaries(heights, available);
+        if (pinFirstRow && !heights.empty()) {
+            const std::vector<int> content(heights.begin() + 1, heights.end());
+            m_starts = pageBoundaries(content, available - heights.front());
+            for (int &row : m_starts) ++row;
+        } else {
+            m_starts = pageBoundaries(heights, available);
+        }
         m_index = 0;
         reveal(anchor);
     }
