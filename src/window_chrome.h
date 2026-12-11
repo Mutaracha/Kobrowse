@@ -9,7 +9,7 @@
 
 // Иконки кнопок — рисуются линиями (QPainter), без файлов и шрифтов
 enum Icon { I_NONE, I_COPY, I_CUT, I_TRASH, I_INFO, I_DESELECT, I_FOLDER_UP, I_CHEV_UP, I_CHEV_DOWN,
-            I_EYE, I_EYE_OFF, I_CLOSE, I_CLIPBOARD, I_CLIPBOARD_X, I_GEAR, I_BACK, I_SEARCH, I_MORE, I_HOME, I_ACTUAL_SIZE, I_FIT_IMAGE, I_ROTATE_LEFT, I_ROTATE_RIGHT };
+            I_EYE, I_EYE_OFF, I_CLOSE, I_CLIPBOARD, I_CLIPBOARD_X, I_GEAR, I_BACK, I_SEARCH, I_MORE, I_HOME, I_ACTUAL_SIZE, I_FIT_IMAGE, I_ROTATE_LEFT, I_ROTATE_RIGHT, I_TEXT_SELECT, I_UNDO, I_REDO };
 
 // Рисует иконку в квадрате r; координаты в сетке 24×24 (как у Tabler Icons)
 inline qreal chromeOutlineWidth(qreal scale = 1.0) { return 0.9 * scale; }
@@ -61,6 +61,20 @@ inline void drawIcon(QPainter *p, Icon ic, const QRectF &r, const QColor &c, qre
         p->drawEllipse(QPointF(12, 12), 1.5, 1.5);
         p->drawEllipse(QPointF(12, 19), 1.5, 1.5);
         break;
+    case I_TEXT_SELECT:
+        p->drawLine(QPointF(5, 6), QPointF(19, 6));
+        p->drawLine(QPointF(12, 6), QPointF(12, 19));
+        p->drawLine(QPointF(8, 19), QPointF(16, 19));
+        break;
+    case I_UNDO: case I_REDO: {
+        if (ic == I_REDO) { p->translate(24, 0); p->scale(-1, 1); }
+        QPainterPath path(QPointF(4, 10));
+        path.lineTo(13, 10); path.cubicTo(22, 10, 22, 19, 15, 19);
+        p->drawPath(path);
+        p->drawLine(QPointF(4, 10), QPointF(9, 5));
+        p->drawLine(QPointF(4, 10), QPointF(9, 15));
+        break;
+    }
     case I_COPY:                       // два листа
         p->drawRoundedRect(QRectF(4, 4, 11, 11), 1.5, 1.5);
         p->setBrush(Qt::white);
@@ -217,7 +231,7 @@ protected:
     void paintEvent(QPaintEvent *) override {
         const ChromeStyle style = m_style();
         QPainter p(this);
-        const bool pressed = isEnabled() && isDown() && !m_largePlainIcon;
+        const bool pressed = isEnabled() && (isDown() || isChecked()) && !m_largePlainIcon;
         const QColor ink = pressed ? QColor(Qt::white) : (isEnabled() ? QColor(Qt::black) : QColor(165, 165, 165));
         if (pressed) p.fillRect(rect(), Qt::black);
         if (m_framed) {

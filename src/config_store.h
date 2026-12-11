@@ -25,7 +25,7 @@ inline const KeyDefault *knownKeys(int &count) {
         {"sleep_logging_enabled", "0"},
         {"show_hidden", "1"},
         {"archive_screenshots", "0"},
-        {"use_native_keyboard", "1"},
+        {"use_native_keyboard", "1"}, {"keyboard_default_english", "0"},
         {"open_books", "1"},
         {"hide_kobo_images", "1"},
         {"hide_kobo_text", "1"},

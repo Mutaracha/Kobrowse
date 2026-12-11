@@ -15,6 +15,7 @@
 #include <QClipboard>
 #include <QMimeData>
 #include <QLineEdit>
+#include <QRegularExpression>
 #include <QInputMethod>
 #include <QTouchEvent>
 #include <QUrl>
@@ -39,6 +40,7 @@ struct TextEditorHost {
     void (*error)(const QString &);
     std::function<void(const QString &)> (*keyboardLogger)();
     void (*profile)(const QString &);
+    void (*batterySample)(const QString &, qint64);
 };
 
 // Встроенное окно просмотра и редактирования текстовых файлов (.txt, .log, .md, .json, .ini и др.).
@@ -187,6 +189,7 @@ public:
         applyDocumentFont();
         connect(m_editor, &QTextEdit::textChanged, this, [this]() {
             if (m_syncingEditor || !m_editMode) return;
+            if (m_selectText && m_selectText->isChecked()) m_selectText->setChecked(false);
             m_rawText = m_editor->toPlainText();
             const bool nowDirty = (m_rawText != m_savedText);
             if (m_dirty != nowDirty) {
@@ -205,46 +208,45 @@ public:
         auto *textActions = new QHBoxLayout(m_textActions);
         textActions->setContentsMargins(0, 0, 0, 0);
         textActions->setSpacing(qMax(4, m_host.settings().gap / 2));
-        const auto actionButton = [&](const QString &label, const char *name) {
-            auto *button = new QPushButton(label, m_textActions);
+        const auto actionButton = [&](Icon icon, const QString &label, const char *name) {
+            auto *button = new ChromeControl(icon, QString(), m_textActions, m_host.chromeStyle, true);
+            button->setAccessibleName(label);
+            button->setToolTip(label);
             button->setObjectName(QString::fromLatin1(name));
-            button->setFocusPolicy(Qt::NoFocus);
             button->setMinimumHeight(pillH);
-            button->setFont(fSmall);
-            button->setStyleSheet(QStringLiteral("QPushButton{border:2px solid black;background:white;color:black;padding:2px;}"
-                "QPushButton:checked,QPushButton:pressed{background:black;color:white;}"
-                "QPushButton:disabled{color:#777;border-color:#888;}"));
             textActions->addWidget(button, 1);
             return button;
         };
-        m_selectText = actionButton(QCoreApplication::translate("TextEditor", "Выделить"), "textSelect");
+        m_selectText = actionButton(I_TEXT_SELECT, QCoreApplication::translate("TextEditor", "Выделить"), "textSelect");
         m_selectText->setCheckable(true);
-        m_copyText = actionButton(QCoreApplication::translate("TextEditor", "Копировать"), "textCopy");
-        m_pasteText = actionButton(QCoreApplication::translate("TextEditor", "Вставить"), "textPaste");
-        m_undoText = actionButton(QCoreApplication::translate("TextEditor", "Отменить"), "textUndo");
+        m_copyText = actionButton(I_COPY, QCoreApplication::translate("TextEditor", "Копировать"), "textCopy");
+        m_cutText = actionButton(I_CUT, QCoreApplication::translate("TextEditor", "Вырезать"), "textCut");
+        m_pasteText = actionButton(I_CLIPBOARD, QCoreApplication::translate("TextEditor", "Вставить"), "textPaste");
+        m_undoText = actionButton(I_UNDO, QCoreApplication::translate("TextEditor", "Отменить"), "textUndo");
+        m_redoText = actionButton(I_REDO, QCoreApplication::translate("TextEditor", "Вернуть"), "textRedo");
         connect(m_selectText, &QPushButton::toggled, this, [this](bool on) {
             QTextCursor cursor = m_editor->textCursor();
             cursor.clearSelection();
             m_editor->setTextCursor(cursor);
             if (on) showNotice(QCoreApplication::translate("TextEditor", "Коснитесь конца выделения"));
         });
-        connect(m_copyText, &QPushButton::clicked, this, [this]() { m_editor->copy(); });
+        connect(m_copyText, &QPushButton::clicked, this, [this]() {
+            m_editor->copy();
+            if (m_selectText->isChecked()) m_selectText->setChecked(false);
+            else { QTextCursor cursor = m_editor->textCursor(); cursor.clearSelection(); m_editor->setTextCursor(cursor); }
+        });
+        connect(m_cutText, &QPushButton::clicked, this, [this]() { m_editor->cut(); });
         connect(m_pasteText, &QPushButton::clicked, this, [this]() { m_editor->paste(); });
         connect(m_undoText, &QPushButton::clicked, this, [this]() { m_editor->undo(); });
+        connect(m_redoText, &QPushButton::clicked, this, [this]() { m_editor->redo(); });
         connect(m_editor, &QTextEdit::selectionChanged, this, [this]() { updateTextActions(); });
         connect(m_editor, &QTextEdit::undoAvailable, this, [this](bool) { updateTextActions(); });
+        connect(m_editor, &QTextEdit::redoAvailable, this, [this](bool) { updateTextActions(); });
         connect(QApplication::clipboard(), &QClipboard::dataChanged, this, [this]() { updateTextActions(); });
-        auto *findEdit = actionButton(QCoreApplication::translate("TextEditor", "Найти"), "textFindEdit");
+        auto *findEdit = actionButton(I_SEARCH, QCoreApplication::translate("TextEditor", "Найти"), "textFindEdit");
         connect(findEdit, &QPushButton::clicked, this, [this]() { toggleNavigation(); });
         m_textActions->hide();
         lay->addWidget(m_textActions);
-
-        m_notice = new FooterNotice(this);
-        m_notice->setObjectName(QString::fromUtf8("textEditorNotice"));
-        m_notice->setFont(fSmall);
-        m_notice->setFixedHeight(QFontMetrics(fSmall).lineSpacing() * 2 + 4);
-        m_notice->hide();
-        lay->addWidget(m_notice);
 
         m_footer = new QWidget(this);
         QHBoxLayout *foot = new QHBoxLayout(m_footer);
@@ -413,7 +415,10 @@ public:
         m_longTimer.setSingleShot(true);
         m_longTimer.setInterval(m_host.settings().longTapMs);
         connect(&m_longTimer, &QTimer::timeout, this, [this]() {
-            if (!m_longBtn) return;
+            if (!m_longBtn) {
+                if (m_editorDrag && m_editMode && !m_navigationOpen) selectAtHold(m_pressPos);
+                return;
+            }
             m_longFired = true;
             m_longBtn->setDown(false);
             onLongPress(m_longBtn);
@@ -422,7 +427,7 @@ public:
         m_noticeTimer.setSingleShot(true);
         m_noticeTimer.setInterval(4000);
         connect(&m_noticeTimer, &QTimer::timeout, this, [this]() {
-            if (m_notice) m_notice->hide();
+            if (m_deviceStatus) m_deviceStatus->setStatusText(QString());
         });
 
         m_editor->setReadOnly(true);
@@ -556,6 +561,7 @@ public:
         }
         m_host.traceAction(enable ? "edit-mode" : "view-mode");
         closeTextNavigation(false);
+        sampleBattery(enable ? QStringLiteral("edit") : QStringLiteral("view"));
         m_editMode = enable;
         m_layoutMenu->hide();
         m_footer->setVisible(!m_editMode);
@@ -626,6 +632,7 @@ protected:
         QElapsedTimer phase;
         if (initialProfile) phase.start();
         QWidget::showEvent(e);
+        if (!m_batteryElapsed.isValid()) { m_batteryElapsed.start(); sampleBattery(QStringLiteral("open")); }
         if (m_deviceStatus) m_deviceStatus->refresh();
         updateHeaderAndFooter();
         if (m_startInEditMode) {
@@ -667,6 +674,7 @@ protected:
     }
 
     void closeEvent(QCloseEvent *e) override {
+        sampleBattery(QStringLiteral("close"));
         m_longTimer.stop();
         m_noticeTimer.stop();
         qApp->removeEventFilter(this);
@@ -865,9 +873,11 @@ private:
         const bool editing = m_editMode && !m_navigationOpen;
         m_selectText->setEnabled(editing);
         m_copyText->setEnabled(editing && m_editor->textCursor().hasSelection());
+        m_cutText->setEnabled(m_copyText->isEnabled());
         const QMimeData *clipboard = editing ? QApplication::clipboard()->mimeData() : nullptr;
         m_pasteText->setEnabled(clipboard && clipboard->hasText());
         m_undoText->setEnabled(editing && m_editor->document()->isUndoAvailable());
+        m_redoText->setEnabled(editing && m_editor->document()->isRedoAvailable());
     }
 
     void updateHeaderAndFooter() {
@@ -1038,10 +1048,14 @@ private:
         updatePagination();
     }
 
+    void sampleBattery(const QString &phase) {
+        if (m_host.batterySample && m_batteryElapsed.isValid() && !m_host.usbClosing())
+            m_host.batterySample(phase, m_batteryElapsed.elapsed());
+    }
+
     void showNotice(const QString &msg) {
-        if (!m_notice) return;
-        m_notice->setMessage(msg);
-        m_notice->show();
+        if (!m_deviceStatus) return;
+        m_deviceStatus->setStatusText(msg);
         m_noticeTimer.start();
     }
 
@@ -1207,6 +1221,39 @@ private:
         return m_editor->rect().contains(m_editor->mapFrom(this, p));
     }
 
+    void selectAtHold(const QPoint &pos) {
+        auto *viewport = m_editor->viewport();
+        const QPoint vp = viewport->mapFrom(this, pos);
+        auto *gutter = m_editor->gutterWidget();
+        const bool inGutter = gutter->isVisible() && gutter->rect().contains(gutter->mapFrom(this, pos));
+        if (!inGutter && !viewport->rect().contains(vp)) return;
+        m_longFired = true;
+        QTextCursor cursor = m_editor->cursorForPosition(inGutter ? QPoint(0, vp.y()) : vp);
+        const QTextBlock block = cursor.block();
+        if (!block.isValid()) return;
+        const QString text = block.text();
+        if (inGutter) {
+            cursor.setPosition(block.position());
+            cursor.setPosition(block.position() + text.size(), QTextCursor::KeepAnchor);
+        } else {
+            static const QRegularExpression words(QStringLiteral("[\\p{L}\\p{M}\\p{N}]+"));
+            auto it = words.globalMatch(text);
+            bool found = false;
+            while (it.hasNext()) {
+                const auto match = it.next();
+                if (cursor.positionInBlock() < match.capturedStart() || cursor.positionInBlock() > match.capturedEnd()) continue;
+                cursor.setPosition(block.position() + match.capturedStart());
+                cursor.setPosition(block.position() + match.capturedEnd(), QTextCursor::KeepAnchor);
+                found = true;
+                break;
+            }
+            if (!found) return;
+        }
+        m_editor->setTextCursor(cursor);
+        m_editor->setFocus(Qt::OtherFocusReason);
+        m_editor->viewport()->update();
+    }
+
     bool handleTouch(QEvent *e) {
         const QEvent::Type t = e->type();
         if (t != QEvent::TouchBegin && t != QEvent::TouchUpdate
@@ -1218,7 +1265,7 @@ private:
             m_navigationInput->setFocus(Qt::OtherFocusReason);
             m_navigationInput->setCursorPosition(m_navigationInput->cursorPositionAt(m_navigationInput->mapFrom(this, p)));
         }
-        if (t == QEvent::TouchBegin && m_notice && m_notice->isVisible()) m_notice->hide();
+        if (t == QEvent::TouchBegin && m_deviceStatus) m_deviceStatus->setStatusText(QString());
 
         if (m_confirm && m_confirm->isVisible()) {
             if (t == QEvent::TouchBegin) {
@@ -1267,13 +1314,13 @@ private:
             QPushButton *b = buttonAt(p);
             m_touchBtn = (b && b->isEnabled()) ? b : nullptr;
             if (m_touchBtn) {
-                m_touchBtn->setDown(true);
+                if (!m_kbBox->isAncestorOf(m_touchBtn)) m_touchBtn->setDown(true);
                 if (m_kbBox && m_kbBox->isVisible() && m_kbBox->isAncestorOf(m_touchBtn)
                     && (BuiltinKeyboard::hasLongAction(m_touchBtn->property("role").toString()) || m_touchBtn->property("holdDigit").isValid())) {
                     m_longBtn = m_touchBtn;
                     m_longTimer.start();
                 }
-            }
+            } else if (m_editorDrag && m_editMode && !m_navigationOpen) m_longTimer.start();
             break;
         }
         case QEvent::TouchUpdate:
@@ -1310,7 +1357,7 @@ private:
                 if (m_moved && !m_editMode) {
                     const int dy = p.y() - m_pressPos.y();
                     if (qAbs(dy) > m_host.settings().swipePx) turnPage(dy < 0 ? 1 : -1);
-                } else if (!m_moved && m_editMode && !m_navigationOpen) {
+                } else if (!m_moved && !m_longFired && m_editMode && !m_navigationOpen) {
                     QPoint vp = m_editor->viewport()->mapFrom(this, p);
                     vp.setX(qBound(0, vp.x(), qMax(0, m_editor->viewport()->width() - 1)));
                     vp.setY(qBound(0, vp.y(), qMax(0, m_editor->viewport()->height() - 1)));
@@ -1341,7 +1388,7 @@ private:
     }
 
     const TextEditorHost m_host;
-    QElapsedTimer m_openClock, m_editClock;
+    QElapsedTimer m_openClock, m_editClock, m_batteryElapsed;
     unsigned m_profileId = 0;
     bool m_openPaintSeen = false, m_editPaintPending = false, m_showProfileCaptured = false;
     int m_resizeCount = 0;
@@ -1384,7 +1431,7 @@ private:
     QString m_findQuery;
     QWidget *m_textActions = nullptr;
     QPushButton *m_selectText = nullptr, *m_copyText = nullptr, *m_pasteText = nullptr, *m_undoText = nullptr;
-    FooterNotice *m_notice = nullptr;
+    QPushButton *m_cutText = nullptr, *m_redoText = nullptr;
     QWidget *m_footer = nullptr;
     ChromeControl *m_prevPage = nullptr;
     ChromeControl *m_nextPage = nullptr;

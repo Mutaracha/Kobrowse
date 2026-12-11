@@ -165,6 +165,7 @@ static int     KEY_PX = 34;             // кегль поля запроса; �
 static int     SEARCH_LIST_PX = 42;
 static QString SEARCH_LIST_FONT;
 static bool    SHOW_HIDDEN = true, TRASH_ENABLED = true, ALLOW_ADDS = false, OPEN_BOOKS = true;
+static void setKeyboardDefaultLanguage(bool english);
 static bool    USE_NATIVE_KEYBOARD = true;
 // NickelHook can call the path hook during shared-library construction.
 static ScreenshotRestore<> &screenshotRestore() {
@@ -333,6 +334,7 @@ static void loadConfig() {
     const bool requested = num("archive_screenshots", 0, 0, 1) != 0;
     screenshotRestore().configure(requested);
     USE_NATIVE_KEYBOARD = num("use_native_keyboard", 1, 0, 1) != 0;
+    setKeyboardDefaultLanguage(num("keyboard_default_english", 0, 0, 1) != 0);
     HIDE_KOBO_DOTFILES = num("hide_kobo_dotfiles", 1, 0, 1) != 0;
     setNickelIndexFilterOptions(HIDE_KOBO_IMAGES, HIDE_KOBO_TEXT, HIDE_KOBO_DOTFILES);
     ensureNickelIndexFilterHooks();
@@ -677,6 +679,15 @@ static const char *KSEARCH_TRIGGER = "/tmp/ksearch.open";
 
 using namespace BuiltinKeyboard;
 static BuiltinKeyboard::Session g_keyboardSession;
+static void setKeyboardDefaultLanguage(bool english) {
+    static int previous = -1;
+    const int index = english ? 1 : 0;
+    if (index != previous) {
+        previous = index;
+        g_keyboardSession.select(index);
+    }
+}
+
 
 // E-Ink: строгий монохром. Прямоугольные клавиши, рамка 1px, жёсткая инверсия
 // при нажатии и при зафиксированном модификаторе — как у Plato.
@@ -778,7 +789,12 @@ static TextEditorHost textEditorHost() {
             if (!isGeneralLoggingEnabled()) return {};
             return [](const QString &message) { klog(message); };
         },
-        [](const QString &line) { if (isGeneralLoggingEnabled(false)) klog(line); }
+        [](const QString &line) { if (isGeneralLoggingEnabled(false)) klog(line); },
+        [](const QString &phase, qint64 elapsed) {
+            if (!isGeneralLoggingEnabled(false) || usbPluggedInViewVisible()) return;
+            const BatteryStatus battery = readBatteryStatus(u8("/sys/class/power_supply"));
+            klog(u8("editor-battery: phase=%1 elapsed_ms=%2 %3").arg(phase).arg(elapsed).arg(batterySessionFields(battery)));
+        }
     };
 }
 
@@ -1138,8 +1154,34 @@ public:
         m_zipPreviewList->setSelectionMode(QAbstractItemView::NoSelection);
         m_zipPreviewList->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
         m_zipPreviewList->setWordWrap(true);
+        const int checkSize = qMax(24, m_confirmText->fontMetrics().height());
+        m_zipPreviewList->setStyleSheet(u8("QListWidget::indicator{width:%1px;height:%1px;} QListWidget::item{padding:4px;}").arg(checkSize));
         m_zipPreviewList->setFocusPolicy(Qt::NoFocus);
         static_cast<QVBoxLayout *>(m_confirm->layout())->insertWidget(1, m_zipPreviewList);
+        auto *zipBulk = new QHBoxLayout();
+        m_zipBulk = new QWidget(m_confirm);
+        m_zipBulk->setLayout(zipBulk);
+        zipBulk->setContentsMargins(0, 0, 0, 0);
+        for (bool checked : {true, false}) {
+            auto *button = new QPushButton(checked ? QCoreApplication::translate("Browser", "Выделить всё")
+                : QCoreApplication::translate("Browser", "Снять все отметки"), m_zipBulk);
+            button->setObjectName(checked ? u8("zipSelectAll") : u8("zipSelectNone"));
+            button->setFont(m_confirmText->font());
+            button->setMinimumHeight(BTN_HEIGHT);
+            button->setStyleSheet(u8("QPushButton{border:2px solid black;background:white;color:black;padding:4px;}"));
+            zipBulk->addWidget(button, 1);
+            connect(button, &QPushButton::clicked, this, [this, checked]() {
+                m_zipPreviewList->blockSignals(true);
+                for (int i = 1; i < m_zipPreviewList->count(); ++i)
+                    m_zipPreviewList->item(i)->setCheckState(checked ? Qt::Checked : Qt::Unchecked);
+                m_zipPreviewList->blockSignals(false);
+                updateZipSelection();
+            });
+        }
+        auto *zipCard = static_cast<QVBoxLayout *>(m_confirm->layout());
+        zipCard->setStretch(1, 1);
+        zipCard->insertWidget(2, m_zipBulk);
+        m_zipBulk->hide();
         m_zipPreviewList->hide();
         connect(m_zipPreviewList, &QListWidget::itemChanged, [this]() { updateZipSelection(); });
         connect(m_confirmYes, &QPushButton::clicked, [this]() { confirmDeletion(); });
@@ -1350,7 +1392,8 @@ public:
         raise();
         if (fi.isFile() && !fi.isSymLink()) {
             if (isTextFileName(path)) openTextFile(path, false);
-            else if (isImageFileName(path)) openImageFile(path);
+            else if (isViewerImageFileName(path)) openImageFile(path);
+            else if (path.endsWith(u8(".zip"), Qt::CaseInsensitive)) startZipExtract(path, true);
         }
     }
 
@@ -1774,9 +1817,9 @@ private:
 
     void placeConfirmation() {
         if (m_pendingDelete == 9) {
-            const int cap = qMax(48, height() * 2 / 5);
-            const int wanted = (m_zipPreviewList->count() + 1) * m_zipPreviewList->fontMetrics().lineSpacing() + 12;
-            m_zipPreviewList->setFixedHeight(qBound(48, wanted, cap));
+            m_confirm->setFixedWidth(width());
+            m_confirm->setGeometry(rect());
+            return;
         }
         placeConfirmationCard(this, m_confirm, confirmationMetrics(), m_pendingDelete == 12,
                               m_pendingDelete == ConfirmPasteConflicts);
@@ -1786,6 +1829,7 @@ private:
                           const QString &noText = QCoreApplication::translate("Browser", "Отмена")) {
         if (m_pagePad) m_pagePad->setVisible(m_pendingDelete == 12);
         m_zipPreviewList->setVisible(m_pendingDelete == 9);
+        m_zipBulk->setVisible(m_pendingDelete == 9);
         if (!text.isEmpty()) m_confirmText->setText(text);
         if (m_confirmYes) {
             m_confirmYes->setText(yesText);
@@ -3790,6 +3834,7 @@ private:
     bool m_trashSortAscending = false;
     QLabel       *m_info = nullptr;
     QListWidget *m_zipPreviewList = nullptr;
+    QWidget *m_zipBulk = nullptr;
     ZipExtractOutcome m_readyZipPreview;
     bool m_zipPreviewDrag = false;
     bool m_zipPreviewMoved = false;

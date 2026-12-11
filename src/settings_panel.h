@@ -58,6 +58,7 @@ static const SetItem SET_ITEMS[] = {
     { "hide_kobo_text",     QT_TRANSLATE_NOOP("KobrowseSettings", "Скрывать текстовые файлы редактора"), S_BOOL, 0, 0, 1, 0 },
     { "archive_screenshots", QT_TRANSLATE_NOOP("KobrowseSettings", "Скриншоты кнопкой питания"), S_BOOL, 0, 0, 1, 0 },
     { "use_native_keyboard", QT_TRANSLATE_NOOP("KobrowseSettings", "Системная клавиатура Kobo"),      S_BOOL, 0, 0, 1, 0 },
+    { "keyboard_default_english", QT_TRANSLATE_NOOP("KobrowseSettings", "Английская раскладка по умолчанию"), S_BOOL, 0, 0, 1, 0 },
     { "hide_kobo_dotfiles", QT_TRANSLATE_NOOP("KobrowseSettings", "Скрывать папки и файлы с точкой"),    S_BOOL, 0, 0, 1, 0 },
     { "ui_language", QT_TRANSLATE_NOOP("KobrowseSettings", "Язык"), S_LANGUAGE, 0, 0, 0, 0 },
 };
@@ -257,6 +258,7 @@ struct SettingsPanel {
                         : key == QString::fromUtf8("show_hidden") ? QCoreApplication::translate("KobrowseSettings", "Включает файлы и папки с точкой в начале имени.")
                         : key == QString::fromUtf8("trash_enabled") ? QCoreApplication::translate("KobrowseSettings", "Без корзины удаление необратимо и требует подтверждения.")
                         : key == QString::fromUtf8("archive_screenshots") ? KobrowseUi::screenshotHint()
+                        : key == QString::fromUtf8("keyboard_default_english") ? QCoreApplication::translate("KobrowseSettings", "Только для клавиатуры Kobrowse; язык интерфейса не меняется.")
                         : key == QString::fromUtf8("use_native_keyboard") ? QCoreApplication::translate("KobrowseSettings", "При выключении используется встроенная клавиатура Kobrowse.")
                         : key == QString::fromUtf8("open_books") ? QCoreApplication::translate("KobrowseSettings", "Действует в списке файлов и в поиске.")
                         : key == QString::fromUtf8("hide_kobo_images") ? QCoreApplication::translate("KobrowseSettings", "Исключает изображения из библиотеки Kobo. В Kobrowse они остаются доступны.")

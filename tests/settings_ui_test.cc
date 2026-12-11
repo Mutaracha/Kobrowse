@@ -891,7 +891,19 @@ class SettingsUiTest {
         require(editor.m_editor->textCursor().selectedText() == "profile" && editor.m_copyText->isEnabled(),
                 "edit selection extends to tapped character");
         editor.m_copyText->click();
-        require(QApplication::clipboard()->text() == "profile", "copy writes selected plain text to clipboard");
+        require(QApplication::clipboard()->text() == "profile" && !editor.m_selectText->isChecked()
+                && !editor.m_editor->textCursor().hasSelection(), "copy writes text and ends selection mode");
+        QTextCursor inside = start; inside.setPosition(3);
+        editor.selectAtHold(editor.m_editor->viewport()->mapTo(&editor, editor.m_editor->cursorRect(inside).center()));
+        require(editor.m_editor->textCursor().selectedText() == "profile" && !editor.m_selectText->isChecked(),
+                "holding a word selects it without toggling selection mode");
+        editor.m_cutText->click();
+        require(editor.m_editor->toPlainText() == "\nfixture", "cut copies and removes the selected word");
+        editor.m_undoText->click();
+        editor.m_redoText->click();
+        require(editor.m_editor->toPlainText() == "\nfixture", "redo repeats the cut");
+        editor.m_undoText->click();
+        editor.selectAtHold(editor.m_editor->viewport()->mapTo(&editor, editor.m_editor->cursorRect(inside).center()));
         QApplication::clipboard()->setText(QStringLiteral("changed"));
         editor.m_pasteText->click();
         require(editor.m_editor->toPlainText() == "changed\nfixture" && editor.m_undoText->isEnabled()
@@ -1700,7 +1712,7 @@ class SettingsUiTest {
                 && search->m_closeBtn != nullptr && search->m_closeBtn->objectName() == "closeSearch"
                 && search->m_backspaceBtn != nullptr && search->m_backspaceBtn->property("role").toString() == "ClearInput"
                 && search->m_filterBtn != nullptr && search->m_filterBtn->property("role").toString() == "Filter"
-                && search->m_scope == SearchScope::All
+                && search->m_scope == SearchScope::All && search->m_scopeChoices->isVisible()
                 && search->m_scopeLabel->text() == QString::fromUtf8("ОБЛАСТЬ ПОИСКА: ВСЕ ФАЙЛЫ")
                 && !initialHint.isEmpty()
                 && search->m_hintLabel->styleSheet().contains("#505050"),
@@ -1758,8 +1770,10 @@ class SettingsUiTest {
                 && !search->m_kbBox->isVisible(),
                 "all-files search with SHOW_HIDDEN=false omits hidden paths and auto-hides keyboard again");
 
+        const int scopeHeight = search->m_scopeBar->height();
+        require(search->m_scopeLabel->isVisible(), "results show the scope label");
         search->m_filterBtn->click();
-        require(search->m_scopeChoices->isVisible() && search->m_scope == SearchScope::All,
+        require(search->m_scopeBar->height() == scopeHeight && search->m_scopeChoices->isVisible() && search->m_scope == SearchScope::All,
                 "filter button displays choices without changing scope");
         search->m_scopeButtons.at(int(SearchScope::Books))->click();
         require(search->m_scope == SearchScope::Books
@@ -3224,10 +3238,10 @@ class SettingsUiTest {
         require(!QFileInfo(w.m_root + "/fixture-book_1.txt").exists(), "cancel leaves archive untouched");
         w.onItem(&item);
         finishWork(w);
-        auto *entry = w.m_zipPreviewList->item(1);
-        entry->setCheckState(Qt::Unchecked);
+        require(w.m_confirm->geometry() == w.rect(), "ZIP preview occupies browser window");
+        w.findChild<QPushButton *>("zipSelectNone")->click();
         require(!w.m_confirmYes->isEnabled(), "empty ZIP selection cannot be extracted");
-        entry->setCheckState(Qt::Checked);
+        w.findChild<QPushButton *>("zipSelectAll")->click();
         require(w.m_confirmYes->isEnabled(), "selecting a ZIP entry enables extraction");
         w.findChild<QPushButton *>("confirmYes")->click();
         require(w.m_busy && w.m_zipExtract && !w.m_workTimer.isActive() && w.m_workOverlay->isVisible(),

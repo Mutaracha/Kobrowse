@@ -364,7 +364,8 @@ public:
             m_scopeButtons.append(button);
             connect(button, &QPushButton::clicked, this, [this, i]() { setSearchScope(SearchScope(i)); });
         }
-        m_scopeChoices->hide();
+        m_scopeLabel->hide();
+        m_scopeBar->setFixedHeight(qMax(32, qRound(44 * uiScale)) + 2 * qMax(6, qRound(10 * uiScale)) + 1);
         scopeLay->addWidget(m_scopeChoices, 1);
         lay->addWidget(m_scopeBar);
 
@@ -942,6 +943,8 @@ private:
         m_host.log(QString::fromUtf8("ksearch results: %1").arg(m_paths.size()));
     }
     void setSearchResults(const QVector<FileSearchResult> &results) {
+        m_scopeChoices->hide();
+        m_scopeLabel->show();
         m_list->clear(); m_paths.clear();
         m_results = results;
         m_hasSearched = true;

@@ -236,6 +236,14 @@
     <context>
         <name>KobrowseSettings</name>
         <message>
+            <source>Английская раскладка по умолчанию</source>
+            <translation>English keyboard by default</translation>
+        </message>
+        <message>
+            <source>Только для клавиатуры Kobrowse; язык интерфейса не меняется.</source>
+            <translation>Only for the Kobrowse keyboard; does not change the interface language.</translation>
+        </message>
+        <message>
             <source>О программе</source>
             <translation>About</translation>
         </message>
@@ -737,6 +745,14 @@ Update library and open book?</translation>
     </context>
     <context>
         <name>Browser</name>
+        <message>
+            <source>Выделить всё</source>
+            <translation>Select all</translation>
+        </message>
+        <message>
+            <source>Снять все отметки</source>
+            <translation>Clear all</translation>
+        </message>
         <message>
             <source> Б</source>
             <translation> B</translation>
@@ -1657,6 +1673,14 @@ Completed: </translation>
     </context>
     <context>
         <name>TextEditor</name>
+        <message>
+            <source>Вырезать</source>
+            <translation>Cut</translation>
+        </message>
+        <message>
+            <source>Вернуть</source>
+            <translation>Redo</translation>
+        </message>
         <message>
             <source>Найти</source>
             <translation>Find</translation>

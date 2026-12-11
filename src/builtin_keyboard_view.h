@@ -57,13 +57,13 @@ protected:
             QFont hint(font());
             hint.setPixelSize(qMax(8, qRound(height() * .23)));
             p.setFont(hint);
-            p.setPen(isDown() ? QColor(220, 220, 220) : QColor(95, 95, 95));
+            p.setPen((isDown() && !property("functionKey").isValid()) ? QColor(220, 220, 220) : QColor(95, 95, 95));
             const int inset = qMax(2, qRound(height() * .06));
             p.drawText(rect().adjusted(inset, inset, -inset, -inset), Qt::AlignTop | Qt::AlignRight, digit);
         }
         if (!isIconRole(role)) return;
 
-        const bool inverted = isDown() || property("locked").toBool();
+        const bool inverted = (isDown() && !property("functionKey").isValid()) || property("locked").toBool();
         const QColor ink = inverted || property("functionKey").toBool() ? QColor(Qt::white) : QColor(Qt::black);
 
         QPainter p(this);
@@ -245,8 +245,8 @@ inline QString rowKeyQss() {
     return QString::fromLatin1(
         "QPushButton{background:#fff;color:#000;border:0;border-radius:8px;padding:0;}"
         "QPushButton[functionKey=\"true\"]{background:#555;color:#fff;}"
-        "QPushButton:pressed,QPushButton[locked=\"true\"]{background:#000;color:#fff;}"
-        "QPushButton[role=\"Sft\"]:pressed,QPushButton[role=\"Sft\"][locked=\"true\"]{background:#555;color:#fff;}");
+        "QPushButton[locked=\"true\"]{background:#000;color:#fff;}"
+        "QPushButton[role=\"Sft\"][locked=\"true\"]{background:#555;color:#fff;}");
 }
 
 inline void clearKeyRows(QVBoxLayout *layout, QVector<QPushButton *> &buttons) {
