@@ -499,6 +499,7 @@ public:
             // Rendered Markdown does not share the source's character offsets.
             // Return to its paginated source; the MD preview remains a toggle.
             if (m_isMarkdown) m_renderMarkdown = false;
+            updateHeaderAndFooter();
             layout()->activate();
             refreshDocumentContent(false);
             m_editor->goToPageContainingPosition(editedPosition);

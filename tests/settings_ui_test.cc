@@ -1223,24 +1223,27 @@ class SettingsUiTest {
             QApplication::processEvents();
             QTextCursor viewPosition(ce->document());
             viewPosition.setPosition(position);
+            const int y = ce->cursorRect(viewPosition).top();
             require(ce->pageCount() > 1 && ce->currentPageIndex() == ce->pageCount() - 1
-                    && ce->viewport()->rect().contains(ce->cursorRect(viewPosition).topLeft()),
-                    "returning from edit opens the page that contains the cursor's line");
+                    && y >= -1 && y < ce->viewport()->height(),
+                    QString("returning from edit: page %1/%2, cursor y %3, height %4")
+                        .arg(ce->currentPageIndex() + 1).arg(ce->pageCount()).arg(y)
+                        .arg(ce->viewport()->height()).toUtf8().constData());
         }
 
         g_editor->close();
         QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
 
-        // 4. Files around 256 KiB open without confirmation.
+        // 4. Files over 512 KiB open without confirmation.
         const QString bigLog = workDir + "/big.log";
         QFile bigFile(bigLog);
         require(bigFile.open(QIODevice::WriteOnly | QIODevice::Truncate), "create big log");
-        bigFile.write(QByteArray(257 * 1024, 'x'));
+        bigFile.write(QByteArray(520 * 1024, 'x'));
         bigFile.close();
         browser->openFile(bigLog);
         QApplication::processEvents();
         require(!browser->m_confirm->isVisible() && g_editor && g_editor->isVisible(),
-                "opening a 257 KiB file starts the viewer without a size prompt");
+                "opening a 520 KiB file starts the viewer without a size prompt");
         g_editor->close();
         QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
 

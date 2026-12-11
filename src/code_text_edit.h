@@ -225,7 +225,11 @@ public:
         if (m_pageOffsets.isEmpty() || m_editMode) return;
         QTextCursor cursor(document());
         cursor.setPosition(qBound(0, position, document()->characterCount() - 1));
-        const int documentY = cursorRect(cursor).top() + verticalScrollBar()->value();
+        const QTextBlock block = cursor.block();
+        const QTextLayout *layout = block.layout();
+        const QTextLine line = layout ? layout->lineForTextPosition(cursor.positionInBlock()) : QTextLine();
+        const QRectF bounds = document()->documentLayout()->blockBoundingRect(block);
+        const int documentY = qFloor(bounds.top() + (line.isValid() ? line.y() : 0));
         const auto nextPage = std::upper_bound(m_pageOffsets.constBegin(), m_pageOffsets.constEnd(), documentY);
         goToPage(int(nextPage - m_pageOffsets.constBegin()) - 1);
     }
