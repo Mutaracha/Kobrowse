@@ -109,6 +109,19 @@ void ZipCreateRunner::run() {
 ZipExtractOutcome runZipExtract(const ZipExtractRequest &request, OperationCancel *cancel) {
     ZipExtractOutcome out;
     out.archive = request.archive;
+    if (request.previewOnly) {
+        out.previewOnly = true;
+        QString error;
+        out.ok = previewZipArchive(request.root, request.archive, out.preview, error,
+                                  request.allowAdds, request.allowKobo, cancel);
+        out.cancelled = cancel && cancel->requested();
+        if (out.cancelled) out.summary = QCoreApplication::translate("Zip", "Отменено пользователем");
+        else if (!out.ok) {
+            out.summary = conciseReason(error, QCoreApplication::translate("Zip", "Не удалось проверить архив"));
+            out.errorLog = QString::fromUtf8("zip preview failed (%1): %2").arg(QFileInfo(request.archive).fileName(), error);
+        }
+        return out;
+    }
     QString published, error;
     int publishedCount = 0;
     bool affectedBooks = false;

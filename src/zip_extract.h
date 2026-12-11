@@ -1,11 +1,21 @@
 #ifndef KOBROWSE_ZIP_EXTRACT_H
 #define KOBROWSE_ZIP_EXTRACT_H
 #include <QString>
+#include <QStringList>
+#include "zip_validator.h"
 #include <functional>
 
 #include "operation_cancel.h"
 
 using ZipExtractChunkHook = std::function<void(int, OperationCancel *)>;
+
+struct ZipPreview {
+    ZipContents contents;
+    QStringList conflicts; // occupied top-level names at the time of preview
+};
+bool previewZipArchive(const QString &root, const QString &archive, ZipPreview &preview,
+                       QString &error, bool allowAdds = false, bool allowKobo = false,
+                       OperationCancel *cancel = nullptr);
 
 // Optional failure injection for isolated tests. A publish callback returns an
 // errno value (0 on success). Production always passes nullptr.

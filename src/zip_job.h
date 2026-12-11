@@ -66,12 +66,15 @@ struct ZipExtractRequest {
     bool allowKobo;
     const ZipExtractHooks *hooks;
     ZipExtractChunkHook chunkHook;
+    bool previewOnly = false;
     ZipExtractRequest() : allowAdds(false), allowKobo(false), hooks(nullptr) {}
 };
 
 struct ZipExtractOutcome {
     QString archive;
     QString publishedDir;
+    ZipPreview preview;
+    bool previewOnly = false;
     QString summary;
     QString detail;
     QString errorLog;

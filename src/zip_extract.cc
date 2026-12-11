@@ -195,6 +195,51 @@ bool nameOccupied(const QString &parent, const QString &name, bool &occupied) {
 }
 }
 
+static bool openZipSource(const QString &root, const QString &archive, QFile &source,
+                          QString &error, bool allowAdds, bool allowKobo) {
+    const QFileInfo info(archive);
+    const QString parent = info.absolutePath();
+    if (!safeLocalPath(root, archive) || !info.isFile() || protectedLocalPath(root, archive, allowAdds, allowKobo)
+        || !safeLocalPath(root, parent) || !writableLocalDirectory(root, parent, allowAdds, allowKobo)) {
+        error = QCoreApplication::translate("Zip", "Архив или папка защищены или недоступны"); return false;
+    }
+    const int raw = ::open(QFile::encodeName(archive).constData(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    if (raw < 0) { error = QCoreApplication::translate("Zip", "Не удалось открыть архив"); return false; }
+    if (!source.open(raw, QIODevice::ReadOnly, QFile::AutoCloseHandle)) {
+        ::close(raw); error = QCoreApplication::translate("Zip", "Не удалось открыть архив"); return false;
+    }
+    return true;
+}
+
+bool previewZipArchive(const QString &root, const QString &archive, ZipPreview &preview,
+                       QString &error, bool allowAdds, bool allowKobo, OperationCancel *cancel) {
+    preview = ZipPreview();
+    QFile source;
+    ZipPreview result;
+    if (!openZipSource(root, archive, source, error, allowAdds, allowKobo)
+        || !listZipArchive(source, result.contents, error, cancel)) return false;
+    const QString parent = QFileInfo(archive).absolutePath();
+    QFileInfoList existing;
+    if (!operationEntries(parent, existing)) {
+        error = QCoreApplication::translate("Zip", "Место назначения недоступно");
+        return false;
+    }
+    QSet<QString> occupied, seen;
+    for (const auto &entry : existing)
+        occupied.insert(entry.fileName().normalized(QString::NormalizationForm_C).toCaseFolded());
+    for (const auto &entry : result.contents.entries) {
+        if (cancel && cancel->requested()) return false;
+        const QString name = entry.name.section(QLatin1Char('/'), 0, 0);
+        if (seen.contains(name)) continue;
+        seen.insert(name);
+        const QFileInfo target(parent + QLatin1Char('/') + name);
+        if (occupied.contains(name.normalized(QString::NormalizationForm_C).toCaseFolded())
+            || target.exists() || target.isSymLink()) result.conflicts << name;
+    }
+    preview = result;
+    return true;
+}
+
 bool extractZipArchive(const QString &root, const QString &archive, QString &published,
                        QString &error, bool allowAdds, const ZipExtractHooks *hooks,
                        bool allowKobo, OperationCancel *cancel,
@@ -207,18 +252,9 @@ bool extractZipArchive(const QString &root, const QString &archive, QString &pub
         error = QCoreApplication::translate("Zip", "Распаковка архива остановлена");
         return false;
     }
-    const QFileInfo info(archive);
-    const QString parent = info.absolutePath();
-    if (!safeLocalPath(root, archive) || !info.isFile() || protectedLocalPath(root, archive, allowAdds, allowKobo)
-        || !safeLocalPath(root, parent) || !writableLocalDirectory(root, parent, allowAdds, allowKobo)) {
-        error = QCoreApplication::translate("Zip", "Архив или папка защищены или недоступны"); return false;
-    }
-    const int raw = ::open(QFile::encodeName(archive).constData(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
-    if (raw < 0) { error = QCoreApplication::translate("Zip", "Не удалось открыть архив"); return false; }
+    const QString parent = QFileInfo(archive).absolutePath();
     QFile source;
-    if (!source.open(raw, QIODevice::ReadOnly, QFile::AutoCloseHandle)) {
-        ::close(raw); error = QCoreApplication::translate("Zip", "Не удалось открыть архив"); return false;
-    }
+    if (!openZipSource(root, archive, source, error, allowAdds, allowKobo)) return false;
     QTemporaryDir temporary(parent + QLatin1String("/.kobrowse-extract-XXXXXX"));
     if (!temporary.isValid() || !safeLocalPath(root, temporary.path())) {
         error = QCoreApplication::translate("Zip", "Не удалось создать временную папку"); return false;

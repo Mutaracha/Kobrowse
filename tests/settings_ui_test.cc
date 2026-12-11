@@ -3165,11 +3165,16 @@ class SettingsUiTest {
         require(createZipArchive(w.m_root, archive, QStringList() << source, error), "create UI extract fixture");
         QTreeWidgetItem item; item.setData(0, ROLE_PATH, archive); item.setData(0, ROLE_DIR, false);
         w.onItem(&item);
-        require(w.m_confirm->isVisible(), "extract asks before writing");
+        finishWork(w);
+        require(w.m_confirm->isVisible() && w.m_zipPreviewText->isVisible()
+                && w.m_zipPreviewText->toPlainText().contains(QStringLiteral("fixture-book.txt"))
+                && w.m_confirmText->text().contains(QString::fromUtf8("7 Б")),
+                "ZIP preview shows names and expanded bytes before writing");
         require(!QFileInfo(w.m_root + "/fixture-book_1.txt").exists(), "no extraction before confirmation");
         w.findChild<QPushButton *>("confirmNo")->click();
         require(!QFileInfo(w.m_root + "/fixture-book_1.txt").exists(), "cancel leaves archive untouched");
         w.onItem(&item);
+        finishWork(w);
         w.findChild<QPushButton *>("confirmYes")->click();
         require(w.m_busy && w.m_zipExtract && !w.m_workTimer.isActive() && w.m_workOverlay->isVisible(),
                 "extract starts in background worker and shows busy overlay immediately");

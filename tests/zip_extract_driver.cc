@@ -21,6 +21,18 @@ int main(int argc, char **argv) {
     if (mode == "copy-write") { hooks.publish = oldKernel; hooks.copyWrite = failWrite; }
     if (mode == "cleanup") hooks.cleanup = failCleanup;
     QString output, error;
+    if (mode == "preview") {
+        ZipPreview preview;
+        if (!previewZipArchive(QString::fromLocal8Bit(argv[1]), QString::fromLocal8Bit(argv[2]), preview, error)) {
+            QTextStream(stderr) << error << '\n'; return 1;
+        }
+        QTextStream result(stdout);
+        result.setCodec("UTF-8");
+        result << preview.contents.totalBytes << '\n';
+        for (const auto &entry : preview.contents.entries) result << entry.name << '\n';
+        for (const auto &name : preview.conflicts) result << "conflict:" << name << '\n';
+        return 0;
+    }
     const bool ok = extractZipArchive(QString::fromLocal8Bit(argv[1]), QString::fromLocal8Bit(argv[2]),
                                       output, error, false, mode.isEmpty() ? nullptr : &hooks);
     if (!ok) { QTextStream(stderr) << error << '\n'; return 1; }

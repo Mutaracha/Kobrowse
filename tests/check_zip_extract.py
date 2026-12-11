@@ -40,6 +40,16 @@ class ExtractTest(unittest.TestCase):
     def stages(self):
         return list(self.root.glob('.kobrowse-extract-*'))
 
+    def test_preview_lists_nested_paths_and_conflicts_without_writing(self):
+        (self.root / 'FOLDER').mkdir()
+        data = zip_bytes([('folder/one.txt', b'one'), ('folder/empty/', b''), ('two.txt', b'twenty')])
+        result = self.run_extract(data, mode='preview')
+        self.assertEqual(result.stdout.decode().splitlines(),
+                         ['9', 'folder/one.txt', 'folder/empty/', 'two.txt', 'conflict:folder'])
+        self.assertEqual(sorted(p.name for p in self.root.iterdir()), ['FOLDER', 'test.zip'])
+        self.run_extract(zip_bytes([('../escape', b'x')]), mode='preview', good=False)
+        self.assertFalse(self.stages())
+
     def test_extract_preserves_existing_and_renames_only_top_level(self):
         prior = self.root / 'Книги'
         prior.mkdir()

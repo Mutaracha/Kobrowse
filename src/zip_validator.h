@@ -2,8 +2,18 @@
 #define KOBROWSE_ZIP_VALIDATOR_H
 #include <QIODevice>
 #include <QString>
+#include <QVector>
 
 class OperationCancel;
+
+struct ZipListEntry { QString name; quint64 bytes; bool directory; };
+struct ZipContents {
+    QVector<ZipListEntry> entries;
+    quint64 totalBytes = 0;
+};
+// Checks directory records and local headers, not compressed bodies or CRCs.
+bool listZipArchive(QIODevice &source, ZipContents &contents, QString &error,
+                    OperationCancel *cancel = nullptr);
 
 // A sink receives only names validated by the same parser that reads and
 // checks each payload. It must stage outputs and discard them on any failure.

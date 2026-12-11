@@ -102,6 +102,7 @@
 #include "file_mutations.h"
 #include "paste_batch.h"
 #include "paste_job.h"
+#include <QPlainTextEdit>
 #include "zip_job.h"
 #include "standby_guard.h"
 #include "zip_writer.h"
@@ -1131,6 +1132,13 @@ public:
         m_confirmText = confirmUi.text;
         m_confirmNo = confirmUi.noButton;
         m_confirmYes = confirmUi.yesButton;
+        m_zipPreviewText = new QPlainTextEdit(m_confirm);
+        m_zipPreviewText->setFont(m_confirmText->font());
+        m_zipPreviewText->setReadOnly(true);
+        m_zipPreviewText->setTextInteractionFlags(Qt::NoTextInteraction);
+        m_zipPreviewText->setFocusPolicy(Qt::NoFocus);
+        static_cast<QVBoxLayout *>(m_confirm->layout())->insertWidget(1, m_zipPreviewText);
+        m_zipPreviewText->hide();
         connect(m_confirmYes, &QPushButton::clicked, [this]() { confirmDeletion(); });
         connect(m_confirmNo, &QPushButton::clicked, [this]() {
             const int pending = m_pendingDelete;
@@ -1482,6 +1490,22 @@ protected:
             }
             e->accept(); return true;
         }
+        if (t == QEvent::TouchBegin) {
+            m_zipPreviewDrag = m_confirm->isVisible() && m_zipPreviewText->isVisible()
+                && m_zipPreviewText->rect().contains(m_zipPreviewText->mapFrom(this, p));
+            if (m_zipPreviewDrag) {
+                m_zipPreviewTouchY = p.y();
+                m_zipPreviewScroll = m_zipPreviewText->verticalScrollBar()->value();
+            }
+        }
+        if (m_zipPreviewDrag) {
+            if (t == QEvent::TouchUpdate && pts.size() == 1) {
+                const int lineHeight = qMax(1, m_zipPreviewText->fontMetrics().lineSpacing());
+                m_zipPreviewText->verticalScrollBar()->setValue(m_zipPreviewScroll + (m_zipPreviewTouchY - p.y()) / lineHeight);
+            }
+            if (t == QEvent::TouchEnd || t == QEvent::TouchCancel) m_zipPreviewDrag = false;
+            e->accept(); return true;
+        }
         switch (t) {
         case QEvent::TouchBegin:
             setTouchButton(nullptr);
@@ -1738,6 +1762,11 @@ private:
     }
 
     void placeConfirmation() {
+        if (m_pendingDelete == 9) {
+            const int cap = qMax(48, height() * 2 / 5);
+            const int wanted = (m_zipPreviewText->blockCount() + 1) * m_zipPreviewText->fontMetrics().lineSpacing() + 12;
+            m_zipPreviewText->setFixedHeight(qBound(48, wanted, cap));
+        }
         placeConfirmationCard(this, m_confirm, confirmationMetrics(), m_pendingDelete == 12,
                               m_pendingDelete == ConfirmPasteConflicts);
     }
@@ -1745,6 +1774,7 @@ private:
                           const QString &yesText = QCoreApplication::translate("Browser", "Да"),
                           const QString &noText = QCoreApplication::translate("Browser", "Отмена")) {
         if (m_pagePad) m_pagePad->setVisible(m_pendingDelete == 12);
+        m_zipPreviewText->setVisible(m_pendingDelete == 9);
         if (!text.isEmpty()) m_confirmText->setText(text);
         if (m_confirmYes) {
             m_confirmYes->setText(yesText);
@@ -2311,6 +2341,11 @@ private:
     }
     void finishWorkUi() {
         m_workOverlay->hide();
+        if (m_readyZipPreview.ok) {
+            const auto preview = m_readyZipPreview;
+            m_readyZipPreview = ZipExtractOutcome();
+            showZipPreview(preview);
+        }
         if (!m_operationDetail.isEmpty()) {
             showOperationDetail(m_operationDetail);
             m_operationDetail.clear();
@@ -2949,8 +2984,7 @@ private:
         // The internal reader stages and verifies the entire archive; the ZIP
         // itself is always kept, whether extraction succeeds or fails.
         if (path.endsWith(u8(".zip"), Qt::CaseInsensitive)) {
-            m_pendingZip = path; m_pendingDelete = 9;
-            showConfirmation(QCoreApplication::translate("Browser", "Распаковать архив «%1»?").arg(QFileInfo(path).fileName()), QCoreApplication::translate("Browser", "Распаковать"));
+            startZipExtract(path, true);
             return;
         }
         if (isTextFileName(path)) {
@@ -2968,7 +3002,7 @@ private:
     // Распаковка выполняется в отдельном потоке, чтобы длительная проверка и
     // запись архива не блокировали цикл событий Qt и поддерживали отмену, сон и USB.
     void extractSelectedZip(const QString &path) { startZipExtract(path); }
-    void startZipExtract(const QString &path) {
+    void startZipExtract(const QString &path, bool previewOnly = false) {
         if (m_busy || m_paste || m_zip || m_zipExtract || path.isEmpty()) return;
         if (inTrashView() || pathWithin(path, m_trash) || trashSubtreePath(m_root, path)) {
             showMessage(QCoreApplication::translate("Browser", "Открытие и распаковка файлов в корзине недоступны"));
@@ -2981,13 +3015,15 @@ private:
         req.allowAdds = ALLOW_ADDS;
         req.allowKobo = m_allowKobo;
         req.chunkHook = m_zipExtractHook;
-        klog(u8("zip extract start"));
+        req.previewOnly = previewOnly;
+        klog(previewOnly ? u8("zip preview start") : u8("zip extract start"));
         m_busy = true; m_busyTouches = 0; m_cancelTouch = false; m_overlayHidePending = false;
         m_work = std::function<void()>(); m_operationDetail.clear(); m_holdTimer.stop();
         m_operationInfo->hide();
         m_zipExtract = new ZipExtractRunner(req);
         connect(m_zipExtract, &QThread::finished, this, [this]() { zipExtractFinished(); }, Qt::QueuedConnection);
-        showCancellableWork(QCoreApplication::translate("Browser", "Распаковка архива…"));
+        showCancellableWork(previewOnly ? QCoreApplication::translate("Browser", "Чтение ZIP…")
+            : QCoreApplication::translate("Browser", "Распаковка архива…"));
         m_zipExtract->start();
     }
     void zipExtractFinished() {
@@ -2999,11 +3035,38 @@ private:
         m_busy = false;
         m_cancelTouch = false;
         m_workCancel->setDown(false); m_workCancel->setVisible(false);
-        applyZipExtractOutcome(out);
-        m_workText->setText(out.summary);
+        if (out.previewOnly) {
+            if (out.ok && !out.cancelled && !out.suspended) m_readyZipPreview = out;
+            else if (!out.errorLog.isEmpty()) errlog(out.errorLog);
+            if (!out.summary.isEmpty()) showMessage(out.summary);
+        } else {
+            applyZipExtractOutcome(out);
+            m_workText->setText(out.summary);
+        }
         if (m_busyTouches > 0) m_overlayHidePending = true;
         else finishWorkUi();
     }
+    void showZipPreview(const ZipExtractOutcome &out) {
+        if (!isVisible() || g_usbClosingWindows.load() || usbPluggedInViewVisible()
+            || m_path != QFileInfo(out.archive).absolutePath()) return;
+        const auto &preview = out.preview;
+        QStringList lines;
+        lines << QFileInfo(out.archive).fileName() << QString();
+        if (!preview.conflicts.isEmpty()) {
+            lines << QCoreApplication::translate("Browser", "Новые имена при распаковке: %1").arg(preview.conflicts.size());
+            lines << preview.conflicts << QString();
+        }
+        for (const auto &entry : preview.contents.entries)
+            lines << (entry.directory ? entry.name : entry.name + u8("  ·  ") + humanSize(entry.bytes));
+        m_zipPreviewText->setPlainText(lines.join(QLatin1Char('\n')));
+        m_zipPreviewText->verticalScrollBar()->setValue(0);
+        m_pendingZip = out.archive;
+        m_pendingDelete = 9;
+        showConfirmation(QCoreApplication::translate("Browser", "Записей: %1 · После распаковки: %2")
+                .arg(preview.contents.entries.size()).arg(humanSize(preview.contents.totalBytes)),
+            QCoreApplication::translate("Browser", "Распаковать"));
+    }
+
     void applyZipExtractOutcome(const ZipExtractOutcome &out) {
         if (out.affectedBooks) m_booksModified = true;
         if (out.ok) {
@@ -3668,6 +3731,10 @@ private:
     BrowserSort m_trashSort = SortDate;
     bool m_trashSortAscending = false;
     QLabel       *m_info = nullptr;
+    QPlainTextEdit *m_zipPreviewText = nullptr;
+    ZipExtractOutcome m_readyZipPreview;
+    bool m_zipPreviewDrag = false;
+    int m_zipPreviewTouchY = 0, m_zipPreviewScroll = 0;
     QTextEdit    *m_operationInfo = nullptr;
     bool          m_operationInfoTouch = false;
     int           m_operationInfoScrollStart = 0;

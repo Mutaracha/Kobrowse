@@ -100,15 +100,22 @@ public:
           directoryOffset_(0), directoryBytes_(0), endRecordOffset_(0), entryCount_(0),
           expandedBytes_(0) {}
 
-    bool run() {
+    bool run(ZipContents *contents = nullptr) {
         error_.clear();
         if (cancelled()) return false;
         if (!prepareSource()) return false;
         if (!readEndRecord()) return false;
         if (!readDirectory()) return false;
         if (!readLocalRecords()) return false;
-        if (!verifyEntryBodies()) return false;
-        return verifySourceUnchanged();
+        if (!contents && !verifyEntryBodies()) return false;
+        if (!verifySourceUnchanged()) return false;
+        if (contents) {
+            contents->entries.reserve(entries_.size());
+            contents->totalBytes = expandedBytes_;
+            for (const auto &entry : entries_)
+                contents->entries.append(ZipListEntry{QString::fromUtf8(entry.rawName), entry.plainBytes, entry.directory});
+        }
+        return true;
     }
 
 private:
@@ -465,4 +472,10 @@ bool processZipArchive(QIODevice &source, QString &error, ZipSink *sink,
                        OperationCancel *cancel) {
     ZipArchiveInspector inspection(source, error, sink, cancel);
     return inspection.run();
+}
+
+bool listZipArchive(QIODevice &source, ZipContents &contents, QString &error, OperationCancel *cancel) {
+    contents = ZipContents();
+    ZipArchiveInspector inspection(source, error, nullptr, cancel);
+    return inspection.run(&contents);
 }

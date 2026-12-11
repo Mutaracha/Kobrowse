@@ -1102,8 +1102,16 @@ Original folder: </translation>
             <translation>Link or path outside storage is unavailable</translation>
         </message>
         <message>
-            <source>Распаковать архив «%1»?</source>
-            <translation>Extract “%1”?</translation>
+            <source>Чтение ZIP…</source>
+            <translation>Reading ZIP…</translation>
+        </message>
+        <message>
+            <source>Новые имена при распаковке: %1</source>
+            <translation>Renamed on extraction: %1</translation>
+        </message>
+        <message>
+            <source>Записей: %1 · После распаковки: %2</source>
+            <translation>Entries: %1 · Expanded: %2</translation>
         </message>
         <message>
             <source>Распаковать</source>
