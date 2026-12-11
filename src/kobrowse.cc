@@ -816,7 +816,8 @@ static bool ktext_open(QWidget *fallbackHost, const QString &root, const QString
 }
 
 static bool kimage_open(QWidget *fallbackHost, const QString &root, const QString &trash,
-                        const QString &path, QString *errorOut = nullptr, bool trashPreview = false) {
+                        const QString &path, QString *errorOut = nullptr, bool trashPreview = false,
+                        const std::function<void(const QString &)> &onReturn = {}) {
     QWidget *host = koboHostWindow();
     if (!host && fallbackHost) host = fallbackHost->window();
     if (!host) {
@@ -849,7 +850,8 @@ static bool kimage_open(QWidget *fallbackHost, const QString &root, const QStrin
             traceSurfacePaint(obj, event, viewer, "image-viewer");
             traceSurfacePaint(obj, event, bar, "image-title");
         },
-        [](const QString &message) { klog(message); }
+        [](const QString &message) { klog(message); },
+        onReturn
     };
     g_imageViewer = new ImageViewerWindow(host, path, image, root, trash, trashPreview, appearance, services);
     attachSleepWindow(g_imageViewer.data());
@@ -2206,12 +2208,12 @@ private:
         PasteRequest request = pasteRequest();
         const QStringList conflicts = PasteBatch::planDestinations(request);
         if (!conflicts.isEmpty()) {
-            const QString text = QCoreApplication::translate("Browser", "Совпадения имён: %1. Сохранить под новыми именами?")
+            const QString text = QCoreApplication::translate("Browser", "Конфликты имён: %1")
                 .arg(conflicts.size()) + u8("\n") + QStringList(conflicts.mid(0, 4)).join(u8("\n"));
             m_pendingPaste = request;
             m_pendingDelete = ConfirmPasteConflicts;
             const bool canSkip = request.cut && request.conflicts.size() < request.sources.size();
-            showConfirmation(text, QCoreApplication::translate("Browser", "Сохранить обе"),
+            showConfirmation(text, QCoreApplication::translate("Browser", "Переименовать"),
                 canSkip ? QCoreApplication::translate("Browser", "Пропустить")
                         : QCoreApplication::translate("Browser", "Отмена"));
             return;
@@ -3134,6 +3136,20 @@ private:
         }
     }
 
+    std::function<void(const QString &)> imageReturnToBrowser() {
+        const QPointer<KobrowseWindow> browser(this);
+        const QString folder = m_path;
+        return [browser, folder](const QString &path) {
+            if (!browser || !browser->isVisible() || browser->m_path != folder
+                || browser->m_listedFolder != folder || g_usbClosingWindows.load()) return;
+            for (int i = 0; i < browser->m_list->topLevelItemCount(); ++i) {
+                if (browser->m_list->topLevelItem(i)->data(0, ROLE_PATH).toString() != path) continue;
+                if (browser->m_pages.reveal(i)) browser->applyPage();
+                break;
+            }
+        };
+    }
+
     // Просмотр изображений стандартных форматов во встроенном полноэкранном окне.
     void openImageFile(const QString &path) {
         if (inTrashView() || pathWithin(path, m_trash) || trashSubtreePath(m_root, path)) {
@@ -3141,7 +3157,7 @@ private:
             return;
         }
         QString err;
-        if (!kimage_open(this, m_root, m_trash, path, &err)) {
+        if (!kimage_open(this, m_root, m_trash, path, &err, false, imageReturnToBrowser())) {
             showMessage(err.isEmpty() ? QCoreApplication::translate("Browser", "Не удалось открыть изображение") : err);
         }
     }
@@ -3155,7 +3171,7 @@ private:
             openTextFile(path, false, true);
             return;
         } else if (kind == KobrowseTrashView::ImagePreview) {
-            if (kimage_open(this, m_root, m_trash, path, &error, true)) return;
+            if (kimage_open(this, m_root, m_trash, path, &error, true, imageReturnToBrowser())) return;
         } else {
             error = QCoreApplication::translate("Browser", "Открытие книг и распаковка архивов в корзине недоступны");
         }

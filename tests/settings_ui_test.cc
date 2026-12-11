@@ -1401,6 +1401,12 @@ class SettingsUiTest {
             require(brokenImage.open(QIODevice::WriteOnly), "create unreadable image between valid images");
             brokenImage.write("not an image"); brokenImage.close();
             require(QFile::copy(imgInSub, nextImage), "create neighboring image for swipe navigation");
+            QStringList pageFillers;
+            for (int i = 0; i < 24; ++i) {
+                QFile filler(subDir + "/t-page-filler-" + QString::number(i));
+                require(filler.open(QIODevice::WriteOnly), "create page spacer for viewer return");
+                pageFillers << filler.fileName();
+            }
             browser->m_path = subDir;
             browser->load();
             browser->openFile(imgInSub);
@@ -1472,11 +1478,19 @@ class SettingsUiTest {
             require(!g_imageViewer->isTopBarVisible(), "upper-quarter tap hides menu");
             tapViewer(chromeGlobal);
             require(g_imageViewer->isTopBarVisible(), "top bar revealed before tapping close X");
+            swipeImage(-(SWIPE_PX + 10), true);
+            require(g_imageViewer->m_path == nextImage, "close viewer on the neighboring image");
             const QPoint closeGlobal = g_imageViewer->m_closeBtn->mapToGlobal(g_imageViewer->m_closeBtn->rect().center());
             dispatchTouch(g_imageViewer->m_closeBtn, QEvent::TouchBegin, closeGlobal);
             dispatchTouch(g_imageViewer->m_closeBtn, QEvent::TouchEnd, closeGlobal);
             QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
             QApplication::processEvents();
+            bool neighborVisible = false;
+            for (int i = browser->m_pages.beginRow(); i < browser->m_pages.endRow(); ++i)
+                neighborVisible |= browser->m_list->topLevelItem(i)->data(0, ROLE_PATH).toString() == nextImage;
+            require(browser->m_pages.index() > 0 && neighborVisible,
+                    "viewer return reveals the last image on its own browser page");
+            for (const auto &filler : pageFillers) require(QFile::remove(filler), "remove page spacer");
             QFile::remove(brokenImage.fileName());
             require(g_imageViewer.isNull() && browser->isVisible(),
                     "tapping close X closes ImageViewerWindow and returns to KobrowseWindow");
@@ -2394,6 +2408,11 @@ class SettingsUiTest {
         w.startPaste();
         require(w.m_pendingDelete == ConfirmPasteConflicts && w.m_confirm->isVisible(), "mixed move asks how to resolve conflicts");
         QApplication::processEvents();
+        const QStringList lines = w.m_confirmText->text().split(QLatin1Char('\n'));
+        require(lines.size() == 2 && lines.front() == QString::fromUtf8("Конфликты имён: 1")
+                && lines.last().contains(QStringLiteral("same (1).txt"))
+                && w.m_confirmText->fontMetrics().width(lines.front()) <= w.m_confirmText->contentsRect().width(),
+                "move conflict heading fits one line before the file names");
         for (const auto *button : {w.m_confirmNo, w.m_confirmYes})
             require(button->width() >= button->fontMetrics().width(button->text()) + 40,
                     QString("move conflict caption %1: button %2, text %3, owner %4")

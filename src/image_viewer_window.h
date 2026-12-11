@@ -28,6 +28,7 @@ struct ImageViewerHost {
     std::function<void(const char *)> traceAction;
     std::function<void(QObject *, QEvent *, QWidget *, QWidget *)> tracePaint;
     std::function<void(const QString &)> log;
+    std::function<void(const QString &)> returnToFile;
 };
 
 class ImageViewerWindow : public QWidget {
@@ -140,7 +141,7 @@ public:
         m_closeBtn->setAccessibleName(QCoreApplication::translate("ImageViewer", "Закрыть просмотр изображения"));
         m_closeBtn->setIconScale(1.45);
         m_closeBtn->setFixedSize(closeSize, closeSize);
-        connect(m_closeBtn, &QPushButton::clicked, this, [this]() { close(); });
+        connect(m_closeBtn, &QPushButton::clicked, this, [this]() { returnToFile(); });
         topRow->addWidget(m_closeBtn, 0, Qt::AlignVCenter);
 
         QFont detailFont = m_appearance.listFont.isEmpty() ? font() : QFont(m_appearance.listFont);
@@ -183,6 +184,11 @@ protected:
         m_multi = Idle;
         if (m_touchBtn) { m_touchBtn->setDown(false); m_touchBtn = nullptr; }
         QWidget::hideEvent(e);
+    }
+
+    void returnToFile() {
+        if (m_host.returnToFile) m_host.returnToFile(m_path);
+        close();
     }
 
     void closeEvent(QCloseEvent *e) override {
@@ -450,7 +456,7 @@ private:
                 stepImage(m_swipeDirection);
                 break;
             }
-            if (m_swipeUp) { close(); break; }
+            if (m_swipeUp) { returnToFile(); break; }
             if (!m_moved && !pts.isEmpty() && delta.manhattanLength() <= m_appearance.swipePx) {
                 if (!isTopBarVisible() || !m_topBar->geometry().contains(p)) setTopBarVisible(!isTopBarVisible());
             }
