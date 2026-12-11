@@ -974,7 +974,7 @@ class SettingsUiTest {
                         && file.write(bytes) == bytes.size(), "write conflict fixture");
             };
             write("old\r\nsecond\nthird\rfourth");
-            browser->openTextEditorConfirmed(path, true);
+            browser->openTextFile(path, true);
             require(g_editor && g_editor->m_editMode, "conflict fixture opens directly in edit mode");
             g_editor->m_editor->setPlainText(QStringLiteral("new\nsecond\nthird\nfourth"));
             write("ext\r\nsecond\nthird\rfourth"); // same byte length, potentially same FAT timestamp
@@ -1241,8 +1241,15 @@ class SettingsUiTest {
         bigFile.write(QByteArray(520 * 1024, 'x'));
         bigFile.close();
         browser->openFile(bigLog);
-        QApplication::processEvents();
-        require(!browser->m_confirm->isVisible() && g_editor && g_editor->isVisible(),
+        require(browser->m_workOverlay->isVisible() && browser->m_workCancel->isEnabled() && !g_editor,
+                "large text shows a cancellable opening card before preparing the editor");
+        browser->m_workCancel->click();
+        for (int i = 0; i < 3; ++i) QApplication::processEvents();
+        require(!browser->m_workOverlay->isVisible() && !g_editor,
+                "cancel returns to the browser without opening the editor");
+        browser->openFile(bigLog);
+        for (int i = 0; i < 3; ++i) QApplication::processEvents();
+        require(!browser->m_workOverlay->isVisible() && !browser->m_confirm->isVisible() && g_editor && g_editor->isVisible(),
                 "opening a 520 KiB file starts the viewer without a size prompt");
         g_editor->close();
         QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);

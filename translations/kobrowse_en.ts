@@ -918,6 +918,10 @@ Original folder: </translation>
             <translation>Keep both</translation>
         </message>
         <message>
+            <source>Открытие…</source>
+            <translation>Opening…</translation>
+        </message>
+        <message>
             <source>Копирование файлов…</source>
             <translation>Copying files…</translation>
         </message>

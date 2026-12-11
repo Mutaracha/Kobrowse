@@ -779,13 +779,14 @@ static TextEditorHost textEditorHost() {
 
 static bool ktext_open(QWidget *fallbackHost, const QString &root, const QString &trash, const QString &path,
                        const TextDocumentData &doc, bool allowAdds, bool allowKobo, bool startInEditMode,
-                       const std::function<void()> &onSaved = std::function<void()>()) {
+                       const std::function<void()> &onSaved = std::function<void()>(),
+                       bool covered = false) {
     QElapsedTimer openTimer;
     if (isGeneralLoggingEnabled(false)) openTimer.start();
     if (g_editor) g_editor->close();
     if (g_imageViewer) g_imageViewer->close();
     setupLifecycleSignals();
-    QWidget *host = koboHostWindow();
+    QWidget *host = covered && fallbackHost ? fallbackHost->parentWidget() : koboHostWindow();
     if (!host && fallbackHost) host = fallbackHost->window();
     if (!host) return false;
     screenTrace("action", "text-editor", "open");
@@ -798,9 +799,12 @@ static bool ktext_open(QWidget *fallbackHost, const QString &root, const QString
     const qint64 attachMs = phase.isValid() ? phase.restart() : 0;
     g_editor->setGeometry(host->rect());
     const qint64 geometryMs = phase.isValid() ? phase.restart() : 0;
+    // For long opens, lay out the editor behind the browser and its cancel card.
+    if (covered && fallbackHost && fallbackHost->parentWidget() == host)
+        g_editor->stackUnder(fallbackHost);
     g_editor->show();
     const qint64 showMs = phase.isValid() ? phase.restart() : 0;
-    g_editor->raise();
+    if (!covered) g_editor->raise();
     if (openTimer.isValid()) {
         const QString line = u8("text editor shown: id=%1 bytes=%2 mode=%3 preflight_ms=%4 inspect_ms=%5 read_ms=%6 decode_ms=%7 pre_widget_ms=%8 construct_ms=%9 attach_ms=%10 geometry_ms=%11 show_ms=%12 raise_ms=%13 setup_show_ms=%14 %15")
             .arg(g_editor->profileId()).arg(doc.byteSize).arg(startInEditMode && !doc.readOnly ? u8("edit") : u8("view"))
@@ -1261,6 +1265,7 @@ public:
     }
 
     ~KobrowseWindow() {
+        discardTextOpen();
         releasePaste();
         releaseZip();
         releaseZipExtract();
@@ -1276,6 +1281,7 @@ public:
     // гарантирует, что физический сон начнётся уже после его завершения.
     bool stopWorkForSleep() {
         const bool stoppingZip = !m_zip.isNull() || !m_zipExtract.isNull();
+        if (m_textOpening) return requestPasteCancel();
         if (!m_paste && !m_zip && !m_zipExtract) return false;
         const bool accepted = requestPasteCancel();
         if (accepted)
@@ -1360,6 +1366,7 @@ protected:
         m_allowKobo = false;
         m_ensure.stop(); m_holdTimer.stop(); m_pageTimer.stop(); m_workTimer.stop();
         m_work = std::function<void()>(); m_busy = false;
+        discardTextOpen();
         releasePaste();
         releaseZip();
         releaseZipExtract();
@@ -1435,6 +1442,7 @@ protected:
                 if (pressed && t == QEvent::TouchEnd && m_workCancel->isEnabled()
                     && m_workCancel->rect().contains(m_workCancel->mapFrom(this, p)))
                     requestPasteCancel();
+                if (m_textReady) finishTextOpen();
             }
             e->accept(); return true;
         }
@@ -2243,7 +2251,9 @@ private:
     // создание ZIP или распаковка ZIP). Токен принадлежит запуску: касание от
     // прошлой операции не может остановить новую.
     bool requestPasteCancel() {
-        const bool accepted = (m_paste && m_paste->cancel()->request())
+        const bool cancelText = m_textOpening && !m_textCancelled;
+        if (cancelText) m_textCancelled = true;
+        const bool accepted = cancelText || (m_paste && m_paste->cancel()->request())
                            || (m_zip && m_zip->cancel()->request())
                            || (m_zipExtract && m_zipExtract->cancel()->request());
         if (!accepted) return false;
@@ -2981,8 +2991,8 @@ private:
     }
 
     // Просмотр и редактирование текстовых файлов (.txt, .log, .md) во встроенном окне.
-    void openTextFile(const QString &path, bool startInEditMode = false) {
-        if (inTrashView() || pathWithin(path, m_trash) || trashSubtreePath(m_root, path)) {
+    void openTextFile(const QString &path, bool startInEditMode = false, bool trashPreview = false) {
+        if (!trashPreview && (inTrashView() || pathWithin(path, m_trash) || trashSubtreePath(m_root, path))) {
             showMessage(QCoreApplication::translate("Browser", "Открытие и распаковка файлов в корзине недоступны"));
             return;
         }
@@ -2990,26 +3000,77 @@ private:
         QString err;
         QElapsedTimer check;
         if (isGeneralLoggingEnabled(false)) check.start();
-        const TextInspectStatus status = inspectTextDocument(m_root, m_trash, path, sizeBytes, err);
+        const TextInspectStatus status = inspectTextDocument(m_root, m_trash, path, sizeBytes, err, trashPreview);
         if (status == TextInspectError || status == TextInspectTooLarge) {
             showMessage(err);
             return;
         }
-        openTextEditorConfirmed(path, startInEditMode, check.isValid() ? check.elapsed() : -1);
-    }
-
-    void openTextEditorConfirmed(const QString &path, bool startInEditMode, qint64 preflightMs = -1) {
-        TextDocumentData doc;
-        QString err;
-        if (!loadTextDocument(m_root, m_trash, path, ALLOW_ADDS, m_allowKobo, doc, err)) {
-            showMessage(err);
+        const qint64 preflightMs = check.isValid() ? check.elapsed() : -1;
+        if (m_busy || m_overlayHidePending) return;
+        if (sizeBytes <= 100 * 1024 || parentWidget() == nullptr) {
+            openTextEditorNow(path, startInEditMode, preflightMs, false, trashPreview);
             return;
         }
-        doc.preflightMs = preflightMs;
-        QPointer<KobrowseWindow> self(this);
-        if (!ktext_open(this, m_root, m_trash, path, doc, ALLOW_ADDS, m_allowKobo, startInEditMode,
-                        [self]() { if (self) self->load(); })) {
-            showMessage(QCoreApplication::translate("Browser", "Не удалось открыть текстовый редактор"));
+        m_busy = m_textOpening = true;
+        m_textCancelled = m_textReady = false;
+        m_busyTouches = 0; m_cancelTouch = false;
+        m_holdTimer.stop();
+        m_operationInfo->hide();
+        showCancellableWork(QCoreApplication::translate("Browser", "Открытие…"));
+        QTimer::singleShot(0, this, [this, path, startInEditMode, preflightMs, trashPreview]() {
+            if (!m_textOpening) return;
+            if (!m_textCancelled && isVisible() && !usbPluggedInViewVisible()) {
+                // Delay edit-mode activation (including the keyboard) until publication.
+                m_textOpenError = openTextEditorNow(path, false, preflightMs, true, trashPreview);
+                if (m_textOpenError.isEmpty()) m_pendingTextEditor = g_editor;
+                m_textStartInEdit = startInEditMode;
+            } else {
+                m_textCancelled = true;
+            }
+            // Let queued input run after the synchronous Qt layout, before publication.
+            QTimer::singleShot(0, this, [this]() {
+                if (!m_textOpening) return;
+                m_textReady = true;
+                if (!m_busyTouches) finishTextOpen();
+            });
+        });
+    }
+
+    QString openTextEditorNow(const QString &path, bool startInEditMode, qint64 preflightMs, bool covered, bool trashPreview) {
+        TextDocumentData doc;
+        QString err;
+        if (loadTextDocument(m_root, m_trash, path, ALLOW_ADDS, m_allowKobo, doc, err, trashPreview)) {
+            doc.preflightMs = preflightMs;
+            QPointer<KobrowseWindow> self(this);
+            if (!ktext_open(this, m_root, m_trash, path, doc, ALLOW_ADDS, m_allowKobo, startInEditMode,
+                            [self]() { if (self) self->load(); }, covered))
+                err = QCoreApplication::translate("Browser", "Не удалось открыть текстовый редактор");
+        }
+        if (!covered && !err.isEmpty()) showMessage(err);
+        return err;
+    }
+
+    void discardTextOpen() {
+        m_textOpening = m_textReady = false;
+        if (m_pendingTextEditor) m_pendingTextEditor->close();
+        m_pendingTextEditor.clear();
+        m_textOpenError.clear();
+    }
+
+    void finishTextOpen() {
+        const bool publish = !m_textCancelled && isVisible() && !usbPluggedInViewVisible();
+        const auto editor = m_pendingTextEditor;
+        const QString error = m_textOpenError;
+        if (publish) m_pendingTextEditor.clear();
+        discardTextOpen();
+        m_busy = false;
+        m_workCancel->hide();
+        finishWorkUi();
+        if (publish && editor) {
+            editor->raise();
+            if (m_textStartInEdit) editor->setEditMode(true);
+        } else if (publish && !error.isEmpty()) {
+            showMessage(error);
         }
     }
 
@@ -3031,9 +3092,8 @@ private:
         QString error;
         const auto kind = KobrowseTrashView::previewKind(m_trash, path);
         if (kind == KobrowseTrashView::TextPreview) {
-            TextDocumentData doc;
-            if (loadTextDocument(m_root, m_trash, path, ALLOW_ADDS, m_allowKobo, doc, error, true)
-                && ktext_open(this, m_root, m_trash, path, doc, ALLOW_ADDS, m_allowKobo, false)) return;
+            openTextFile(path, false, true);
+            return;
         } else if (kind == KobrowseTrashView::ImagePreview) {
             if (kimage_open(this, m_root, m_trash, path, &error, true)) return;
         } else {
@@ -3484,6 +3544,9 @@ private:
     QWidget *m_workCard = nullptr;
     QLabel *m_workText = nullptr;
     QPushButton *m_workCancel = nullptr;
+    QPointer<TextEditorWindow> m_pendingTextEditor;
+    QString m_textOpenError;
+    bool m_textOpening = false, m_textCancelled = false, m_textReady = false, m_textStartInEdit = false;
     bool m_busy = false;
     std::function<void()> m_work;
     QPointer<PasteRunner> m_paste;          // пакетное копирование/перенос в отдельном потоке
