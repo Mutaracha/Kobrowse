@@ -441,6 +441,15 @@ static void observeBookDispatch() {
     QPointer<QWidget> previous = currentNickelBookView();
     QString previousClass = nickelBookViewClass(previous.data());
     klog(u8("nickel-book-view: attempt=%1 baseline=%2").arg(attempt).arg(previousClass));
+    // Inspect the destination of Nickel's reader call without installing a
+    // competing hook, calling it directly, or touching the library database.
+    static const char readerSymbol[] =
+        "_ZN24AbstractReadingViewMixin10showReaderERK6VolumeRK7QVectorI10ContentKeyEP25AbstractLibraryControllerIS0_ERK8Bookmark";
+    void *nativeReader = dlsym(RTLD_DEFAULT, readerSymbol);
+    const auto route = lookupCanSuspendSlot(nativeReader, readerSymbol);
+    const QString target = route.slot
+        ? QString::fromStdString(describeSlotOwnerStd(*route.slot, nativeReader)) : u8("unavailable");
+    klog(u8("nickel-book-route: attempt=%1 showReader_slot=%2").arg(attempt).arg(target));
     auto *timer = new QTimer(QCoreApplication::instance());
     g_bookViewProbe = timer;
     g_bookSurfaceTrace = new BookSurfaceTrace(timer, [attempt](const QString &type, qint64 elapsed) {

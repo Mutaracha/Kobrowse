@@ -3,14 +3,15 @@
 
 #include "screen_trace.h"
 #include <QAbstractTextDocumentLayout>
+#include <QElapsedTimer>
 #include <QPainter>
 #include <QScrollBar>
 #include <QTextBlock>
 #include <QTextEdit>
-#include <QTextFrame>
 #include <QTextLayout>
 #include <QTimer>
 #include <QtMath>
+#include <algorithm>
 
 // Поле текста с колонкой нумерации логических строк (\n), тонким серым разделителем
 // и постраничным выводом без обрезанных по вертикали строк сверху и снизу.
@@ -35,6 +36,8 @@ public:
             }
         });
         connect(document(), &QTextDocument::contentsChanged, this, [this]() {
+            m_cachedWidth = -1;
+            m_viewLines.clear();
             if (m_updatingLayout) return;
             if (m_gutter && m_gutter->isVisible()) m_gutter->update();
         });
@@ -76,6 +79,12 @@ public:
     }
 
     QVector<VisualLineSpan> collectVisualLines(int stopAfterY = -1) const {
+        if (!m_editMode && m_cachedWidth == viewport()->width() && !m_viewLines.isEmpty()) {
+            if (stopAfterY < 0) return m_viewLines;
+            const auto end = std::upper_bound(m_viewLines.constBegin(), m_viewLines.constEnd(), stopAfterY,
+                [](int y, const VisualLineSpan &line) { return y < line.top; });
+            return m_viewLines.mid(0, int(end - m_viewLines.constBegin()));
+        }
         QVector<VisualLineSpan> out;
         QTextDocument *doc = document();
         if (!doc) return out;
@@ -135,6 +144,10 @@ public:
         if (lastIdx < firstIdx) lastIdx = firstIdx;
     }
 
+    void setPaginationProfiling(bool enabled) { m_profilePagination = enabled; }
+    qint64 qtLayoutMs() const { return m_qtLayoutMs; }
+    qint64 lineScanMs() const { return m_lineScanMs; }
+
     void rebuildPagination(bool editMode) {
         if (m_updatingLayout) return;
         m_updatingLayout = true;
@@ -145,6 +158,8 @@ public:
         updateGutterMetrics();
 
         if (editMode || !isVisible() || viewport()->width() < 120 || viewport()->height() < 60) {
+            m_cachedWidth = -1;
+            m_viewLines.clear();
             m_pageOffsets.clear();
             m_pageOffsets << 0;
             m_updatingLayout = false;
@@ -155,46 +170,38 @@ public:
 
         const int vpW = viewport()->width();
         const int vpH = viewport()->height();
-        {
+        const QFont docFont = document()->defaultFont();
+        if (m_cachedWidth != vpW || m_cachedFont != docFont || m_cachedWrap != wordWrapMode()) {
+            QElapsedTimer phase;
+            if (m_profilePagination) phase.start();
             const bool wasBlocked = document()->blockSignals(true);
-            if (qRound(document()->documentMargin()) != 0)
-                document()->setDocumentMargin(0);
-            if (qRound(document()->textWidth()) != vpW)
-                document()->setTextWidth(vpW);
+            if (qRound(document()->textWidth()) != vpW) document()->setTextWidth(vpW);
+            // Qt 5.2's blockBoundingRect() advances lazy layout by position.
+            // Finish it in one pass instead of repeatedly restarting at the
+            // nearest checkpoint while scanning blocks in document order.
+            document()->documentLayout()->documentSize();
             document()->blockSignals(wasBlocked);
+            if (m_profilePagination) m_qtLayoutMs += phase.restart();
+            m_viewLines = collectVisualLines();
+            if (m_profilePagination) m_lineScanMs += phase.elapsed();
+            m_cachedWidth = vpW;
+            m_cachedHeight = -1;
+            m_cachedFont = docFont;
+            m_cachedWrap = wordWrapMode();
         }
-
-        const QVector<VisualLineSpan> lines = collectVisualLines();
-        m_pageOffsets.clear();
-        if (lines.isEmpty()) {
-            m_pageOffsets << 0;
-        } else {
+        if (m_cachedHeight != vpH) {
+            m_pageOffsets.clear();
             int idx = 0;
-            while (idx < lines.size()) {
-                const int pageTop = qMax(0, lines.at(idx).top);
+            while (idx < m_viewLines.size()) {
+                const int pageTop = qMax(0, m_viewLines.at(idx).top);
                 int endIdx = idx;
-                while (endIdx + 1 < lines.size() && lines.at(endIdx + 1).bottom - pageTop <= vpH)
+                while (endIdx + 1 < m_viewLines.size() && m_viewLines.at(endIdx + 1).bottom - pageTop <= vpH)
                     ++endIdx;
                 m_pageOffsets << pageTop;
                 idx = endIdx + 1;
             }
-        }
-
-        const int desiredBottom = (m_pageOffsets.size() > 1) ? vpH : 0;
-        {
-            const bool wasBlocked = document()->blockSignals(true);
-            QTextFrame *root = document()->rootFrame();
-            QTextFrameFormat fmt = root->frameFormat();
-            if (qRound(fmt.topMargin()) != 0 || qRound(fmt.leftMargin()) != 0
-                || qRound(fmt.rightMargin()) != 0 || qRound(fmt.bottomMargin()) != desiredBottom) {
-                fmt.setTopMargin(0);
-                fmt.setLeftMargin(0);
-                fmt.setRightMargin(0);
-                fmt.setBottomMargin(desiredBottom);
-                root->setFrameFormat(fmt);
-                document()->setTextWidth(vpW);
-            }
-            document()->blockSignals(wasBlocked);
+            if (m_pageOffsets.isEmpty()) m_pageOffsets << 0;
+            m_cachedHeight = vpH;
         }
         m_updatingLayout = false;
         if (m_gutter && m_gutter->isVisible()) m_gutter->update();
@@ -218,7 +225,13 @@ public:
         if (m_pageOffsets.isEmpty() || !verticalScrollBar()) return;
         const int clamped = qBound(0, pageIdx, m_pageOffsets.size() - 1);
         m_snappingScroll = true;
-        verticalScrollBar()->setValue(m_pageOffsets.at(clamped));
+        QScrollBar *scroll = verticalScrollBar();
+        const int top = m_pageOffsets.at(clamped);
+        // The last short page must still align at the top. Extending the
+        // hidden range on demand avoids a root-frame format change and a
+        // second full Qt layout on every multi-page document.
+        if (!m_editMode && top > scroll->maximum()) scroll->setMaximum(top);
+        scroll->setValue(top);
         m_snappingScroll = false;
         if (m_gutter && m_gutter->isVisible()) m_gutter->update();
         viewport()->update();
@@ -304,7 +317,7 @@ protected:
         const int vpH = viewport()->height();
         if (vpW <= 0 || vpH <= 0) return;
         const int scrollY = verticalScrollBar() ? verticalScrollBar()->value() : 0;
-        const QVector<VisualLineSpan> lines = collectVisualLines();
+        const QVector<VisualLineSpan> lines = m_editMode ? collectVisualLines(scrollY + vpH) : collectVisualLines();
         int firstIdx = -1, lastIdx = -1;
         computeVisibleLineWindow(lines, scrollY, vpH, firstIdx, lastIdx);
         QPainter mask(viewport());
@@ -389,7 +402,7 @@ private:
         const int vpH = viewport()->height();
         if (vpH <= 0) return;
         const int scrollY = verticalScrollBar() ? verticalScrollBar()->value() : 0;
-        const QVector<VisualLineSpan> lines = collectVisualLines(scrollY + vpH + 8);
+        const QVector<VisualLineSpan> lines = m_editMode ? collectVisualLines(scrollY + vpH + 8) : collectVisualLines();
         int firstIdx = -1, lastIdx = -1;
         computeVisibleLineWindow(lines, scrollY, vpH, firstIdx, lastIdx);
         if (firstIdx < 0 || lastIdx < firstIdx) return;
@@ -414,6 +427,12 @@ private:
     GutterWidget *m_gutter = nullptr;
     const double m_dpi;
     QVector<int> m_pageOffsets;
+    QVector<VisualLineSpan> m_viewLines;
+    bool m_profilePagination = false;
+    qint64 m_qtLayoutMs = 0, m_lineScanMs = 0;
+    int m_cachedWidth = -1, m_cachedHeight = -1;
+    QFont m_cachedFont;
+    QTextOption::WrapMode m_cachedWrap = QTextOption::NoWrap;
     bool m_showLineNumbers = true;
     bool m_editMode = false;
     bool m_updatingLayout = false;

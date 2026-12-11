@@ -167,6 +167,7 @@ public:
         lay->addWidget(m_header);
 
         m_editor = new CodeTextEdit(this, m_host.settings().dpi);
+        m_editor->setPaginationProfiling(m_profileId != 0);
         preferPartialEink(this);
         preferPartialEink(m_editor);
         preferPartialEink(m_editor->viewport());
@@ -447,8 +448,8 @@ public:
 
     unsigned profileId() const { return m_profileId; }
     QString openingShowProfile() const {
-        return QStringLiteral("show_event_ms=%1 visible_paginate_ms=%2")
-            .arg(m_showEventMs).arg(m_visiblePaginateMs);
+        return QStringLiteral("show_event_ms=%1 visible_paginate_ms=%2 qt_layout_ms=%3 line_scan_ms=%4")
+            .arg(m_showEventMs).arg(m_visiblePaginateMs).arg(m_editor->qtLayoutMs()).arg(m_editor->lineScanMs());
     }
 
     void setEditMode(bool enable) {

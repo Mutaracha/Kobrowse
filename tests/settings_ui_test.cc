@@ -1149,6 +1149,7 @@ class SettingsUiTest {
             for (int pg = 0; pg < ce->pageCount(); ++pg) {
                 ce->goToPage(pg);
                 QApplication::processEvents();
+                require(ce->currentPageIndex() == pg, "page jump reaches even the short final page without frame padding");
                 const int vpW = ce->viewport()->width();
                 const int vpH = ce->viewport()->height();
                 const int scrollY = ce->verticalScrollBar()->value();
