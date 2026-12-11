@@ -138,13 +138,13 @@ inline ConfirmationCardUi buildConfirmationCard(QWidget *parent, const QFont &te
     return ui;
 }
 
-inline void placeConfirmationCard(QWidget *owner, QWidget *card, ConfirmationMetrics metrics, bool compact = false) {
+inline void placeConfirmationCard(QWidget *owner, QWidget *card, ConfirmationMetrics metrics, bool compact = false, bool fitButtons = false) {
     if (!owner || !card) return;
     const int margin = qMax(16, metrics.gap * 2);
     const int availableW = qMax(1, owner->width() - 2 * margin);
     int preferredW = compact ? qMax(240, qRound(400 * metrics.dpi / 300.0))
                                    : qMax(qRound(380 * metrics.dpi / 300.0), qRound(owner->width() * 0.78));
-    if (compact) {
+    if (compact || fitButtons) {
         const auto *cancel = card->findChild<QPushButton *>(QString::fromUtf8("confirmNo"));
         const auto *go = card->findChild<QPushButton *>(QString::fromUtf8("confirmYes"));
         if (cancel && go && card->layout()) {

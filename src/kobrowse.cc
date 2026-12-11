@@ -1716,7 +1716,8 @@ private:
     }
 
     void placeConfirmation() {
-        placeConfirmationCard(this, m_confirm, confirmationMetrics(), m_pendingDelete == 12);
+        placeConfirmationCard(this, m_confirm, confirmationMetrics(), m_pendingDelete == 12,
+                              m_pendingDelete == ConfirmPasteConflicts);
     }
     void showConfirmation(const QString &text = QString(),
                           const QString &yesText = QCoreApplication::translate("Browser", "Да"),
