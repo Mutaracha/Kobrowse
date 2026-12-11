@@ -1,0 +1,85 @@
+diff --git a/src/nickelmenu.cc b/src/nickelmenu.cc
+index 470e263..32e1068 100644
+--- a/src/nickelmenu.cc
++++ b/src/nickelmenu.cc
+@@ -317,6 +317,61 @@ static void main_nav_button_configure(MainNavButton *btn, const char *label, con
+     }
+ }
+
++// Resolve by exact UTF-8 label in the current main menu; never keep a pointer
++// across a NickelMenu config reload or guess when labels are duplicated.
++static nm_menu_item_t *nm_direct_main_item(const QByteArray &label) {
++    size_t count = 0;
++    nm_menu_item_t **items = nm_global_config_items(&count);
++    nm_menu_item_t *match = nullptr;
++    for (size_t i = 0; items && i < count; ++i) {
++        auto *item = items[i];
++        if (item->loc != NM_MENU_LOCATION(main) || label != item->lbl) continue;
++        if (match) return nullptr;
++        match = item;
++    }
++    return match;
++}
++
++static void nm_add_direct_tabs(MainNavView *view, QHBoxLayout *layout) {
++    // Slots are independent of the stock tab indices and all default to off.
++    for (int slot = 1; slot <= 4; ++slot) {
++        auto config = [slot](const char *key) {
++            const QByteArray name = "menu_main_15505_direct_" + QByteArray::number(slot) + "_" + key;
++            return nm_global_config_experimental(name.constData());
++        };
++        const QByteArray enabled(config("enabled"));
++        const QByteArray target(config("item"));
++        if (enabled != "1" || target.isEmpty() || !nm_direct_main_item(target)) continue;
++
++        auto *button = reinterpret_cast<MainNavButton *>(calloc(1, 256));
++        if (!button) return;
++        MainNavButton_MainNavButton(button, view);
++        const char *label = config("label");
++        const char *icon = config("icon");
++        const char *active = config("icon_active");
++        main_nav_button_configure(button, label ? label : target.constData(),
++            icon, ":/images/home/main_nav_more.png",
++            active ? active : icon, ":/images/home/main_nav_more_active.png");
++        button->setObjectName(QStringLiteral("nmDirectButton%1").arg(slot));
++
++        auto *shim = new QPushButton(button);
++        shim->hide();
++        if (!QObject::connect(button, SIGNAL(tapped()), shim, SIGNAL(pressed()))) {
++            delete button;
++            continue;
++        }
++        QObject::connect(shim, &QPushButton::pressed, button, [target] {
++            if (auto *item = nm_direct_main_item(target)) {
++                nm_menu_item_do(item, nullptr, nullptr);
++            } else {
++                ConfirmationDialogFactory_showOKDialog(QStringLiteral("NickelMenu"),
++                    QStringLiteral("No unique main menu item: %1").arg(QString::fromUtf8(target)));
++            }
++        });
++        layout->addWidget(button);
++    }
++}
++
+ extern "C" __attribute__((visibility("default"))) void _nm_menu_hook2(MainNavView *_this, QWidget *parent) {
+     NM_LOG("MainNavView::MainNavView(%p, %p)", _this, parent);
+     MainNavView_MainNavView(_this, parent);
+@@ -335,7 +390,8 @@ extern "C" __attribute__((visibility("default"))) void _nm_menu_hook2(MainNavVie
+     NM_LOG("Default main menu has %d buttons", bl->count());
+     for (int i = 0; i < bl->count(); ++i) {
+         QWidget *widget = bl->itemAt(i)->widget();
+-        NM_LOG("Main menu button %d = %s", i, widget ->objectName().toUtf8().constData());
++        if (!widget) continue;
++        NM_LOG("Main menu button %d = %s", i, widget->objectName().toUtf8().constData());
+
+         MainNavButton *btn = qobject_cast<MainNavButton*>(widget);
+         if (!btn) {
+@@ -360,6 +416,8 @@ extern "C" __attribute__((visibility("default"))) void _nm_menu_hook2(MainNavVie
+         }
+     }
+
++    nm_add_direct_tabs(_this, bl);
++
+     const char *enabled = nm_global_config_experimental("menu_main_15505_enabled");
+     if (enabled && strcmp("0", enabled) == 0) {
+         NM_LOG("Main menu NickelMenu button disabled");

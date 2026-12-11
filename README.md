@@ -285,3 +285,5 @@ Kobrowse сохраняет настройки в текущих группах 
 
 
 Для сборки `scripts/build-kobo.sh` нужен **хостовый Qt 5 `lrelease`** (на Ubuntu — `qttools5-dev-tools`). Можно задать путь через `LRELEASE`. В Git хранится исходный `translations/kobrowse_en.ts`, а скомпилированный каталог `.qm` создаётся при сборке и входит в `KoboRoot.tgz`.
+
+Опциональные прямые кнопки в нижней панели: [отдельная сборка NickelMenu для Qt 5](doc/integrations/nickelmenu-qt5.md).

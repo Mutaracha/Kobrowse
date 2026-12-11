@@ -1,0 +1,26 @@
+name: NickelMenu Qt 5
+on:
+  push:
+    paths:
+      - '.github/workflows/nickelmenu-qt5.yml'
+      - 'scripts/build-nickelmenu-qt5.sh'
+      - 'integrations/nickelmenu/**'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: bash scripts/build-nickelmenu-qt5.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: NickelMenu-Qt5-direct-tabs-${{ github.run_number }}-${{ github.sha }}
+          path: build/nickelmenu-qt5-upload/
+          include-hidden-files: true
+          if-no-files-found: error
