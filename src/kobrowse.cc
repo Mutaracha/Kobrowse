@@ -862,9 +862,15 @@ static bool kimage_open(QWidget *fallbackHost, const QString &root, const QStrin
 
 
 class KobrowseWindow;
+static QPointer<KobrowseWindow> g_win;
 static void kobrowse_open(const std::function<void(KobrowseWindow &)> &afterCreate = {});
 static constexpr int ConfirmLanguageRestart = 14;
 static constexpr int ConfirmPasteConflicts = 15;
+
+// A normal close/reopen resumes the current Nickel session without writing
+// browsing history to the device or restoring temporary system permissions.
+struct BrowserPlace { QString folder, anchor; };
+static BrowserPlace g_browserPlace;
 
 // ---------- окно менеджера ----------
 // Read-only native state; the pointer is replaceable in isolated Qt tests.
@@ -894,7 +900,7 @@ public:
 
     // parent — главное окно Nickel: менеджер лежит поверх его содержимого, а системные
     // диалоги Nickel (USB, питание) — отдельные окна и остаются сверху
-    explicit KobrowseWindow(QWidget *parent)
+    explicit KobrowseWindow(QWidget *parent, const BrowserPlace &place = BrowserPlace())
         : QWidget(parent),
           m_root(u8(KOBROWSE_ROOT)), m_trash(u8(KOBROWSE_TRASH)), m_path(m_root), m_showHidden(SHOW_HIDDEN),
           m_nativeBrightness(this),
@@ -955,7 +961,7 @@ public:
         connect(home, &QPushButton::clicked, [this]() {
             m_pendingRescanBook.clear(); m_menuRequested = false; m_actions->hide(); m_info->hide();
             m_selection.clear();
-            m_path = readHomeFolder(m_root, u8(KOBROWSE_HOME)); load();
+            m_path = readHomeFolder(m_root, u8(KOBROWSE_HOME)); load(QString(), false);
         });
         m_trashButton = new ChromeButton(I_TRASH, QString(), m_toolbar);
         m_trashButton->setLargePlainIcon(true); m_trashButton->setIconScale(1.18); m_trashButton->setAccessibleName(QCoreApplication::translate("Browser", "Открыть корзину")); m_trashButton->setFixedSize(chromeHeight, chromeHeight);
@@ -1263,7 +1269,7 @@ public:
         m_pageTimer.setSingleShot(true);
         connect(&m_pageTimer, &QTimer::timeout, this, [this]() { recalculatePages(); });
 
-        load();
+        if (!restoreBrowserPlace(place)) load();
 
         // Касания внутри окна перехватываем на уровне приложения (см. eventFilter)
         qApp->installEventFilter(this);
@@ -1292,6 +1298,13 @@ public:
         if (accepted)
             sleeplog(stoppingZip ? u8("sleep: zip stop requested") : u8("sleep: paste stop requested"));
         return accepted;
+    }
+
+    bool restoreBrowserPlace(const BrowserPlace &place) {
+        if (!canRememberFolder(place.folder)) return false;
+        m_path = place.folder;
+        load(place.anchor, false);
+        return true;
     }
 
     void revealSearchResult(const QString &path) {
@@ -1368,6 +1381,9 @@ protected:
 
     void closeEvent(QCloseEvent *event) override {
         finishBatterySession();
+        if (g_win.data() == this && !g_usbClosingWindows.load() && canRememberFolder(m_path)) {
+            g_browserPlace = BrowserPlace{m_path, currentPageAnchor()};
+        }
         m_allowKobo = false;
         m_ensure.stop(); m_holdTimer.stop(); m_pageTimer.stop(); m_workTimer.stop();
         m_work = std::function<void()>(); m_busy = false;
@@ -2769,8 +2785,25 @@ private:
         updateSortHeader(); load();
     }
 
+    bool canRememberFolder(const QString &folder) const {
+        const QFileInfo info(folder);
+        return !folder.isEmpty() && !pathWithin(folder, m_trash) && !trashSubtreePath(m_root, folder)
+            && !pathWithin(folder, m_root + u8("/.kobo")) && safeLocalPath(m_root, folder)
+            && info.isDir() && info.isReadable();
+    }
+
+    QString currentPageAnchor() const {
+        if (!m_pendingPageAnchor.isEmpty()) return m_pendingPageAnchor;
+        auto *row = m_list->topLevelItem(m_pages.beginRow());
+        return row ? row->data(0, ROLE_PATH).toString() : QString();
+    }
+
     // Прочитать текущую папку и заполнить список
-    void load() {
+    void load(const QString &anchor = QString(), bool keepPlace = true) {
+        const QString restore = keepPlace && anchor.isEmpty() && m_listedFolder == m_path
+            ? currentPageAnchor() : anchor;
+        m_listedFolder = m_path;
+        m_pendingPageAnchor = restore;
         screenTrace("action", "browser", "reload-list");
         if (!m_pendingRescanBook.isEmpty() || !m_pendingOpenAsText.isEmpty()) {
             m_pendingRescanBook.clear();
@@ -2846,6 +2879,15 @@ private:
         for (int i = 0; i < m_list->topLevelItemCount(); ++i)
             heights.push_back(m_fileDelegate->sizeHint(option, m_list->model()->index(i, 0)).height());
         m_pages.rebuild(heights, available);
+        if (!m_pendingPageAnchor.isEmpty()) {
+            for (int i = 0; i < m_list->topLevelItemCount(); ++i) {
+                if (m_list->topLevelItem(i)->data(0, ROLE_PATH).toString() == m_pendingPageAnchor) {
+                    m_pages.reveal(i);
+                    break;
+                }
+            }
+            m_pendingPageAnchor.clear();
+        }
         applyPage();
     }
     void applyPage() {
@@ -3535,13 +3577,15 @@ private:
         QString parent = m_path == m_trash && safeLocalPath(m_root, m_trashReturn)
             && QFileInfo(m_trashReturn).isDir() ? m_trashReturn : QFileInfo(m_path).absolutePath();
         if (!parent.startsWith(m_root)) parent = m_root; // не выходим за корень
+        const QString child = m_path;
         m_path = parent;
         m_selection.clear();
-        load();
+        load(child, false);
     }
 
     QString       m_root, m_trash, m_path, m_trashReturn, m_pendingZip, m_pendingRescanBook, m_pendingOpenAsText;
     BrowserPages m_pages;
+    QString m_listedFolder, m_pendingPageAnchor;
     RowDelegate *m_fileDelegate = nullptr;
     QFrame *m_footerLine = nullptr;
     bool          m_showHidden;
@@ -3635,7 +3679,6 @@ private:
 };
 
 // ---------- запуск окна ----------
-static QPointer<KobrowseWindow> g_win;          // одно окно на всё время работы
 static void refreshLanguageBetweenWindows() {
     auto *app = QCoreApplication::instance();
     if (!app || g_win || g_search || g_editor || g_imageViewer || usbPluggedInViewVisible()) return;
@@ -3810,7 +3853,7 @@ static void kobrowse_open(const std::function<void(KobrowseWindow &)> &afterCrea
     loadConfig();                     // config.json читается при каждом открытии
     setupLifecycleSignals();
     screenTrace("action", "browser", "open");
-    g_win = new KobrowseWindow(host);
+    g_win = new KobrowseWindow(host, g_browserPlace);
     if (afterCreate) afterCreate(*g_win);
     // Hide without destroying the window; restore only after Nickel's sleep,
     // PIN and USB views are gone. Never replace Kobalt's lifecycle hooks.
