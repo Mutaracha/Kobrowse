@@ -1658,6 +1658,46 @@ Completed: </translation>
     <context>
         <name>TextEditor</name>
         <message>
+            <source>Найти</source>
+            <translation>Find</translation>
+        </message>
+        <message>
+            <source>Строка</source>
+            <translation>Line</translation>
+        </message>
+        <message>
+            <source>Предыдущее совпадение</source>
+            <translation>Previous match</translation>
+        </message>
+        <message>
+            <source>Следующее совпадение</source>
+            <translation>Next match</translation>
+        </message>
+        <message>
+            <source>Закрыть поиск по тексту</source>
+            <translation>Close text search</translation>
+        </message>
+        <message>
+            <source>Номер строки</source>
+            <translation>Line number</translation>
+        </message>
+        <message>
+            <source>Найти в тексте</source>
+            <translation>Find in text</translation>
+        </message>
+        <message>
+            <source>Поиск</source>
+            <translation>Find</translation>
+        </message>
+        <message>
+            <source>Введите номер строки от 1 до %1</source>
+            <translation>Enter a line number from 1 to %1</translation>
+        </message>
+        <message>
+            <source>Совпадений нет</source>
+            <translation>No matches</translation>
+        </message>
+        <message>
             <source>Выделить</source>
             <translation>Select</translation>
         </message>

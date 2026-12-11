@@ -14,6 +14,7 @@
 #include <QApplication>
 #include <QClipboard>
 #include <QMimeData>
+#include <QLineEdit>
 #include <QInputMethod>
 #include <QTouchEvent>
 #include <QUrl>
@@ -132,6 +133,7 @@ public:
         m_mdToggleBtn->setStyleSheet(outlinePillQss);
         connect(m_mdToggleBtn, &QPushButton::clicked, this, [this]() {
             if (m_editMode || !m_isMarkdown) return;
+            closeTextNavigation(false);
             m_renderMarkdown = !m_renderMarkdown;
             refreshDocumentContent(true);
             updateHeaderAndFooter();
@@ -232,6 +234,8 @@ public:
         connect(m_editor, &QTextEdit::selectionChanged, this, [this]() { updateTextActions(); });
         connect(m_editor, &QTextEdit::undoAvailable, this, [this](bool) { updateTextActions(); });
         connect(QApplication::clipboard(), &QClipboard::dataChanged, this, [this]() { updateTextActions(); });
+        auto *findEdit = actionButton(QCoreApplication::translate("TextEditor", "Найти"), "textFindEdit");
+        connect(findEdit, &QPushButton::clicked, this, [this]() { toggleNavigation(); });
         m_textActions->hide();
         lay->addWidget(m_textActions);
 
@@ -272,6 +276,13 @@ public:
         connect(m_nextPage, &QPushButton::clicked, this, [this]() { turnPage(1); });
         foot->addWidget(m_nextPage);
 
+        auto *findView = new QPushButton(QCoreApplication::translate("TextEditor", "Найти"), m_footer);
+        findView->setObjectName(QStringLiteral("textFindView"));
+        findView->setFont(fSmall);
+        findView->setFocusPolicy(Qt::NoFocus);
+        findView->setMinimumHeight(navBtnSize);
+        connect(findView, &QPushButton::clicked, this, [this]() { toggleNavigation(); });
+        foot->addWidget(findView);
         foot->addStretch(1);
 
         m_encodingLabel = new QLabel(m_footer);
@@ -281,6 +292,38 @@ public:
         foot->addWidget(m_encodingLabel);
 
         lay->addWidget(m_footer);
+
+        m_navigation = new QWidget(this);
+        auto *nav = new QHBoxLayout(m_navigation);
+        nav->setContentsMargins(0, 0, 0, 0);
+        m_navigationInput = new QLineEdit(m_navigation);
+        m_navigationInput->setObjectName(QStringLiteral("textNavigationInput"));
+        m_navigationInput->setFont(fSmall);
+        m_navigationInput->setMinimumHeight(pillH);
+        m_navigationInput->setAttribute(Qt::WA_InputMethodEnabled, false);
+        nav->addWidget(m_navigationInput, 1);
+        const auto navButton = [&](const QString &text) {
+            auto *button = new QPushButton(text, m_navigation);
+            button->setFont(fSmall);
+            button->setMinimumHeight(pillH);
+            button->setFocusPolicy(Qt::NoFocus);
+            nav->addWidget(button);
+            return button;
+        };
+        m_navigationLine = navButton(QCoreApplication::translate("TextEditor", "Строка"));
+        m_navigationPrev = navButton(QString::fromUtf8("↑"));
+        m_navigationPrev->setAccessibleName(QCoreApplication::translate("TextEditor", "Предыдущее совпадение"));
+        m_navigationNext = navButton(QString::fromUtf8("↓"));
+        m_navigationNext->setAccessibleName(QCoreApplication::translate("TextEditor", "Следующее совпадение"));
+        auto *closeNavigation = navButton(QString::fromUtf8("×"));
+        closeNavigation->setAccessibleName(QCoreApplication::translate("TextEditor", "Закрыть поиск по тексту"));
+        connect(m_navigationLine, &QPushButton::clicked, this, [this]() { setNavigationLine(!m_goToLine); });
+        connect(m_navigationPrev, &QPushButton::clicked, this, [this]() { submitNavigation(true); });
+        connect(m_navigationNext, &QPushButton::clicked, this, [this]() { submitNavigation(); });
+        connect(closeNavigation, &QPushButton::clicked, this, [this]() { closeTextNavigation(); });
+        connect(m_navigationInput, &QLineEdit::returnPressed, this, [this]() { submitNavigation(); });
+        m_navigation->hide();
+        lay->addWidget(m_navigation);
 
         // Встроенная клавиатура Nickel (многострочный QTextEdit) + резервная раскладка.
         m_nativeSpace = new QWidget(this);
@@ -297,7 +340,7 @@ public:
         };
         m_nativeKeyboard->submitted = [this]() {
             QTimer::singleShot(0, this, [this]() {
-                if (m_editMode) setEditMode(false);
+                if (m_editMode && !m_navigationOpen) setEditMode(false);
             });
         };
 
@@ -512,6 +555,7 @@ public:
             m_dirty = (m_rawText != m_savedText);
         }
         m_host.traceAction(enable ? "edit-mode" : "view-mode");
+        closeTextNavigation(false);
         m_editMode = enable;
         m_layoutMenu->hide();
         m_footer->setVisible(!m_editMode);
@@ -818,10 +862,12 @@ private:
     }
 
     void updateTextActions() {
-        m_copyText->setEnabled(m_editMode && m_editor->textCursor().hasSelection());
-        const QMimeData *clipboard = m_editMode ? QApplication::clipboard()->mimeData() : nullptr;
+        const bool editing = m_editMode && !m_navigationOpen;
+        m_selectText->setEnabled(editing);
+        m_copyText->setEnabled(editing && m_editor->textCursor().hasSelection());
+        const QMimeData *clipboard = editing ? QApplication::clipboard()->mimeData() : nullptr;
         m_pasteText->setEnabled(clipboard && clipboard->hasText());
-        m_undoText->setEnabled(m_editMode && m_editor->document()->isUndoAvailable());
+        m_undoText->setEnabled(editing && m_editor->document()->isUndoAvailable());
     }
 
     void updateHeaderAndFooter() {
@@ -867,8 +913,104 @@ private:
         m_nextPage->setEnabled(curIdx + 1 < totalPages);
     }
 
+    void setNavigationLine(bool line) {
+        if (m_goToLine != line) {
+            if (!m_goToLine) m_findQuery = m_navigationInput->text();
+            m_goToLine = line;
+            m_navigationInput->setText(line ? QString() : m_findQuery);
+        }
+        m_navigationInput->setMaxLength(line ? 8 : 256);
+        m_navigationInput->setPlaceholderText(line ? QCoreApplication::translate("TextEditor", "Номер строки")
+                                                    : QCoreApplication::translate("TextEditor", "Найти в тексте"));
+        m_navigationLine->setText(line ? QCoreApplication::translate("TextEditor", "Поиск")
+                                       : QCoreApplication::translate("TextEditor", "Строка"));
+        m_navigationPrev->setVisible(!line);
+        m_navigationNext->setText(line ? KobrowseUi::pageGo() : QString::fromUtf8("↓"));
+        m_navigationNext->setAccessibleName(line ? KobrowseUi::pageGo() : QCoreApplication::translate("TextEditor", "Следующее совпадение"));
+        m_navigationInput->setFocus(Qt::OtherFocusReason);
+    }
+
+    void toggleNavigation() {
+        if (m_navigationOpen) { closeTextNavigation(); return; }
+        m_selectText->setChecked(false);
+        deactivateEditorKeyboard();
+        m_navigationOpen = true;
+        updateTextActions();
+        m_findMatch = QTextCursor();
+        setNavigationLine(false);
+        m_navigationLine->setVisible(!m_isMarkdown || !m_renderMarkdown || m_editMode);
+        m_navigation->show();
+        buildFallbackKeyboard();
+        m_kbBox->show();
+        m_navigationInput->setFocus(Qt::OtherFocusReason);
+    }
+
+    void closeTextNavigation(bool restoreKeyboard = true) {
+        if (!m_navigationOpen) return;
+        m_navigationOpen = false;
+        updateTextActions();
+        m_navigation->hide();
+        m_layoutMenu->hide();
+        m_kbBox->hide();
+        m_findMatch = QTextCursor();
+        m_editor->setExtraSelections(QList<QTextEdit::ExtraSelection>());
+        if (restoreKeyboard && m_editMode) activateEditorKeyboard();
+    }
+
+    void revealNavigationCursor(const QTextCursor &cursor) {
+        if (m_editMode) {
+            QTextCursor insertion = cursor;
+            insertion.setPosition(cursor.selectionStart());
+            m_editor->setTextCursor(insertion);
+            m_editor->ensureWholeCursorLineVisible();
+        } else {
+            m_editor->rebuildPagination(false);
+            m_editor->goToPageContainingPosition(cursor.selectionStart());
+        }
+    }
+
+    void submitNavigation(bool backwards = false) {
+        if (!m_navigationOpen) return;
+        const QString input = m_navigationInput->text();
+        if (m_goToLine) {
+            bool ok = false;
+            const int line = input.toInt(&ok);
+            const QTextBlock block = ok && line > 0 ? m_editor->document()->findBlockByNumber(line - 1) : QTextBlock();
+            if (!block.isValid()) {
+                showNotice(QCoreApplication::translate("TextEditor", "Введите номер строки от 1 до %1").arg(m_editor->document()->blockCount()));
+                return;
+            }
+            closeTextNavigation();
+            layout()->activate();
+            revealNavigationCursor(QTextCursor(block));
+            return;
+        }
+        if (input.isEmpty()) return;
+        auto *doc = m_editor->document();
+        const auto flags = backwards ? QTextDocument::FindFlags(QTextDocument::FindBackward) : QTextDocument::FindFlags();
+        const bool continuing = input == m_findQuery && !m_findMatch.isNull();
+        m_findQuery = input;
+        QTextCursor origin(doc);
+        if (continuing) origin.setPosition(backwards ? m_findMatch.selectionStart() : m_findMatch.selectionEnd());
+        else if (backwards) origin.movePosition(QTextCursor::End);
+        m_findMatch = doc->find(input, origin, flags);
+        if (m_findMatch.isNull() && continuing) {
+            origin.movePosition(backwards ? QTextCursor::End : QTextCursor::Start);
+            m_findMatch = doc->find(input, origin, flags);
+        }
+        QList<QTextEdit::ExtraSelection> highlights;
+        if (!m_findMatch.isNull()) {
+            QTextEdit::ExtraSelection hit;
+            hit.cursor = m_findMatch;
+            hit.format.setForeground(Qt::white); hit.format.setBackground(Qt::black);
+            highlights << hit;
+            revealNavigationCursor(m_findMatch);
+        } else showNotice(QCoreApplication::translate("TextEditor", "Совпадений нет"));
+        m_editor->setExtraSelections(highlights);
+    }
+
     void openPageJump() {
-        if (m_editMode || m_editor->pageCount() <= 1 || m_confirm->isVisible()) return;
+        if (m_navigationOpen || m_editMode || m_editor->pageCount() <= 1 || m_confirm->isVisible()) return;
         const auto update = [this]() {
             m_confirmText->setPage(m_pageInput, m_editor->pageCount());
         };
@@ -936,6 +1078,7 @@ private:
         if (ch) updateFallbackKeys();
     }
     void insertEditorText(const QString &s) {
+        if (m_navigationOpen) { m_navigationInput->insert(s); return; }
         if (!m_editMode || m_readOnly || !m_editor) return;
         m_editor->insertPlainText(s);
         m_editor->ensureCursorVisible();
@@ -958,7 +1101,7 @@ private:
         if (ch != QLatin1Char(' ')) releaseModifiers();
     }
     void onKeyClick(QPushButton *b) {
-        if (!b || !m_editMode || m_readOnly) return;
+        if (!b || (!m_navigationOpen && (!m_editMode || m_readOnly))) return;
         m_host.traceAction("keyboard-key");
         const QString role = b->property("role").toString();
         if (role == QString::fromUtf8("out")) { onOutputChar(b->text() == "&&" ? QString::fromUtf8("&") : b->text()); return; }
@@ -970,6 +1113,13 @@ private:
         const int nextLayout = m_host.keyboardSession.destination(m_layout, role);
         if (nextLayout >= 0) { QTimer::singleShot(0, this, [this, nextLayout]() { setLayoutIndex(nextLayout); }); return; }
         if (role == QString::fromUtf8("Spc")) { insertEditorText(QString::fromUtf8(" ")); return; }
+        if (m_navigationOpen && role == "Ret") { submitNavigation(); return; }
+        if (m_navigationOpen && role == "DB") { m_navigationInput->backspace(); return; }
+        if (m_navigationOpen && role == "DF") { m_navigationInput->del(); return; }
+        if (m_navigationOpen && (role == "MB" || role == "MF")) {
+            m_navigationInput->setCursorPosition(qBound(0, m_navigationInput->cursorPosition() + (role == "MB" ? -1 : 1),
+                                                       m_navigationInput->text().size())); return;
+        }
         if (role == QString::fromUtf8("Ret")) { insertEditorText(QString::fromUtf8("\n")); return; }
         QTextCursor cur = m_editor->textCursor();
         if (role == QString::fromUtf8("DB")) { cur.deletePreviousChar(); m_editor->setTextCursor(cur); return; }
@@ -978,7 +1128,7 @@ private:
         if (role == QString::fromUtf8("MF")) { cur.movePosition(QTextCursor::Right); m_editor->setTextCursor(cur); }
     }
     void onLongPress(QPushButton *b) {
-        if (!b || !m_editMode || m_readOnly) return;
+        if (!b || (!m_navigationOpen && (!m_editMode || m_readOnly))) return;
         const QString digit = b->property("holdDigit").toString();
         if (!digit.isEmpty()) { insertEditorText(m_shift ? digit.toUpper() : digit); return; }
         const QString role = b->property("role").toString();
@@ -993,6 +1143,7 @@ private:
             m_layoutMenu->show();
             return;
         }
+        if (m_navigationOpen) return;
         QTextCursor cur = m_editor->textCursor();
         if (role == QString::fromUtf8("DB")) { cur.movePosition(QTextCursor::PreviousWord, QTextCursor::KeepAnchor); cur.removeSelectedText(); m_editor->setTextCursor(cur); return; }
         if (role == QString::fromUtf8("DF")) { cur.movePosition(QTextCursor::NextWord, QTextCursor::KeepAnchor); cur.removeSelectedText(); m_editor->setTextCursor(cur); return; }
@@ -1062,6 +1213,11 @@ private:
             && t != QEvent::TouchEnd && t != QEvent::TouchCancel) return false;
         const QList<QTouchEvent::TouchPoint> pts = static_cast<QTouchEvent *>(e)->touchPoints();
         const QPoint p = pts.isEmpty() ? QPoint() : mapFromGlobal(pts.first().screenPos().toPoint());
+        if (m_navigationOpen && !m_confirm->isVisible() && t == QEvent::TouchEnd
+            && m_navigationInput->rect().contains(m_navigationInput->mapFrom(this, p))) {
+            m_navigationInput->setFocus(Qt::OtherFocusReason);
+            m_navigationInput->setCursorPosition(m_navigationInput->cursorPositionAt(m_navigationInput->mapFrom(this, p)));
+        }
         if (t == QEvent::TouchBegin && m_notice && m_notice->isVisible()) m_notice->hide();
 
         if (m_confirm && m_confirm->isVisible()) {
@@ -1154,7 +1310,7 @@ private:
                 if (m_moved && !m_editMode) {
                     const int dy = p.y() - m_pressPos.y();
                     if (qAbs(dy) > m_host.settings().swipePx) turnPage(dy < 0 ? 1 : -1);
-                } else if (!m_moved && m_editMode) {
+                } else if (!m_moved && m_editMode && !m_navigationOpen) {
                     QPoint vp = m_editor->viewport()->mapFrom(this, p);
                     vp.setX(qBound(0, vp.x(), qMax(0, m_editor->viewport()->width() - 1)));
                     vp.setY(qBound(0, vp.y(), qMax(0, m_editor->viewport()->height() - 1)));
@@ -1220,6 +1376,12 @@ private:
     QPushButton *m_editBtn = nullptr;
     QPushButton *m_saveBtn = nullptr;
     CodeTextEdit *m_editor = nullptr;
+    QWidget *m_navigation = nullptr;
+    QLineEdit *m_navigationInput = nullptr;
+    QPushButton *m_navigationLine = nullptr, *m_navigationPrev = nullptr, *m_navigationNext = nullptr;
+    bool m_navigationOpen = false, m_goToLine = false;
+    QTextCursor m_findMatch;
+    QString m_findQuery;
     QWidget *m_textActions = nullptr;
     QPushButton *m_selectText = nullptr, *m_copyText = nullptr, *m_pasteText = nullptr, *m_undoText = nullptr;
     FooterNotice *m_notice = nullptr;

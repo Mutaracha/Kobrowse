@@ -902,6 +902,29 @@ class SettingsUiTest {
         editor.setEditMode(false);
         require(!editor.m_textActions->isVisible() && !editor.m_selectText->isChecked(),
                 "view mode hides editing tools and exits selection mode");
+        editor.toggleNavigation();
+        require(editor.m_navigation->isVisible() && editor.m_kbBox->isVisible(), "search works in view mode with fallback keyboard");
+        editor.insertEditorText(QStringLiteral("file"));
+        editor.submitNavigation();
+        require(editor.m_findMatch.selectedText() == "file" && editor.m_editor->extraSelections().size() == 1
+                && editor.m_editor->toPlainText() == doc.text, "search highlights text without editing it");
+        const int match = editor.m_findMatch.selectionStart();
+        editor.submitNavigation(true);
+        require(editor.m_findMatch.selectionStart() == match, "search wraps backwards to the only match");
+        editor.m_navigationInput->setText(QStringLiteral("absent"));
+        editor.submitNavigation();
+        require(editor.m_findMatch.isNull() && editor.m_editor->extraSelections().isEmpty(), "missing query clears highlight");
+        editor.setEditMode(true);
+        editor.toggleNavigation();
+        editor.setNavigationLine(true);
+        editor.m_navigationInput->setText(QStringLiteral("99"));
+        editor.submitNavigation();
+        require(editor.m_navigationOpen, "out-of-range line keeps input open");
+        editor.m_navigationInput->setText(QStringLiteral("2"));
+        editor.submitNavigation();
+        require(!editor.m_navigationOpen && editor.m_editor->textCursor().blockNumber() == 1
+                && editor.m_editor->toPlainText() == doc.text && !editor.m_dirty,
+                "go to line places insertion cursor without changing the document");
     }
 
     static void testTextEditorAndCreateTextFile() {
