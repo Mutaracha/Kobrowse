@@ -26,7 +26,7 @@ export KOBROWSE_BUILD_NUMBER=$number KOBROWSE_BUILD_COMMIT=$revision
     -e "PKG_CONFIG_LIBDIR=/tc/qt5/sysroot/usr/lib/pkgconfig:/tc/qt5/sysroot/usr/share/pkgconfig" \
     -v "$work:/work" -w /work --entrypoint bash "$image" -euc \
     'make -B all CROSS_COMPILE=/tc/qt5/bin/ PKG_CONFIG=pkg-config MOC=/tc/qt5/sysroot/usr/bin/moc RCC=/tc/qt5/sysroot/usr/bin/rcc VERSION="$KOBROWSE_BUILD_COMMIT" && make package'
-python3 scripts/check-package.py "$work/build/KoboRoot.tgz" "$work/libkobrowse.so" "$work/build/libkobrowse-core-v1.so"
+python3 scripts/check-package.py "$work/build/KoboRoot.tgz" "$work/libkobrowse.so" "$work/build/libkobrowse-core-v1.so" "$number"
 sdk_inspection=$("$engine" image inspect "$image")
 python3 scripts/write-build-info.py "$image" "$sdk_inspection" "$work/build/KoboRoot.tgz" "$work/libkobrowse.so" "$work/build/build-info.json"
 cp -- "$work/build/KoboRoot.tgz" build/KoboRoot.tgz
@@ -39,4 +39,5 @@ cp -- "$work/build/build-info.json" build/build-info.json
 upload=build/kobo-upload
 install -Dm644 build/KoboRoot.tgz "$upload/.kobo/KoboRoot.tgz"
 install -Dm644 build/libkobrowse-core-v1.so "$upload/.adds/kobrowse/lib/libkobrowse-core-v1.so"
+install -Dm644 "$work/build/version" "$upload/.adds/kobrowse/version"
 install -Dm644 build/build-info.json "$upload/build-info.json"

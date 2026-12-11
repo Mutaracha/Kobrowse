@@ -52,6 +52,7 @@ class BuildTest(unittest.TestCase):
             'usr/local/Kobo/imageformats/libkobrowse.so': ARM_SO,
             'mnt/onboard/.adds/kobrowse/lib/libkobrowse-core-v1.so': ARM_SO,
             'mnt/onboard/.adds/nm/kobrowse': b'touch /tmp/kobrowse.open',
+            'mnt/onboard/.adds/kobrowse/version': b'123\n',
             'mnt/onboard/.adds/kobrowse/uninstall': b'marker',
             'mnt/onboard/.adds/kobrowse/i18n/kobrowse_en.qm': bytes.fromhex('3cb86418caef9c95cd211cbf60a1bddd') + b'fixture',
         }
@@ -71,6 +72,7 @@ if sys.argv[1] == 'run':
     shutil.copyfile(os.environ['FAKE_PLUGIN'], work / 'libkobrowse.so')
     shutil.copyfile(os.environ['FAKE_PLUGIN'], work / 'build/libkobrowse-core-v1.so')
     shutil.copyfile(os.environ['FAKE_PACKAGE'], work / 'build/KoboRoot.tgz')
+    (work / 'build/version').write_text(os.environ['KOBROWSE_BUILD_NUMBER'] + chr(10))
 elif sys.argv[1:3] == ['image', 'inspect']:
     print(json.dumps([{'Id': os.environ['FAKE_IMAGE_ID'], 'RepoDigests': [os.environ['FAKE_IMAGE']]}]))
 else:
@@ -108,7 +110,8 @@ else:
         self.assertEqual(info['files']['libkobrowse.so']['sha256'], hashlib.sha256(ARM_SO).hexdigest())
         upload = self.root / 'build/kobo-upload'
         self.assertEqual({p.relative_to(upload).as_posix() for p in upload.rglob('*') if p.is_file()},
-                         {'.kobo/KoboRoot.tgz', '.adds/kobrowse/lib/libkobrowse-core-v1.so', 'build-info.json'})
+                         {'.kobo/KoboRoot.tgz', '.adds/kobrowse/lib/libkobrowse-core-v1.so', '.adds/kobrowse/version', 'build-info.json'})
+        self.assertEqual((upload / '.adds/kobrowse/version').read_bytes(), b'123\n')
         self.assertEqual((upload / '.kobo/KoboRoot.tgz').read_bytes(), self.package.read_bytes())
         self.assertEqual((upload / '.adds/kobrowse/lib/libkobrowse-core-v1.so').read_bytes(), ARM_SO)
         result = self.run_build(FAKE_FAIL='1')

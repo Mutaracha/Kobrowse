@@ -18,6 +18,7 @@ override SKIPCONFIGURE += package
 override KOBOROOT += $(CORE):/mnt/onboard/.adds/kobrowse/lib/libkobrowse-core-v1.so
 override KOBOROOT += res/nm_kobrowse:/mnt/onboard/.adds/nm/kobrowse
 override KOBOROOT += build/kobrowse_en.qm:/mnt/onboard/.adds/kobrowse/i18n/kobrowse_en.qm
+override KOBOROOT += build/version:/mnt/onboard/.adds/kobrowse/version
 override KOBOROOT += res/uninstall_marker:/mnt/onboard/.adds/kobrowse/uninstall
 
 include NickelHook/NickelHook.mk
@@ -37,6 +38,7 @@ $(CORE_MOCS): %.moc: %.h
 # Run after a fresh build. User configuration is not included.
 package:
 	mkdir -p build
+	printf '%s\n' "$(KOBROWSE_BUILD_NUMBER)" > build/version
 	tar cvzf build/KoboRoot.tgz --show-transformed --owner=0 --group=0 --numeric-owner --mode=0644 $(foreach file,$(KOBOROOT),--transform="s,$(word 1,$(subst :, ,$(file))),.$(word 2,$(subst :, ,$(file))),") $(foreach file,$(KOBOROOT),$(word 1,$(subst :, ,$(file))))
 
 .PHONY: package

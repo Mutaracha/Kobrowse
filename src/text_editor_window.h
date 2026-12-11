@@ -466,6 +466,7 @@ public:
         // Raw view and editor share character offsets, including wrapped lines.
         const int sourceAnchor = m_editor->lineNumbersVisible()
             ? m_editor->cursorForPosition(QPoint(0, 2)).position() : 0;
+        const int editedPosition = enable ? -1 : m_editor->textCursor().position();
         if (!enable && m_editor) {
             m_rawText = m_editor->toPlainText();
             m_dirty = (m_rawText != m_savedText);
@@ -495,7 +496,12 @@ public:
         } else {
             deactivateEditorKeyboard();
             m_editor->setReadOnly(true);
+            // Rendered Markdown does not share the source's character offsets.
+            // Return to its paginated source; the MD preview remains a toggle.
+            if (m_isMarkdown) m_renderMarkdown = false;
+            layout()->activate();
             refreshDocumentContent(false);
+            m_editor->goToPageContainingPosition(editedPosition);
         }
         updateHeaderAndFooter();
         updatePagination();

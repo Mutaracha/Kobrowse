@@ -1098,12 +1098,6 @@ Original folder: </translation>
             <translation>Archive unpacked here</translation>
         </message>
         <message>
-            <source>Файл «%1» большой (%2 КБ).
-Открытие может занять несколько секунд. Открыть?</source>
-            <translation>“%1” is large (%2 KB).
-Opening can take a few seconds. Open?</translation>
-        </message>
-        <message>
             <source>Открыть</source>
             <translation>Open</translation>
         </message>
@@ -1557,7 +1551,7 @@ Completed: </translation>
             <translation>Folder cannot be modified</translation>
         </message>
         <message>
-            <source>Размер текста превышает допустимый предел (1 МБ)</source>
+            <source>Размер текста превышает допустимый предел (1 МиБ)</source>
             <translation>Text exceeds the 1 MB limit</translation>
         </message>
         <message>
@@ -1585,7 +1579,7 @@ Completed: </translation>
             <translation>File unavailable or not a regular file</translation>
         </message>
         <message>
-            <source>Файл слишком велик для просмотра и правки (макс. 1 МБ)</source>
+            <source>Файл слишком велик для просмотра и правки (макс. 1 МиБ)</source>
             <translation>File exceeds the 1 MB editing limit</translation>
         </message>
         <message>

@@ -117,7 +117,7 @@ jobs:
           cat build/cross-build.log
       - uses: actions/upload-artifact@v7
         with:
-          name: kobrowse-kobo-qt5-test
+          name: kobrowse-kobo-qt5-test-${{ github.run_number }}-${{ github.sha }}
           path: build/kobo-upload/
           include-hidden-files: true
           if-no-files-found: error

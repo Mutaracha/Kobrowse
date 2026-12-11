@@ -1321,11 +1321,16 @@ int main(int argc, char **argv) {
                 && !saveTextDocument(textRoot, textTrash, symTxt, QString::fromUtf8("x"), usedEnc, false, false, false, err),
                 "symlink text file rejected on inspect, load, and save");
 
-        const QString warnPath = textRoot + "/Notes/warn.log";
-        writeFile(warnPath, QByteArray(int(kTextEditorWarnBytes) + 1024, 'a'));
-        require(inspectTextDocument(textRoot, textTrash, warnPath, inspectedSize, err) == TextInspectWarnLarge
-                && inspectedSize > kTextEditorWarnBytes,
-                "inspectTextDocument reports size above 200 KB warning threshold");
+        const QString largePath = textRoot + "/Notes/large.log";
+        writeFile(largePath, QByteArray(520 * 1024, 'a'));
+        TextDocumentData largeDoc;
+        require(inspectTextDocument(textRoot, textTrash, largePath, inspectedSize, err) == TextInspectOk
+                && inspectedSize == 520 * 1024
+                && loadTextDocument(textRoot, textTrash, largePath, false, false, largeDoc, err),
+                "files over 512 KiB can load without a warning below the 1 MiB cap");
+        writeFile(largePath, QByteArray(int(kTextEditorMaxBytes), 'a'));
+        require(inspectTextDocument(textRoot, textTrash, largePath, inspectedSize, err) == TextInspectOk,
+                "the 1 MiB input limit is inclusive");
 
         const QString hugePath = textRoot + "/Notes/huge.log";
         writeFile(hugePath, QByteArray(int(kTextEditorMaxBytes) + 64, 'a'));

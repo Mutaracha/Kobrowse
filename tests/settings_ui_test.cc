@@ -1215,28 +1215,32 @@ class SettingsUiTest {
             ce->verticalScrollBar()->setValue(editLines.at(5).top);
             require(ce->verticalScrollBar()->value() == editLines.at(5).top - inset,
                     "snapping to a scrolled line preserves the editor top inset");
+            QTextCursor atEnd(ce->document());
+            atEnd.movePosition(QTextCursor::End);
+            const int position = atEnd.position();
+            ce->setTextCursor(atEnd);
+            g_editor->setEditMode(false);
+            QApplication::processEvents();
+            QTextCursor viewPosition(ce->document());
+            viewPosition.setPosition(position);
+            require(ce->pageCount() > 1 && ce->currentPageIndex() == ce->pageCount() - 1
+                    && ce->viewport()->rect().contains(ce->cursorRect(viewPosition).topLeft()),
+                    "returning from edit opens the page that contains the cursor's line");
         }
 
         g_editor->close();
         QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
 
-        // 4. Large text file (> 200 KB) asks confirmation before loading.
+        // 4. Files around 256 KiB open without confirmation.
         const QString bigLog = workDir + "/big.log";
         QFile bigFile(bigLog);
-        require(bigFile.open(QIODevice::WriteOnly | QIODevice::Truncate), "create >200KB log");
-        bigFile.write(QByteArray(int(kTextEditorWarnBytes) + 2048, 'x'));
+        require(bigFile.open(QIODevice::WriteOnly | QIODevice::Truncate), "create big log");
+        bigFile.write(QByteArray(257 * 1024, 'x'));
         bigFile.close();
         browser->openFile(bigLog);
-        require(browser->m_confirm->isVisible() && g_editor.isNull()
-                && browser->m_confirmNo->text() == QString::fromUtf8("Отмена")
-                && browser->m_confirmYes->text() == QString::fromUtf8("Открыть"),
-                "opening >200KB text file asks confirmation first");
-        browser->m_confirmNo->click();
-        require(g_editor.isNull() && !browser->m_confirm->isVisible(), "cancelling large file warning does not open editor");
-        browser->openFile(bigLog);
-        browser->m_confirmYes->click();
         QApplication::processEvents();
-        require(!g_editor.isNull() && g_editor->isVisible(), "confirming large file warning opens TextEditorWindow");
+        require(!browser->m_confirm->isVisible() && g_editor && g_editor->isVisible(),
+                "opening a 257 KiB file starts the viewer without a size prompt");
         g_editor->close();
         QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
 

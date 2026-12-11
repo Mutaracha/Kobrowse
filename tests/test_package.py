@@ -35,7 +35,9 @@ class PackageTest(unittest.TestCase):
             (root / 'KoboRoot.tgz').write_bytes(b'existing update')
             subprocess.run(['make', 'package'], cwd=root, check=True, stdout=subprocess.PIPE)
             self.assertEqual((root / 'KoboRoot.tgz').read_bytes(), b'existing update')
-            checker.check(root / 'build/KoboRoot.tgz', root / 'libkobrowse.so', core)
+            checker.check(root / 'build/KoboRoot.tgz', root / 'libkobrowse.so', core, 'local')
+            with self.assertRaisesRegex(ValueError, 'version does not match'):
+                checker.check(root / 'build/KoboRoot.tgz', root / 'libkobrowse.so', core, '321')
             (root / 'libkobrowse.so').write_bytes(ARM_SO + b'changed')
             with self.assertRaisesRegex(ValueError, 'differs'):
                 checker.check(root / 'build/KoboRoot.tgz', root / 'libkobrowse.so', core)
@@ -63,12 +65,12 @@ class PackageTest(unittest.TestCase):
         catalogue = './mnt/onboard/.adds/kobrowse/i18n/kobrowse_en.qm'
         old_license = './mnt/onboard/.adds/kobrowse/KOBALT-LICENSE.txt'
         cases = ('extra', 'fat_fixture', 'missing', 'missing_marker', 'empty_marker', 'legacy_license',
-                 'duplicate', 'symlink', 'mode', 'owner', 'wrong_binary', 'wrong_arch', 'wrong_menu', 'missing_catalogue', 'invalid_catalogue')
+                 'duplicate', 'symlink', 'mode', 'owner', 'wrong_binary', 'wrong_arch', 'wrong_menu', 'missing_catalogue', 'invalid_catalogue', 'invalid_version')
         for case in cases:
             with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp:
                 path = pathlib.Path(tmp) / 'bad.tgz'
                 with tarfile.open(path, 'w:gz') as archive:
-                    files = [(plugin, ARM_SO), (menu, b'touch /tmp/kobrowse.open'), (marker, b'remove to uninstall'), (catalogue, QM), ('./' + checker.CORE_MEMBER, ARM_SO)]
+                    files = [(plugin, ARM_SO), (menu, b'touch /tmp/kobrowse.open'), (marker, b'remove to uninstall'), (catalogue, QM), ('./' + checker.CORE_MEMBER, ARM_SO), ('./' + checker.VERSION_MEMBER, b'123\n')]
                     if case == 'extra':
                         files.append(('./unexpected', b'x'))
                     elif case == 'fat_fixture':
@@ -93,6 +95,8 @@ class PackageTest(unittest.TestCase):
                         files.pop(3)
                     elif case == 'invalid_catalogue':
                         files[3] = (catalogue, b'not a translation')
+                    elif case == 'invalid_version':
+                        files[-1] = ('./' + checker.VERSION_MEMBER, b'not a build')
                     for name, data in files:
                         info = tarfile.TarInfo(name)
                         info.mode = 0o600 if case == 'mode' and name == plugin else 0o644

@@ -221,6 +221,15 @@ public:
         return cur;
     }
 
+    void goToPageContainingPosition(int position) {
+        if (m_pageOffsets.isEmpty() || m_editMode) return;
+        QTextCursor cursor(document());
+        cursor.setPosition(qBound(0, position, document()->characterCount() - 1));
+        const int documentY = cursorRect(cursor).top() + verticalScrollBar()->value();
+        const auto nextPage = std::upper_bound(m_pageOffsets.constBegin(), m_pageOffsets.constEnd(), documentY);
+        goToPage(int(nextPage - m_pageOffsets.constBegin()) - 1);
+    }
+
     void goToPage(int pageIdx) {
         if (m_pageOffsets.isEmpty() || !verticalScrollBar()) return;
         const int clamped = qBound(0, pageIdx, m_pageOffsets.size() - 1);

@@ -1121,7 +1121,7 @@ public:
             if (pending == 1) clearSelection();
             m_confirm->hide(); m_pickerShade->hide();
             m_pendingDelete = 0; m_confirmSetting = -1;
-            m_pendingZip.clear(); m_pendingTextFile.clear(); m_pendingBookConfirmation.clear();
+            m_pendingZip.clear(); m_pendingBookConfirmation.clear();
             m_pendingPaste = PasteRequest();
             if (pending == 11) {
                 m_booksModified = false;
@@ -1292,7 +1292,7 @@ public:
             m_pendingDelete = 0;
             m_confirmSetting = -1;
             m_pendingZip.clear();
-            m_pendingTextFile.clear();
+
             m_pendingPaste = PasteRequest();
         }
         const QFileInfo fi(path);
@@ -2593,12 +2593,6 @@ private:
             runLibraryRescan();
             return;
         }
-        if (action == 10) {
-            const QString path = m_pendingTextFile;
-            m_pendingTextFile.clear();
-            if (!path.isEmpty()) openTextEditorConfirmed(path, false);
-            return;
-        }
         if ((action == 1 || action == 2) && !m_busy) {
             m_pendingDelete = action;
             startWork(action == 2 ? QCoreApplication::translate("Browser", "Очистка корзины…") : QCoreApplication::translate("Browser", "Удаление файлов…"), [this]() { confirmDeletion(); }, false);
@@ -2999,15 +2993,6 @@ private:
         const TextInspectStatus status = inspectTextDocument(m_root, m_trash, path, sizeBytes, err);
         if (status == TextInspectError || status == TextInspectTooLarge) {
             showMessage(err);
-            return;
-        }
-        if (status == TextInspectWarnLarge) {
-            m_pendingTextFile = path;
-            m_pendingDelete = 10;
-            const QString kb = QString::number((sizeBytes + 1023) / 1024);
-            showConfirmation(QCoreApplication::translate("Browser", "Файл «%1» большой (%2 КБ).\nОткрытие может занять несколько секунд. Открыть?")
-                             .arg(QFileInfo(path).fileName(), kb),
-                             QCoreApplication::translate("Browser", "Открыть"), QCoreApplication::translate("Browser", "Отмена"));
             return;
         }
         openTextEditorConfirmed(path, startInEditMode, check.isValid() ? check.elapsed() : -1);
@@ -3552,7 +3537,7 @@ private:
     ConfirmationText *m_confirmText = nullptr;
     QPushButton  *m_confirmNo = nullptr;
     QPushButton  *m_confirmYes = nullptr;
-    QString       m_pendingTextFile, m_pendingBookConfirmation;
+    QString       m_pendingBookConfirmation;
     PasteRequest  m_pendingPaste;
     bool          m_booksModified = false;
     bool          m_openHideImages = true, m_openHideText = true, m_openHideDotfiles = true;

@@ -21,10 +21,8 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-// Large-file warning matches KOReader texteditor.koplugin (200 KB) to warn
-// before full-document QTextEdit layout on e-ink; hard cap (1 MB) prevents
-// GUI-thread stalls that could trip Kobo's sickel watchdog.
-const qint64 kTextEditorWarnBytes = 200 * 1024;
+// Hard 1 MiB limit on input and encoded output. Opening a file within the
+// limit does not ask for confirmation.
 const qint64 kTextEditorMaxBytes = 1024 * 1024;
 
 enum TextDocumentEncoding {
@@ -37,9 +35,8 @@ enum TextDocumentEncoding {
 
 enum TextInspectStatus {
     TextInspectOk = 0,
-    TextInspectWarnLarge = 1,
-    TextInspectTooLarge = 2,
-    TextInspectError = 3
+    TextInspectTooLarge,
+    TextInspectError
 };
 
 struct TextDocumentData {
@@ -479,10 +476,9 @@ inline TextInspectStatus inspectTextDocument(const QString &root, const QString 
     }
     sizeOut = static_cast<qint64>(st.st_size);
     if (sizeOut > kTextEditorMaxBytes) {
-        errorOut = QCoreApplication::translate("TextDocument", "Файл слишком велик для просмотра и правки (макс. 1 МБ)");
+        errorOut = QCoreApplication::translate("TextDocument", "Файл слишком велик для просмотра и правки (макс. 1 МиБ)");
         return TextInspectTooLarge;
     }
-    if (sizeOut > kTextEditorWarnBytes) return TextInspectWarnLarge;
     return TextInspectOk;
 }
 
@@ -516,7 +512,7 @@ inline bool loadTextDocument(const QString &root, const QString &trash, const QS
     }
     if (static_cast<qint64>(st.st_size) > kTextEditorMaxBytes) {
         ::close(fd);
-        errorOut = QCoreApplication::translate("TextDocument", "Файл слишком велик для просмотра и правки (макс. 1 МБ)");
+        errorOut = QCoreApplication::translate("TextDocument", "Файл слишком велик для просмотра и правки (макс. 1 МиБ)");
         return false;
     }
     QByteArray raw;
@@ -533,7 +529,7 @@ inline bool loadTextDocument(const QString &root, const QString &trash, const QS
         if (got == 0) break;
         if (raw.size() + got > kTextEditorMaxBytes) {
             ::close(fd);
-            errorOut = QCoreApplication::translate("TextDocument", "Файл слишком велик для просмотра и правки (макс. 1 МБ)");
+            errorOut = QCoreApplication::translate("TextDocument", "Файл слишком велик для просмотра и правки (макс. 1 МиБ)");
             return false;
         }
         raw.append(buf, int(got));
@@ -621,7 +617,7 @@ inline bool saveTextDocument(const QString &root, const QString &trash, const QS
         return false;
     }
     if (payload.size() > kTextEditorMaxBytes) {
-        errorOut = QCoreApplication::translate("TextDocument", "Размер текста превышает допустимый предел (1 МБ)");
+        errorOut = QCoreApplication::translate("TextDocument", "Размер текста превышает допустимый предел (1 МиБ)");
         return false;
     }
     const int dirFd = openLocalDirectoryFd(root, parent);
