@@ -3722,8 +3722,8 @@ public:
         w.startRename();
         require(g_search && !w.m_selection.isEmpty(), "rename form opened for marked entry");
         require(g_search->cursorPos() == QString("cancel-rename-fixture").size()
-                && g_search->m_nativeField->cursorPosition() == QString("cancel-rename-fixture").size(),
-                "rename cursor starts before extension in native and fallback input");
+                && g_search->m_kbBox->isVisible() && !g_search->m_nativeField->isVisible(),
+                "rename cursor starts before extension in the built-in input");
         QPointer<SearchWindow> cancelledForm(g_search); g_search->m_closeBtn->click();
         require(w.m_selection.isEmpty() && w.m_selection.ordered().isEmpty() && QFileInfo(renamePath).exists(),
                 "closing rename cancels selection without changing file");
