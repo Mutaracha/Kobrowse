@@ -3592,17 +3592,10 @@ public:
         input->m_entryPanel->render(&panelImage);
         require(QColor::fromRgba(panelImage.pixel(5, 5)).alpha() == 255
                 && QColor::fromRgba(panelImage.pixel(5, 5)).lightness() > 240, "form margin renders opaque white");
-        require(input->m_inputPending && !input->m_systemInput, "input method probe starts safely");
-        input->m_nativeField->setText(QString::fromUtf8("Тест")); input->m_nativeField->setCursorPosition(2);
-        const QPoint nativeBackspace = input->m_backspaceBtn->mapTo(input, input->m_backspaceBtn->rect().center());
-        touchSearch(*input, QEvent::TouchBegin, nativeBackspace); touchSearch(*input, QEvent::TouchEnd, nativeBackspace);
-        require(input->m_nativeField->text().isEmpty() && input->m_nativeField->cursorPosition() == 0,
-                "clear empties native field");
-        input->m_nativeField->setText(QString::fromUtf8("Тест")); input->m_nativeField->setSelection(1, 2);
-        input->m_backspaceBtn->click();
-        require(input->m_nativeField->text().isEmpty(), "clear empties native field even with selection");
-        input->m_nativeField->setText(QString::fromUtf8("Тест")); input->m_nativeField->setCursorPosition(2);
-        input->finishInputProbe(); QApplication::processEvents();
+        require(!input->m_inputPending && !input->m_systemInput && input->m_kbBox->isVisible()
+                && !input->m_nativeField->isVisible(), "name input opens directly with the built-in keyboard");
+        input->m_field->setText(QString::fromUtf8("Тест")); input->setCursorPos(2);
+        input->beginInputProbe(); QApplication::processEvents();
         bool hasAction = false;
         for (QPushButton *button : input->m_btns)
             if (button->property("role").toString() == "Ret" && button->property("returnAction").toString() == "confirm"
@@ -3614,7 +3607,7 @@ public:
         require(input->m_nativeField->font().family() == (LIST_FONT.isEmpty() ? input->font().family() : LIST_FONT), "name field uses selected list font");
         require(!input->m_inputPending && !input->m_systemInput && input->m_kbBox->isVisible()
                 && input->m_field->text() == QString::fromUtf8("Тест") && input->cursorPos() == 2,
-                "input method fallback preserves text, cursor and built-in keyboard");
+                "reopening the built-in keyboard preserves text and cursor");
         input->m_backspaceBtn->click();
         require(input->m_field->text().isEmpty() && input->cursorPos() == 0,
                 "clear empties fallback field");

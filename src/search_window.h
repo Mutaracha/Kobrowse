@@ -728,7 +728,6 @@ private:
     }
     void useFallbackInput() {
         if (!m_kbLay->count()) buildKeyboard();
-        m_field->setText(m_nativeField->text()); setCursorPos(m_nativeField->cursorPosition());
         m_nativeField->hide(); m_nativeSpace->hide(); m_field->show(); m_kbBox->show();
     }
     void submitInput() {
