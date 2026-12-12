@@ -23,7 +23,7 @@
 struct TextEditorSettings {
     double dpi;
     int buttonPx, messagePx, textPx, gap, buttonHeight, longTapMs, swipePx, keyPx, functionPx;
-    bool nativeKeyboard, keyFontSet, functionFontSet;
+    bool keyFontSet, functionFontSet;
     QString listFont;
     ConfirmationMetrics confirmation;
 };
@@ -179,6 +179,7 @@ public:
         preferPartialEink(m_editor->viewport());
         m_editor->setObjectName(QString::fromUtf8("textEditorView"));
         m_editor->setAcceptRichText(false);
+        m_editor->setAttribute(Qt::WA_InputMethodEnabled, false);
         m_editor->setWordWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
         m_editor->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
         m_editor->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
@@ -209,7 +210,9 @@ public:
         textActions->setContentsMargins(0, 0, 0, 0);
         textActions->setSpacing(qMax(4, m_host.settings().gap / 2));
         const auto actionButton = [&](Icon icon, const QString &label, const char *name) {
-            auto *button = new ChromeControl(icon, QString(), m_textActions, m_host.chromeStyle, true);
+            auto *button = new ChromeControl(icon, QString(), m_textActions, m_host.chromeStyle);
+            button->setFunctionKeyStyle();
+            button->setIconScale(1.45);
             button->setAccessibleName(label);
             button->setToolTip(label);
             button->setObjectName(QString::fromLatin1(name));
@@ -243,8 +246,9 @@ public:
         connect(m_editor, &QTextEdit::undoAvailable, this, [this](bool) { updateTextActions(); });
         connect(m_editor, &QTextEdit::redoAvailable, this, [this](bool) { updateTextActions(); });
         connect(QApplication::clipboard(), &QClipboard::dataChanged, this, [this]() { updateTextActions(); });
-        auto *findEdit = actionButton(I_SEARCH, QCoreApplication::translate("TextEditor", "Найти"), "textFindEdit");
-        connect(findEdit, &QPushButton::clicked, this, [this]() { toggleNavigation(); });
+        m_findEdit = actionButton(I_SEARCH, QCoreApplication::translate("TextEditor", "Найти"), "textFindEdit");
+        m_findEdit->setCheckable(true);
+        connect(m_findEdit, &QPushButton::clicked, this, [this]() { toggleNavigation(); });
         m_textActions->hide();
         lay->addWidget(m_textActions);
 
@@ -278,13 +282,13 @@ public:
         connect(m_nextPage, &QPushButton::clicked, this, [this]() { turnPage(1); });
         foot->addWidget(m_nextPage);
 
-        auto *findView = new QPushButton(QCoreApplication::translate("TextEditor", "Найти"), m_footer);
-        findView->setObjectName(QStringLiteral("textFindView"));
-        findView->setFont(fSmall);
-        findView->setFocusPolicy(Qt::NoFocus);
-        findView->setMinimumHeight(navBtnSize);
-        connect(findView, &QPushButton::clicked, this, [this]() { toggleNavigation(); });
-        foot->addWidget(findView);
+        m_findView = new QPushButton(QCoreApplication::translate("TextEditor", "Найти"), m_footer);
+        m_findView->setObjectName(QStringLiteral("textFindView"));
+        m_findView->setFont(fSmall);
+        m_findView->setFocusPolicy(Qt::NoFocus);
+        m_findView->setMinimumHeight(navBtnSize);
+        connect(m_findView, &QPushButton::clicked, this, [this]() { toggleNavigation(); });
+        foot->addWidget(m_findView);
         foot->addStretch(1);
 
         m_encodingLabel = new QLabel(m_footer);
@@ -300,14 +304,15 @@ public:
         nav->setContentsMargins(0, 0, 0, 0);
         m_navigationInput = new QLineEdit(m_navigation);
         m_navigationInput->setObjectName(QStringLiteral("textNavigationInput"));
-        m_navigationInput->setFont(fSmall);
-        m_navigationInput->setMinimumHeight(pillH);
+        m_navigationInput->setFont(fBtn);
+        m_navigationInput->setMinimumHeight(navBtnSize);
         m_navigationInput->setAttribute(Qt::WA_InputMethodEnabled, false);
         nav->addWidget(m_navigationInput, 1);
         const auto navButton = [&](const QString &text) {
             auto *button = new QPushButton(text, m_navigation);
-            button->setFont(fSmall);
-            button->setMinimumHeight(pillH);
+            button->setFont(fBtn);
+            button->setMinimumSize(navBtnSize, navBtnSize);
+            button->setStyleSheet(outlinePillQss);
             button->setFocusPolicy(Qt::NoFocus);
             nav->addWidget(button);
             return button;
@@ -317,15 +322,12 @@ public:
         m_navigationPrev->setAccessibleName(QCoreApplication::translate("TextEditor", "Предыдущее совпадение"));
         m_navigationNext = navButton(QString::fromUtf8("↓"));
         m_navigationNext->setAccessibleName(QCoreApplication::translate("TextEditor", "Следующее совпадение"));
-        auto *closeNavigation = navButton(QString::fromUtf8("×"));
-        closeNavigation->setAccessibleName(QCoreApplication::translate("TextEditor", "Закрыть поиск по тексту"));
         connect(m_navigationLine, &QPushButton::clicked, this, [this]() { setNavigationLine(!m_goToLine); });
         connect(m_navigationPrev, &QPushButton::clicked, this, [this]() { submitNavigation(true); });
         connect(m_navigationNext, &QPushButton::clicked, this, [this]() { submitNavigation(); });
-        connect(closeNavigation, &QPushButton::clicked, this, [this]() { closeTextNavigation(); });
         connect(m_navigationInput, &QLineEdit::returnPressed, this, [this]() { submitNavigation(); });
         m_navigation->hide();
-        lay->addWidget(m_navigation);
+        lay->insertWidget(lay->indexOf(m_textActions), m_navigation);
 
         // Встроенная клавиатура Nickel (многострочный QTextEdit) + резервная раскладка.
         m_nativeSpace = new QWidget(this);
@@ -571,6 +573,7 @@ public:
         if (profile) setupMs = phase.elapsed();
         if (m_editMode) {
             m_editor->setReadOnly(false);
+            m_editor->setAttribute(Qt::WA_InputMethodEnabled, false);
             refreshDocumentContent(false, true);
             if (profile) phase.restart();
             QTextCursor cur = m_editor->textCursor();
@@ -945,6 +948,7 @@ private:
         m_selectText->setChecked(false);
         deactivateEditorKeyboard();
         m_navigationOpen = true;
+        m_findEdit->setChecked(true);
         updateTextActions();
         m_findMatch = QTextCursor();
         setNavigationLine(false);
@@ -958,6 +962,7 @@ private:
     void closeTextNavigation(bool restoreKeyboard = true) {
         if (!m_navigationOpen) return;
         m_navigationOpen = false;
+        m_findEdit->setChecked(false);
         updateTextActions();
         m_navigation->hide();
         m_layoutMenu->hide();
@@ -1061,13 +1066,6 @@ private:
 
     void activateEditorKeyboard() {
         if (!m_editMode) return;
-        if (m_host.settings().nativeKeyboard && m_nativeKeyboard && m_nativeKeyboard->showKeyboard()) {
-            m_nativeActive = true;
-            m_kbBox->hide();
-            m_nativeKeyboard->place();
-            m_editor->setFocus(Qt::OtherFocusReason);
-            return;
-        }
         m_nativeActive = false;
         m_nativeSpace->setFixedHeight(0);
         m_nativeSpace->hide();
@@ -1423,6 +1421,7 @@ private:
     QPushButton *m_editBtn = nullptr;
     QPushButton *m_saveBtn = nullptr;
     CodeTextEdit *m_editor = nullptr;
+    QPushButton *m_findEdit = nullptr, *m_findView = nullptr;
     QWidget *m_navigation = nullptr;
     QLineEdit *m_navigationInput = nullptr;
     QPushButton *m_navigationLine = nullptr, *m_navigationPrev = nullptr, *m_navigationNext = nullptr;

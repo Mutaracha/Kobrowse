@@ -316,10 +316,6 @@
             <translation>When off, deletion is permanent after confirmation.</translation>
         </message>
         <message>
-            <source>При выключении используется встроенная клавиатура Kobrowse.</source>
-            <translation>Turn off to use Kobrowse’s built-in keyboard instead.</translation>
-        </message>
-        <message>
             <source>Действует в списке файлов и в поиске.</source>
             <translation>Applies to both the file list and search results.</translation>
         </message>
@@ -414,14 +410,6 @@
         <message>
             <source>выключен</source>
             <translation>off</translation>
-        </message>
-        <message>
-            <source>системная</source>
-            <translation>system</translation>
-        </message>
-        <message>
-            <source>собственная</source>
-            <translation>built-in</translation>
         </message>
         <message>
             <source>открывать</source>
@@ -580,10 +568,6 @@
             <translation>Hide editor text files</translation>
         </message>
         <message>
-            <source>Системная клавиатура Kobo</source>
-            <translation>Kobo keyboard</translation>
-        </message>
-        <message>
             <source>Скрывать папки и файлы с точкой</source>
             <translation>Hide dotfiles and folders</translation>
         </message>
@@ -729,8 +713,8 @@
             <translation>Search</translation>
         </message>
         <message>
-            <source>Поиск не учитывает регистр. Нажмите «Поиск» на клавиатуре, чтобы начать.</source>
-            <translation>Search is case-insensitive. Press “Search” on the keyboard to begin.</translation>
+            <source>Для поиска нажмите клавишу с этим значком. Регистр не учитывается.</source>
+            <translation>Press the key with this icon to search. Search is case-insensitive.</translation>
         </message>
         <message>
             <source>Ссылка или файл вне накопителя недоступен</source>
@@ -1700,10 +1684,6 @@ Completed: </translation>
         <message>
             <source>Следующее совпадение</source>
             <translation>Next match</translation>
-        </message>
-        <message>
-            <source>Закрыть поиск по тексту</source>
-            <translation>Close text search</translation>
         </message>
         <message>
             <source>Номер строки</source>

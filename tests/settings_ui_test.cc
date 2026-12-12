@@ -918,7 +918,9 @@ class SettingsUiTest {
         require(!editor.m_textActions->isVisible() && !editor.m_selectText->isChecked(),
                 "view mode hides editing tools and exits selection mode");
         editor.toggleNavigation();
-        require(editor.m_navigation->isVisible() && editor.m_kbBox->isVisible(), "search works in view mode with fallback keyboard");
+        require(editor.m_navigation->isVisible() && editor.m_kbBox->isVisible(), "search works in view mode with the built-in keyboard");
+        require(editor.layout()->indexOf(editor.m_navigation) < editor.layout()->indexOf(editor.m_textActions),
+                "editor search row sits above action buttons");
         editor.insertEditorText(QStringLiteral("file"));
         editor.submitNavigation();
         require(editor.m_findMatch.selectedText() == "file" && editor.m_editor->extraSelections().size() == 1
@@ -1773,6 +1775,12 @@ class SettingsUiTest {
                 && !search->m_kbBox->isVisible(),
                 "all-files search with SHOW_HIDDEN=false omits hidden paths and auto-hides keyboard again");
 
+        search->m_backspaceBtn->click();
+        require(search->m_scopeChoices->isVisible() && search->m_paths.isEmpty() && search->m_field->text().isEmpty()
+                && search->m_kbBox->isVisible() && search->findChild<QLabel *>("searchHintGlyph"),
+                "clear opens filters and the built-in keyboard, and clears stale results");
+        search->m_field->setText(QStringLiteral("searchable"));
+        search->doSearch();
         const int scopeHeight = search->m_scopeBar->height();
         require(search->m_scopeLabel->isVisible(), "results show the scope label");
         search->m_filterBtn->click();
@@ -4014,7 +4022,8 @@ public:
         require(w.m_confirm->isVisible() && yes->isVisible() && !no->isVisible()
                 && info.contains(QString::fromLatin1(KOBROWSE_BUILD_NUMBER))
                 && info.contains(QString::fromLatin1(KOBROWSE_BUILD_COMMIT))
-                && info.contains("config.json") && info.contains("logs/") && info.contains("crash-reports/kobrowse_errors.log"),
+                && info.contains(".adds/kobrowse/config.json") && info.contains(".adds/kobrowse/logs/")
+                && info.contains(".adds/kobrowse/crash-reports/kobrowse_errors.log") && !info.contains("/mnt/onboard"),
                 "About identifies the running build and storage paths");
         yes->click();
         require(!w.m_confirm->isVisible() && w.m_panel.m_settings->isVisible() && w.m_setVals == draftBeforeAbout,

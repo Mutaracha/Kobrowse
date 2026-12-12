@@ -166,7 +166,6 @@ static int     SEARCH_LIST_PX = 42;
 static QString SEARCH_LIST_FONT;
 static bool    SHOW_HIDDEN = true, TRASH_ENABLED = true, ALLOW_ADDS = false, OPEN_BOOKS = true;
 static void setKeyboardDefaultLanguage(const QString &mode);
-static bool    USE_NATIVE_KEYBOARD = true;
 // NickelHook can call the path hook during shared-library construction.
 static ScreenshotRestore<> &screenshotRestore() {
     static ScreenshotRestore<> state;
@@ -333,7 +332,6 @@ static void loadConfig() {
     HIDE_KOBO_TEXT = num("hide_kobo_text", 1, 0, 1) != 0;
     const bool requested = num("archive_screenshots", 0, 0, 1) != 0;
     screenshotRestore().configure(requested);
-    USE_NATIVE_KEYBOARD = num("use_native_keyboard", 1, 0, 1) != 0;
     setKeyboardDefaultLanguage(canUpdate ? configValue(st, u8("keyboard_default_language")).toString() : QString());
     HIDE_KOBO_DOTFILES = num("hide_kobo_dotfiles", 1, 0, 1) != 0;
     setNickelIndexFilterOptions(HIDE_KOBO_IMAGES, HIDE_KOBO_TEXT, HIDE_KOBO_DOTFILES);
@@ -718,7 +716,7 @@ static SearchHost searchHost() {
     return {
         []() -> SearchSettings {
             return {SCREEN_DPI, GAP, FONT_MSG, KEY_FONT_PX, FUNC_PX, LONG_TAP_MS, SWIPE_PX, SEARCH_LIST_PX,
-                    USE_NATIVE_KEYBOARD, KEY_FONT_SET, FUNC_FONT_SET, SHOW_HIDDEN,
+                    KEY_FONT_SET, FUNC_FONT_SET, SHOW_HIDDEN,
                     u8(KOBROWSE_ROOT), LIST_FONT, SEARCH_LIST_FONT, confirmationMetrics()};
         },
         KobrowseFonts::avenirFont, chromeStyle, g_keyboardSession,
@@ -779,7 +777,7 @@ static TextEditorHost textEditorHost() {
     return {
         []() -> TextEditorSettings {
             return {SCREEN_DPI, FONT_BTN, FONT_MSG, TEXT_PX, GAP, BTN_HEIGHT, LONG_TAP_MS, SWIPE_PX,
-                    KEY_FONT_PX, FUNC_PX, USE_NATIVE_KEYBOARD, KEY_FONT_SET, FUNC_FONT_SET, LIST_FONT, confirmationMetrics()};
+                    KEY_FONT_PX, FUNC_PX, KEY_FONT_SET, FUNC_FONT_SET, LIST_FONT, confirmationMetrics()};
         },
         KobrowseFonts::avenirFont, sansFont, KobrowseFonts::georgiaFont, chromeStyle, g_keyboardSession,
         []() { return screenshotRestore().redirecting(); },
@@ -911,6 +909,44 @@ static QString standbyState();
 static QString describeCanSuspendSlots();
 // Без Q_OBJECT: только сигналы Qt + лямбды, moc не нужен
 using namespace BrowserMenu;
+
+// Paint the selection mark ourselves: Nickel's style can ignore QSS indicator sizes.
+class ZipPreviewRow : public QStyledItemDelegate {
+public:
+    ZipPreviewRow(QListWidget *list, int checkSize) : QStyledItemDelegate(list), list_(list), size_(checkSize) {}
+    QSize sizeHint(const QStyleOptionViewItem &, const QModelIndex &index) const override {
+        const int width = qMax(1, list_->viewport()->width() - size_ - 24);
+        const int height = list_->fontMetrics().boundingRect(QRect(0, 0, width, 0), Qt::TextWrapAnywhere,
+            index.data(Qt::DisplayRole).toString()).height();
+        return QSize(width, qMin(qMax(1, list_->viewport()->height()), qMax(size_, height) + 12));
+    }
+    void paint(QPainter *p, const QStyleOptionViewItem &option, const QModelIndex &index) const override {
+        p->save();
+        p->setClipRect(option.rect);
+        p->setFont(list_->font());
+        const QRect box(option.rect.left() + 6, option.rect.top() + 6, size_, size_);
+        if (index.data(Qt::CheckStateRole).isValid()) {
+            const bool checked = index.data(Qt::CheckStateRole).toInt() == Qt::Checked;
+            p->setPen(QPen(Qt::black, 2));
+            p->setBrush(checked ? Qt::black : Qt::white);
+            p->drawRect(box.adjusted(1, 1, -1, -1));
+            if (checked) {
+                p->setPen(QPen(Qt::white, qMax(2, size_ / 11), Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+                const QPoint mark[] = {box.topLeft() + QPoint(size_ / 5, size_ / 2),
+                    box.topLeft() + QPoint(size_ * 2 / 5, size_ * 7 / 10), box.topLeft() + QPoint(size_ * 4 / 5, size_ / 4)};
+                p->drawPolyline(mark, 3);
+            }
+        }
+        p->setPen(Qt::black);
+        p->drawText(option.rect.adjusted(size_ + 18, 6, -6, -6), Qt::AlignTop | Qt::TextWrapAnywhere,
+                    index.data(Qt::DisplayRole).toString());
+        p->restore();
+    }
+    bool editorEvent(QEvent *, QAbstractItemModel *, const QStyleOptionViewItem &, const QModelIndex &) override { return false; }
+private:
+    QListWidget *list_;
+    int size_;
+};
 
 class KobrowseWindow : public QWidget {
 #ifdef KOBROWSE_SETTINGS_TEST
@@ -1156,10 +1192,12 @@ public:
         m_zipPreviewList = new QListWidget(m_confirm);
         m_zipPreviewList->setFont(m_confirmText->font());
         m_zipPreviewList->setSelectionMode(QAbstractItemView::NoSelection);
-        m_zipPreviewList->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
+        m_zipPreviewList->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        m_zipPreviewList->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
         m_zipPreviewList->setWordWrap(true);
         const int checkSize = qMax(24, m_confirmText->fontMetrics().height());
-        m_zipPreviewList->setStyleSheet(u8("QListWidget::indicator{width:%1px;height:%1px;} QListWidget::item{padding:4px;}").arg(checkSize));
+        m_zipPreviewList->setItemDelegate(new ZipPreviewRow(m_zipPreviewList, checkSize));
+        connect(m_zipPreviewList, &QListWidget::itemClicked, this, [this](QListWidgetItem *item) { toggleZipEntry(item); });
         m_zipPreviewList->setFocusPolicy(Qt::NoFocus);
         static_cast<QVBoxLayout *>(m_confirm->layout())->insertWidget(1, m_zipPreviewList);
         auto *zipBulk = new QHBoxLayout();
@@ -1184,7 +1222,26 @@ public:
         }
         auto *zipCard = static_cast<QVBoxLayout *>(m_confirm->layout());
         zipCard->setStretch(1, 1);
-        zipCard->insertWidget(2, m_zipBulk);
+        m_zipPageBar = new QWidget(m_confirm);
+        auto *zipPageLayout = new QHBoxLayout(m_zipPageBar);
+        zipPageLayout->setContentsMargins(0, 0, 0, 0);
+        m_zipPrev = new ChromeButton(I_CHEV_UP, QString(), m_zipPageBar);
+        m_zipNext = new ChromeButton(I_CHEV_DOWN, QString(), m_zipPageBar);
+        m_zipPrev->setAccessibleName(QCoreApplication::translate("Browser", "Предыдущая страница"));
+        m_zipNext->setAccessibleName(QCoreApplication::translate("Browser", "Следующая страница"));
+        m_zipPageLabel = new QLabel(m_zipPageBar);
+        m_zipPageLabel->setFont(m_confirmText->font());
+        zipPageLayout->addStretch(1);
+        for (auto *button : {m_zipPrev, m_zipNext}) button->setFixedSize(BTN_HEIGHT, BTN_HEIGHT);
+        zipPageLayout->addWidget(m_zipPrev);
+        zipPageLayout->addWidget(m_zipPageLabel);
+        zipPageLayout->addWidget(m_zipNext);
+        zipPageLayout->addStretch(1);
+        connect(m_zipPrev, &QPushButton::clicked, this, [this]() { turnZipPage(-1); });
+        connect(m_zipNext, &QPushButton::clicked, this, [this]() { turnZipPage(1); });
+        zipCard->insertWidget(2, m_zipPageBar);
+        zipCard->insertWidget(3, m_zipBulk);
+        m_zipPageBar->hide();
         m_zipBulk->hide();
         m_zipPreviewList->hide();
         connect(m_zipPreviewList, &QListWidget::itemChanged, [this]() { updateZipSelection(); });
@@ -1545,21 +1602,18 @@ protected:
                 && m_zipPreviewList->rect().contains(m_zipPreviewList->mapFrom(this, p));
             if (m_zipPreviewDrag) {
                 m_zipPreviewPress = p; m_zipPreviewMoved = pts.size() != 1;
-                m_zipPreviewScroll = m_zipPreviewList->verticalScrollBar()->value();
             }
         }
         if (m_zipPreviewDrag) {
             if (t == QEvent::TouchUpdate) {
                 if (pts.size() != 1 || (p - m_zipPreviewPress).manhattanLength() > SWIPE_PX)
                     m_zipPreviewMoved = true;
-                if (pts.size() == 1 && m_zipPreviewMoved)
-                    m_zipPreviewList->verticalScrollBar()->setValue(m_zipPreviewScroll + m_zipPreviewPress.y() - p.y());
             }
-            if (t == QEvent::TouchEnd && pts.size() == 1 && !m_zipPreviewMoved
-                && (p - m_zipPreviewPress).manhattanLength() <= SWIPE_PX) {
-                auto *item = m_zipPreviewList->itemAt(m_zipPreviewList->viewport()->mapFrom(this, p));
-                if (item && item->data(Qt::UserRole).isValid())
-                    item->setCheckState(item->checkState() == Qt::Checked ? Qt::Unchecked : Qt::Checked);
+            if (t == QEvent::TouchEnd && pts.size() == 1) {
+                const int dy = p.y() - m_zipPreviewPress.y();
+                if (qAbs(dy) > SWIPE_PX) turnZipPage(dy < 0 ? 1 : -1);
+                else if (!m_zipPreviewMoved && (p - m_zipPreviewPress).manhattanLength() <= SWIPE_PX)
+                    toggleZipEntry(m_zipPreviewList->itemAt(m_zipPreviewList->viewport()->mapFrom(this, p)));
             }
             if (t == QEvent::TouchEnd || t == QEvent::TouchCancel) m_zipPreviewDrag = false;
             e->accept(); return true;
@@ -1761,7 +1815,7 @@ protected:
         if (m_list) m_list->doItemsLayout();
         if (m_workOverlay) m_workOverlay->setGeometry(rect());
         placeActionMenu();
-        if (m_confirm && m_confirm->isVisible()) { m_pickerShade->setGeometry(rect()); placeConfirmation(); }
+        if (m_confirm && m_confirm->isVisible()) { m_pickerShade->setGeometry(rect()); placeConfirmation(); if (m_pendingDelete == 9) rebuildZipPages(); }
         m_pageTimer.start(0);
     }
     void showEvent(QShowEvent *e) override {
@@ -1834,6 +1888,7 @@ private:
         if (m_pagePad) m_pagePad->setVisible(m_pendingDelete == 12);
         m_zipPreviewList->setVisible(m_pendingDelete == 9);
         m_zipBulk->setVisible(m_pendingDelete == 9);
+        m_zipPageBar->setVisible(m_pendingDelete == 9);
         if (!text.isEmpty()) m_confirmText->setText(text);
         if (m_confirmYes) {
             m_confirmYes->setText(yesText);
@@ -3116,6 +3171,34 @@ private:
         if (m_busyTouches > 0) m_overlayHidePending = true;
         else finishWorkUi();
     }
+    void toggleZipEntry(QListWidgetItem *item) {
+        if (item && item->data(Qt::UserRole).isValid())
+            item->setCheckState(item->checkState() == Qt::Checked ? Qt::Unchecked : Qt::Checked);
+    }
+    void rebuildZipPages() {
+        m_confirm->layout()->activate();
+        const int available = qMax(1, m_zipPreviewList->viewport()->height());
+        std::vector<int> heights;
+        const QStyleOptionViewItem option;
+        for (int i = 0; i < m_zipPreviewList->count(); ++i)
+            heights.push_back(m_zipPreviewList->itemDelegate()->sizeHint(option, m_zipPreviewList->model()->index(i, 0)).height());
+        m_zipPages.rebuild(heights, available);
+        applyZipPage();
+    }
+    void turnZipPage(int direction) {
+        if (m_zipPages.turn(direction, false)) applyZipPage();
+    }
+    void applyZipPage() {
+        m_zipPreviewList->blockSignals(true);
+        for (int i = 0; i < m_zipPreviewList->count(); ++i)
+            m_zipPreviewList->item(i)->setHidden(i < m_zipPages.beginRow() || i >= m_zipPages.endRow());
+        m_zipPreviewList->blockSignals(false);
+        m_zipPreviewList->scrollToTop();
+        m_zipPrev->setEnabled(m_zipPages.index() > 0);
+        m_zipNext->setEnabled(m_zipPages.index() + 1 < m_zipPages.count());
+        m_zipPageLabel->setText(u8("%1 / %2").arg(m_zipPages.index() + 1).arg(qMax(1, m_zipPages.count())));
+    }
+
     void showZipPreview(const ZipExtractOutcome &out) {
         if (!isVisible() || g_usbClosingWindows.load() || usbPluggedInViewVisible()
             || m_path != QFileInfo(out.archive).absolutePath()) return;
@@ -3141,6 +3224,8 @@ private:
         m_pendingDelete = 9;
         showConfirmation(QString(), QCoreApplication::translate("Browser", "Распаковать"));
         updateZipSelection();
+        m_zipPages = BrowserPages();
+        rebuildZipPages();
     }
 
     void updateZipSelection() {
@@ -3467,7 +3552,7 @@ private:
             m_resetHomeDraft = true; saveSettings(); updateHomeDraft();
         };
         actions.showAbout = [this]() {
-            const QDir base(QFileInfo(u8(KOBROWSE_JSON)).absolutePath());
+            const QDir base(u8(KOBROWSE_ROOT));
             const QString build = QCoreApplication::translate("KobrowseSettings", "Kobrowse · сборка %1")
                 .arg(QString::fromLatin1(KOBROWSE_BUILD_NUMBER));
             const QString settings = QCoreApplication::translate("KobrowseSettings", "Настройки: %1")
@@ -3478,7 +3563,7 @@ private:
                 .arg(base.relativeFilePath(u8(KOBROWSE_ERROR_LOG)));
             m_pendingDelete = ShowAbout;
             showConfirmation((QStringList() << build << QString::fromLatin1(KOBROWSE_BUILD_COMMIT)
-                << QString() << base.absolutePath() + QLatin1Char('/') << settings << logs << errors).join(QLatin1Char('\n')),
+                << QString() << settings << logs << errors).join(QLatin1Char('\n')),
                 QCoreApplication::translate("KobrowseSettings", "Закрыть"));
         };
         actions.clearLogs = [this]() {
@@ -3615,8 +3700,6 @@ private:
                         ? (enabled ? QCoreApplication::translate("KobrowseSettings", "включён") : QCoreApplication::translate("KobrowseSettings", "выключен"))
                         : key == u8("archive_screenshots")
                         ? KobrowseUi::screenshotState(enabled)
-                    : key == u8("use_native_keyboard")
-                            ? (enabled ? QCoreApplication::translate("KobrowseSettings", "системная") : QCoreApplication::translate("KobrowseSettings", "собственная"))
                         : key == u8("open_books")
                             ? (enabled ? QCoreApplication::translate("KobrowseSettings", "открывать") : QCoreApplication::translate("KobrowseSettings", "не открывать"))
                             : (key == u8("hide_kobo_images") || key == u8("hide_kobo_text") || key == u8("hide_kobo_dotfiles"))
@@ -3844,7 +3927,10 @@ private:
     bool m_zipPreviewDrag = false;
     bool m_zipPreviewMoved = false;
     QPoint m_zipPreviewPress;
-    int m_zipPreviewScroll = 0;
+    BrowserPages m_zipPages;
+    QWidget *m_zipPageBar = nullptr;
+    ChromeButton *m_zipPrev = nullptr, *m_zipNext = nullptr;
+    QLabel *m_zipPageLabel = nullptr;
     QTextEdit    *m_operationInfo = nullptr;
     bool          m_operationInfoTouch = false;
     int           m_operationInfoScrollStart = 0;

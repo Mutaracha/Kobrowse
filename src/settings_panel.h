@@ -57,7 +57,6 @@ static const SetItem SET_ITEMS[] = {
     { "hide_kobo_images",   QT_TRANSLATE_NOOP("KobrowseSettings", "Скрывать изображения"),              S_BOOL, 0, 0, 1, 0 },
     { "hide_kobo_text",     QT_TRANSLATE_NOOP("KobrowseSettings", "Скрывать текстовые файлы редактора"), S_BOOL, 0, 0, 1, 0 },
     { "archive_screenshots", QT_TRANSLATE_NOOP("KobrowseSettings", "Скриншоты кнопкой питания"), S_BOOL, 0, 0, 1, 0 },
-    { "use_native_keyboard", QT_TRANSLATE_NOOP("KobrowseSettings", "Системная клавиатура Kobo"),      S_BOOL, 0, 0, 1, 0 },
     { "keyboard_default_language", QT_TRANSLATE_NOOP("KobrowseSettings", "Язык клавиатуры по умолчанию"), S_KEYBOARD_LANGUAGE, 0, 0, 0, 0 },
     { "hide_kobo_dotfiles", QT_TRANSLATE_NOOP("KobrowseSettings", "Скрывать папки и файлы с точкой"),    S_BOOL, 0, 0, 1, 0 },
     { "ui_language", QT_TRANSLATE_NOOP("KobrowseSettings", "Язык"), S_LANGUAGE, 0, 0, 0, 0 },
@@ -173,6 +172,14 @@ struct SettingsPanel {
         closeSettings->setIconScale(1.5);
         closeSettings->setObjectName(QString::fromUtf8("closeSettings")); closeSettings->setAccessibleName(QCoreApplication::translate("KobrowseSettings", "Закрыть настройки"));
         const int headSize = qMax(48, qRound(72 * metrics.dpi / 300.0));
+        ChromeControl *about = actions.makeClose(m_settings);
+        about->setChromeIcon(I_INFO);
+        about->setObjectName(QStringLiteral("settingsAbout"));
+        about->setAccessibleName(QCoreApplication::translate("KobrowseSettings", "О программе"));
+        about->setFixedSize(headSize, headSize);
+        about->setIconScale(1.5);
+        header->addWidget(about);
+        QObject::connect(about, &QPushButton::clicked, owner, actions.showAbout);
         closeSettings->setFixedSize(headSize, headSize); header->addWidget(closeSettings);
         QObject::connect(closeSettings, &QPushButton::clicked, owner, actions.close);
         v->addLayout(header);
@@ -259,7 +266,6 @@ struct SettingsPanel {
                         : key == QString::fromUtf8("trash_enabled") ? QCoreApplication::translate("KobrowseSettings", "Без корзины удаление необратимо и требует подтверждения.")
                         : key == QString::fromUtf8("archive_screenshots") ? KobrowseUi::screenshotHint()
                         : key == QString::fromUtf8("keyboard_default_language") ? QCoreApplication::translate("KobrowseSettings", "Только для клавиатуры Kobrowse; язык интерфейса не меняется.")
-                        : key == QString::fromUtf8("use_native_keyboard") ? QCoreApplication::translate("KobrowseSettings", "При выключении используется встроенная клавиатура Kobrowse.")
                         : key == QString::fromUtf8("open_books") ? QCoreApplication::translate("KobrowseSettings", "Действует в списке файлов и в поиске.")
                         : key == QString::fromUtf8("hide_kobo_images") ? QCoreApplication::translate("KobrowseSettings", "Исключает изображения из библиотеки Kobo. В Kobrowse они остаются доступны.")
                         : key == QString::fromUtf8("hide_kobo_text") ? QCoreApplication::translate("KobrowseSettings", "Исключает .txt, .log, .md, .json, .ini и .conf из библиотеки Kobo. В Kobrowse они остаются доступны.")
@@ -348,12 +354,7 @@ struct SettingsPanel {
                 clearLogs->setFixedWidth(QFontMetrics(fBtn).width(QCoreApplication::translate("KobrowseSettings", "Очистить журнал")) + 2 * metrics.buttonMargin + 8); actionRow->addStretch(1);
                 QObject::connect(clearLogs, &QPushButton::clicked, owner, actions.clearLogs);
                 items->addLayout(actionRow);
-                QHBoxLayout *aboutRow = new QHBoxLayout();
-                QPushButton *about = actions.makeButton(aboutRow, fBtn, QCoreApplication::translate("KobrowseSettings", "О программе"), rowH, 0);
-                about->setObjectName(QString::fromUtf8("settingsAbout"));
-                aboutRow->addStretch(1);
-                QObject::connect(about, &QPushButton::clicked, owner, actions.showAbout);
-                items->addLayout(aboutRow);
+
             }
             groupLayout->addWidget(body);
             m_groupBlocks[g] = block; m_groupBodies[g] = body;

@@ -5,7 +5,7 @@ index f5ad4b6..fb7ecc9 100644
 @@ -502,7 +502,14 @@ static bool nm_config_parse__line_experimental(const char *type, char **line, nm
      if (!ex_out->key)
          NM_ERR_RET(true, "field 2: expected key, got end of line");
-
+ 
 -    ex_out->val = strtrim(strsep(line, ":"));
 +    // A direct tab action uses the same action:argument tail as menu_item.
 +    // Preserve embedded colons only for these keys; legacy options are unchanged.
@@ -17,15 +17,23 @@ index f5ad4b6..fb7ecc9 100644
 +    ex_out->val = strtrim(direct_action ? *line : strsep(line, ":"));
      if (!ex_out->val)
          NM_ERR_RET(true, "field 2: expected val, got end of line");
-
+ 
 diff --git a/src/nickelmenu.cc b/src/nickelmenu.cc
-index 470e263..0b13537 100644
+index 470e263..904a9fd 100644
 --- a/src/nickelmenu.cc
 +++ b/src/nickelmenu.cc
-@@ -317,6 +317,87 @@ static void main_nav_button_configure(MainNavButton *btn, const char *label, con
+@@ -1,6 +1,7 @@
+ #include <QAction>
+ #include <QCoreApplication>
+ #include <QFile>
++#include <QLabel>
+ #include <QGraphicsOpacityEffect>
+ #include <QLayout>
+ #include <QMenu>
+@@ -317,6 +318,87 @@ static void main_nav_button_configure(MainNavButton *btn, const char *label, con
      }
  }
-
+ 
 +// Resolve by exact UTF-8 label in the current main menu; never keep a pointer
 +// across a NickelMenu config reload or guess when labels are duplicated.
 +static nm_menu_item_t *nm_direct_main_item(const QByteArray &label) {
@@ -110,22 +118,67 @@ index 470e263..0b13537 100644
  extern "C" __attribute__((visibility("default"))) void _nm_menu_hook2(MainNavView *_this, QWidget *parent) {
      NM_LOG("MainNavView::MainNavView(%p, %p)", _this, parent);
      MainNavView_MainNavView(_this, parent);
-@@ -335,7 +416,8 @@ extern "C" __attribute__((visibility("default"))) void _nm_menu_hook2(MainNavVie
+@@ -335,7 +417,8 @@ extern "C" __attribute__((visibility("default"))) void _nm_menu_hook2(MainNavVie
      NM_LOG("Default main menu has %d buttons", bl->count());
      for (int i = 0; i < bl->count(); ++i) {
          QWidget *widget = bl->itemAt(i)->widget();
 -        NM_LOG("Main menu button %d = %s", i, widget ->objectName().toUtf8().constData());
 +        if (!widget) continue;
 +        NM_LOG("Main menu button %d = %s", i, widget->objectName().toUtf8().constData());
-
+ 
          MainNavButton *btn = qobject_cast<MainNavButton*>(widget);
          if (!btn) {
-@@ -360,6 +442,8 @@ extern "C" __attribute__((visibility("default"))) void _nm_menu_hook2(MainNavVie
+@@ -360,6 +443,8 @@ extern "C" __attribute__((visibility("default"))) void _nm_menu_hook2(MainNavVie
          }
      }
-
+ 
 +    nm_add_direct_tabs(_this, bl);
 +
      const char *enabled = nm_global_config_experimental("menu_main_15505_enabled");
      if (enabled && strcmp("0", enabled) == 0) {
          NM_LOG("Main menu NickelMenu button disabled");
+@@ -421,6 +506,7 @@ extern "C" __attribute__((visibility("default"))) void _nm_menu_hook2(MainNavVie
+ 
+         NickelTouchMenu_NickelTouchMenu(menu, nullptr, 3);
+ 
++        int compactWidth = 0;
+         for (size_t i = 0; i < items_n; i++) {
+             nm_menu_item_t *it = items[i];
+             if (it->loc != NM_MENU_LOCATION(main))
+@@ -432,7 +518,7 @@ extern "C" __attribute__((visibility("default"))) void _nm_menu_hook2(MainNavVie
+             // (also see _ZN28AbstractNickelMenuController18createMenuTextItemEP5QMenuRK7QStringbbS4_, which seems to do the gestures itself instead of calling registerForTapGestures)
+ 
+             MenuTextItem *mti = reinterpret_cast<MenuTextItem*>(calloc(1, 256)); // about 3x larger than the 15505 size (92)
+-            if (!it) {
++            if (!mti) {
+                 NM_LOG("failed to allocate memory for config item");
+                 menu->deleteLater();
+                 ConfirmationDialogFactory_showOKDialog(QLatin1String("NickelMenu"), QLatin1String("Failed to allocate memory for menu item."));
+@@ -441,6 +527,18 @@ extern "C" __attribute__((visibility("default"))) void _nm_menu_hook2(MainNavVie
+ 
+             MenuTextItem_MenuTextItem(mti, menu, false, true);
+             MenuTextItem_setText(mti, QString::fromUtf8(it->lbl));
++            mti->ensurePolished();
++            const QString label = QString::fromUtf8(it->lbl);
++            QFontMetrics fm = mti->fontMetrics();
++            for (const QLabel *child : mti->findChildren<QLabel *>()) {
++                if (child->text() == label) {
++                    fm = child->fontMetrics();
++                    break;
++                }
++            }
++            // Keep room for Nickel's row insets and the popup border, but do
++            // not let the standard TouchMenu width dominate short labels.
++            compactWidth = qMax(compactWidth, fm.boundingRect(label).width() + 2 * fm.height() + 12);
+             MenuTextItem_registerForTapGestures(mti); // this only makes the MenuTextItem::tapped signal connect so it highlights on tap, doesn't apply to the QAction::triggered below (which needs another GestureReceiver somewhere)
+ 
+             // based on _ZN22AbstractMenuController12createActionEP5QMenuP7QWidgetbbb
+@@ -480,6 +578,8 @@ extern "C" __attribute__((visibility("default"))) void _nm_menu_hook2(MainNavVie
+         QWidget::connect(menu, &QMenu::aboutToHide, menu, &QWidget::deleteLater);
+ 
+         menu->ensurePolished();
++        if (compactWidth > 0 && compactWidth < menu->sizeHint().width())
++            menu->setFixedWidth(compactWidth);
+         menu->popup(btn->mapToGlobal(btn->geometry().topRight() - QPoint(0, menu->sizeHint().height())));
+     });
+ 

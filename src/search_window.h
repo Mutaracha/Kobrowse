@@ -27,7 +27,7 @@
 struct SearchSettings {
     double dpi;
     int gap, messagePx, keyPx, functionPx, longTapMs, swipePx, resultPx;
-    bool nativeKeyboard, keyFontSet, functionFontSet, showHidden;
+    bool keyFontSet, functionFontSet, showHidden;
     QString root, listFont, resultFont;
     ConfirmationMetrics confirmation;
 };
@@ -305,7 +305,15 @@ public:
             m_nativeField->clear();
             m_field->setText(QString());
             setCursorPos(0);
-            if (!m_rename && !isSearchKeyboardVisible()) beginInputProbe();
+            if (!m_rename) {
+                hideRescanMenu();
+                m_list->clear(); m_paths.clear(); m_results.clear();
+                m_hasSearched = false;
+                m_scopeLabel->hide(); m_scopeChoices->show();
+                m_hintBox->show();
+                showMsg(QString());
+                if (!isSearchKeyboardVisible()) beginInputProbe();
+            }
         });
         top->addWidget(m_backspaceBtn);
 
@@ -374,7 +382,7 @@ public:
         hintLay->setContentsMargins(textInset, qMax(10, qRound(18 * uiScale)), textInset, qMax(6, qRound(10 * uiScale)));
         hintLay->setSpacing(0);
         m_hintLabel = new QLabel(
-            QCoreApplication::translate("SearchWindow", "Поиск не учитывает регистр. Нажмите «Поиск» на клавиатуре, чтобы начать."),
+            QCoreApplication::translate("SearchWindow", "Для поиска нажмите клавишу с этим значком. Регистр не учитывается."),
             m_hintBox);
         m_hintLabel->setObjectName(QString::fromUtf8("searchHintLabel"));
         QFont hintFont(face);
@@ -382,6 +390,15 @@ public:
         m_hintLabel->setFont(hintFont);
         m_hintLabel->setStyleSheet(QString::fromUtf8("QLabel#searchHintLabel{color:#505050;background:transparent;}"));
         m_hintLabel->setWordWrap(true);
+        const int hintIconSize = QFontMetrics(hintFont).height();
+        QPixmap hintIcon(hintIconSize, hintIconSize);
+        hintIcon.fill(Qt::transparent);
+        { QPainter painter(&hintIcon); drawIcon(&painter, I_SEARCH, QRectF(0, 0, hintIconSize, hintIconSize), QColor(80, 80, 80)); }
+        auto *hintGlyph = new QLabel(m_hintBox);
+        hintGlyph->setPixmap(hintIcon);
+        hintGlyph->setObjectName(QStringLiteral("searchHintGlyph"));
+        hintLay->setSpacing(qMax(6, qRound(8 * uiScale)));
+        hintLay->addWidget(hintGlyph, 0, Qt::AlignTop);
         hintLay->addWidget(m_hintLabel, 1);
         lay->addWidget(m_hintBox);
 
@@ -690,22 +707,7 @@ private:
         m_keyboardDismissed = false;
         m_dismissGuardActive = false;
         m_touchActive = false;
-        if (m_inputPending || m_systemInput || m_nativeActive) return;
-        const int initialCursor = m_cur;
-        m_nativeField->setText(m_field->text()); m_nativeField->setCursorPosition(initialCursor);
-        m_nativeActive = true;
-        if (m_host.settings().nativeKeyboard && m_nativeKeyboard && m_nativeKeyboard->showKeyboard()) {
-            m_field->hide(); m_nativeField->show(); m_kbBox->hide();
-            m_nativeKeyboard->place(); m_nativeField->setFocus(Qt::OtherFocusReason);
-            return;
-        }
-        m_nativeActive = false;
-        if (!m_host.settings().nativeKeyboard || !QGuiApplication::inputMethod() || m_inputMethodUnavailable) { useFallbackInput(); return; }
-        m_inputPending = true;
-        m_nativeField->setText(m_field->text()); m_nativeField->setCursorPosition(initialCursor);
-        m_field->hide(); m_nativeField->show(); m_nativeField->setFocus(Qt::OtherFocusReason);
-        m_inputTimer.start(); QGuiApplication::inputMethod()->show();
-        updateSystemInput();
+        useFallbackInput();
     }
     void updateSystemInput() {
         QInputMethod *im = QGuiApplication::inputMethod();

@@ -226,15 +226,22 @@ public:
     }
     void setChromeIcon(Icon icon) { if (m_icon != icon) { m_icon = icon; update(); } }
     void setIconScale(qreal scale) { m_iconScale = scale; update(); }
+    void setFunctionKeyStyle() { m_functionKey = true; update(); }
     void setLargePlainIcon(bool value) { m_largePlainIcon = value; update(); }
 protected:
     void paintEvent(QPaintEvent *) override {
         const ChromeStyle style = m_style();
         QPainter p(this);
         const bool pressed = isEnabled() && (isDown() || isChecked()) && !m_largePlainIcon;
-        const QColor ink = pressed ? QColor(Qt::white) : (isEnabled() ? QColor(Qt::black) : QColor(165, 165, 165));
-        if (pressed) p.fillRect(rect(), Qt::black);
-        if (m_framed) {
+        const QColor ink = m_functionKey ? (isEnabled() ? QColor(Qt::white) : QColor(115, 115, 115))
+            : pressed ? QColor(Qt::white) : (isEnabled() ? QColor(Qt::black) : QColor(165, 165, 165));
+        if (m_functionKey) {
+            p.setRenderHint(QPainter::Antialiasing, true);
+            p.setPen(Qt::NoPen);
+            p.setBrush(!isEnabled() ? QColor(220, 220, 220) : isChecked() ? QColor(Qt::black) : QColor(85, 85, 85));
+            p.drawRoundedRect(rect(), 8, 8);
+        } else if (pressed) p.fillRect(rect(), Qt::black);
+        if (m_framed && !m_functionKey) {
             p.setRenderHint(QPainter::Antialiasing, true); p.setPen(QPen(ink, qMax(1.0, style.pen)));
             p.setBrush(pressed ? Qt::black : Qt::white); p.drawRoundedRect(QRectF(rect()).adjusted(2, 2, -2, -2), style.radius, style.radius);
         }
@@ -258,7 +265,7 @@ private:
     QString m_text;
     bool m_framed;
     ChromeStyleProvider m_style;
-    bool m_largePlainIcon = false;
+    bool m_largePlainIcon = false, m_functionKey = false;
     qreal m_iconScale = 1.0;
 };
 
