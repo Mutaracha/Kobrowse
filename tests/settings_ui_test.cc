@@ -933,15 +933,11 @@ class SettingsUiTest {
         require(editor.m_findMatch.isNull() && editor.m_editor->extraSelections().isEmpty(), "missing query clears highlight");
         editor.setEditMode(true);
         editor.toggleNavigation();
-        editor.setNavigationLine(true);
-        editor.m_navigationInput->setText(QStringLiteral("99"));
+        editor.m_navigationInput->setText(QStringLiteral("fixture"));
         editor.submitNavigation();
-        require(editor.m_navigationOpen, "out-of-range line keeps input open");
-        editor.m_navigationInput->setText(QStringLiteral("2"));
-        editor.submitNavigation();
-        require(!editor.m_navigationOpen && editor.m_editor->textCursor().blockNumber() == 1
+        require(editor.m_findMatch.selectedText() == "fixture" && editor.m_editor->textCursor().blockNumber() == 1
                 && editor.m_editor->toPlainText() == doc.text && !editor.m_dirty,
-                "go to line places insertion cursor without changing the document");
+                "finding text in edit mode moves to the match without changing the document");
     }
 
     static void testTextEditorAndCreateTextFile() {
@@ -1384,7 +1380,8 @@ class SettingsUiTest {
         require(browser->m_workOverlay->isVisible() && browser->m_workCancel->isEnabled() && !g_editor,
                 "large text shows a cancellable opening card before preparing the editor");
         QApplication::processEvents();
-        require(browser->m_pendingTextEditor && browser->m_pendingTextEditor->m_editor->layoutPasses() == 0,
+        require(browser->m_pendingTextEditor && browser->m_pendingTextEditor->m_editor->layoutPasses() == 0
+                && browser->m_pendingTextEditor->m_editor->document()->isEmpty(),
                 "large open yields before finishing the first pagination pass");
         browser->m_workCancel->click();
         for (int i = 0; i < 4; ++i) QApplication::processEvents();
@@ -3248,6 +3245,8 @@ class SettingsUiTest {
         w.onItem(&item);
         finishWork(w);
         require(w.m_confirm->geometry() == w.rect(), "ZIP preview occupies browser window");
+        require(w.findChild<QPushButton *>("zipSelectNone")->x() < w.findChild<QPushButton *>("zipSelectAll")->x(),
+                "ZIP clear-all is on the left and select-all is on the right");
         w.findChild<QPushButton *>("zipSelectNone")->click();
         require(!w.m_confirmYes->isEnabled(), "empty ZIP selection cannot be extracted");
         w.findChild<QPushButton *>("zipSelectAll")->click();
@@ -4016,7 +4015,7 @@ public:
                 && info.contains(QString::fromLatin1(KOBROWSE_BUILD_NUMBER))
                 && info.contains(QString::fromLatin1(KOBROWSE_BUILD_COMMIT))
                 && info.contains(".adds/kobrowse/config.json") && info.contains(".adds/kobrowse/logs/")
-                && info.contains(".adds/kobrowse/crash-reports/kobrowse_errors.log") && !info.contains("/mnt/onboard"),
+                && info.contains(".adds/kobrowse/crash-reports/") && !info.contains("kobrowse_errors.log") && !info.contains("/mnt/onboard"),
                 "About identifies the running build and storage paths");
         yes->click();
         require(!w.m_confirm->isVisible() && w.m_panel.m_settings->isVisible() && w.m_setVals == draftBeforeAbout,

@@ -149,7 +149,9 @@ public:
     qint64 qtLayoutMs() const { return m_qtLayoutMs; }
     qint64 lineScanMs() const { return m_lineScanMs; }
 
-    void rebuildPagination(bool editMode) {
+    int openingSlices() const { return m_openingSlices; }
+
+    void rebuildPagination(bool editMode, int completedWidth = -1) {
         if (m_updatingLayout || m_openingLayout) return;
         m_updatingLayout = true;
         m_editMode = editMode;
@@ -175,13 +177,15 @@ public:
             ++m_layoutPasses;
             QElapsedTimer phase;
             if (m_profilePagination) phase.start();
-            const bool wasBlocked = document()->blockSignals(true);
-            if (qRound(document()->textWidth()) != vpW) document()->setTextWidth(vpW);
-            // Qt 5.2's blockBoundingRect() advances lazy layout by position.
-            // Finish it in one pass instead of repeatedly restarting at the
-            // nearest checkpoint while scanning blocks in document order.
-            document()->documentLayout()->documentSize();
-            document()->blockSignals(wasBlocked);
+            if (completedWidth != vpW || qRound(document()->textWidth()) != vpW) {
+                const bool wasBlocked = document()->blockSignals(true);
+                if (qRound(document()->textWidth()) != vpW) document()->setTextWidth(vpW);
+                // Qt 5.2's blockBoundingRect() advances lazy layout by position.
+                // Finish it in one pass instead of repeatedly restarting at the
+                // nearest checkpoint while scanning blocks in document order.
+                document()->documentLayout()->documentSize();
+                document()->blockSignals(wasBlocked);
+            }
             if (m_profilePagination) m_qtLayoutMs += phase.restart();
             m_viewLines = collectVisualLines();
             if (m_profilePagination) m_lineScanMs += phase.elapsed();
@@ -212,6 +216,8 @@ public:
     void beginOpeningLayout() {
         m_openingLayout = true;
         m_openingWidth = -1;
+        m_openingStride = 2048;
+        m_openingSlices = 0;
         document()->documentLayout()->installEventFilter(this);
     }
 
@@ -227,13 +233,19 @@ public:
         }
         QElapsedTimer phase;
         phase.start();
+        ++m_openingSlices;
         auto *layout = document()->documentLayout();
         while (m_openingBlock.isValid()) {
             // Ask for a later block, not every line, so Qt can reuse checkpoints.
             const int pos = m_openingBlock.position();
-            m_openingBlock = document()->findBlock(qMin(pos + 2048, document()->characterCount() - 1));
+            const qint64 beforeProbe = phase.elapsed();
+            m_openingBlock = document()->findBlock(qMin(pos + m_openingStride, document()->characterCount() - 1));
             layout->blockBoundingRect(m_openingBlock);
             m_openingBlock = m_openingBlock.next();
+            const qint64 probeMs = phase.elapsed() - beforeProbe;
+            // Batch cheap probes, but keep the next probe small on slow layouts.
+            if (probeMs < 4) m_openingStride = qMin(m_openingStride * 2, 8192);
+            else if (probeMs > 12) m_openingStride = qMax(m_openingStride / 2, 1024);
             if (phase.elapsed() >= 20 && m_openingBlock.isValid()) {
                 if (m_profilePagination) m_qtLayoutMs += phase.elapsed();
                 return false;
@@ -242,7 +254,7 @@ public:
         if (m_profilePagination) m_qtLayoutMs += phase.elapsed();
         layout->removeEventFilter(this);
         m_openingLayout = false;
-        rebuildPagination(false);
+        rebuildPagination(false, m_openingWidth);
         return true;
     }
 
@@ -496,7 +508,7 @@ private:
     QTextOption::WrapMode m_cachedWrap = QTextOption::NoWrap;
     bool m_showLineNumbers = true;
     bool m_openingLayout = false;
-    int m_openingWidth = -1;
+    int m_openingWidth = -1, m_openingStride = 2048, m_openingSlices = 0;
     QTextBlock m_openingBlock;
     int m_layoutPasses = 0;
     bool m_editMode = false;

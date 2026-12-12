@@ -1204,7 +1204,7 @@ public:
         m_zipBulk = new QWidget(m_confirm);
         m_zipBulk->setLayout(zipBulk);
         zipBulk->setContentsMargins(0, 0, 0, 0);
-        for (bool checked : {true, false}) {
+        for (bool checked : {false, true}) {
             auto *button = new QPushButton(checked ? QCoreApplication::translate("Browser", "Выделить всё")
                 : QCoreApplication::translate("Browser", "Снять все отметки"), m_zipBulk);
             button->setObjectName(checked ? u8("zipSelectAll") : u8("zipSelectNone"));
@@ -3560,7 +3560,7 @@ private:
             const QString logs = QCoreApplication::translate("KobrowseSettings", "Журналы: %1")
                 .arg(base.relativeFilePath(QFileInfo(u8(KOBROWSE_LOG)).absolutePath()) + QLatin1Char('/'));
             const QString errors = QCoreApplication::translate("KobrowseSettings", "Ошибки: %1")
-                .arg(base.relativeFilePath(u8(KOBROWSE_ERROR_LOG)));
+                .arg(base.relativeFilePath(QFileInfo(u8(KOBROWSE_ERROR_LOG)).absolutePath()) + QLatin1Char('/'));
             m_pendingDelete = ShowAbout;
             showConfirmation((QStringList() << build << QString::fromLatin1(KOBROWSE_BUILD_COMMIT)
                 << QString() << settings << logs << errors).join(QLatin1Char('\n')),

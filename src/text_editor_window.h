@@ -305,6 +305,8 @@ public:
         m_navigationInput = new QLineEdit(m_navigation);
         m_navigationInput->setObjectName(QStringLiteral("textNavigationInput"));
         m_navigationInput->setFont(fBtn);
+        m_navigationInput->setMaxLength(256);
+        m_navigationInput->setPlaceholderText(QCoreApplication::translate("TextEditor", "Найти в тексте"));
         m_navigationInput->setMinimumHeight(navBtnSize);
         m_navigationInput->setAttribute(Qt::WA_InputMethodEnabled, false);
         nav->addWidget(m_navigationInput, 1);
@@ -317,12 +319,10 @@ public:
             nav->addWidget(button);
             return button;
         };
-        m_navigationLine = navButton(QCoreApplication::translate("TextEditor", "Строка"));
         m_navigationPrev = navButton(QString::fromUtf8("↑"));
         m_navigationPrev->setAccessibleName(QCoreApplication::translate("TextEditor", "Предыдущее совпадение"));
         m_navigationNext = navButton(QString::fromUtf8("↓"));
         m_navigationNext->setAccessibleName(QCoreApplication::translate("TextEditor", "Следующее совпадение"));
-        connect(m_navigationLine, &QPushButton::clicked, this, [this]() { setNavigationLine(!m_goToLine); });
         connect(m_navigationPrev, &QPushButton::clicked, this, [this]() { submitNavigation(true); });
         connect(m_navigationNext, &QPushButton::clicked, this, [this]() { submitNavigation(); });
         connect(m_navigationInput, &QLineEdit::returnPressed, this, [this]() { submitNavigation(); });
@@ -433,9 +433,12 @@ public:
         });
 
         m_editor->setReadOnly(true);
-        if (staged) m_editor->beginOpeningLayout();
+        if (staged) {
+            m_prepareOpeningText = true;
+            m_editor->beginOpeningLayout();
+        }
         // Opening directly into edit mode creates only the editable document.
-        if (!m_startInEditMode) refreshDocumentContent(false);
+        if (!m_startInEditMode && !staged) refreshDocumentContent(false);
         updateHeaderAndFooter();
         qApp->installEventFilter(this);
     }
@@ -614,11 +617,18 @@ public:
     }
 
     bool stepOpeningLayout() {
+        if (m_prepareOpeningText) {
+            // Insert large documents only after the covered editor has its
+            // final viewport; avoid starting a layout at constructor width.
+            m_prepareOpeningText = false;
+            layout()->activate();
+            refreshDocumentContent(false);
+        }
         if (!m_editor->stepOpeningLayout()) return false;
         updatePagination();
-        queueProfile(QStringLiteral("opening layout complete: from_open_ms=%1 qt_layout_ms=%2 line_scan_ms=%3")
+        queueProfile(QStringLiteral("opening layout complete: from_open_ms=%1 qt_layout_ms=%2 line_scan_ms=%3 prepare_ms=%4 slices=%5")
             .arg(m_openClock.isValid() ? m_openClock.elapsed() : 0)
-            .arg(m_editor->qtLayoutMs()).arg(m_editor->lineScanMs()));
+            .arg(m_editor->qtLayoutMs()).arg(m_editor->lineScanMs()).arg(m_prepareMs).arg(m_editor->openingSlices()));
         return true;
     }
 
@@ -926,23 +936,6 @@ private:
         m_nextPage->setEnabled(curIdx + 1 < totalPages);
     }
 
-    void setNavigationLine(bool line) {
-        if (m_goToLine != line) {
-            if (!m_goToLine) m_findQuery = m_navigationInput->text();
-            m_goToLine = line;
-            m_navigationInput->setText(line ? QString() : m_findQuery);
-        }
-        m_navigationInput->setMaxLength(line ? 8 : 256);
-        m_navigationInput->setPlaceholderText(line ? QCoreApplication::translate("TextEditor", "Номер строки")
-                                                    : QCoreApplication::translate("TextEditor", "Найти в тексте"));
-        m_navigationLine->setText(line ? QCoreApplication::translate("TextEditor", "Поиск")
-                                       : QCoreApplication::translate("TextEditor", "Строка"));
-        m_navigationPrev->setVisible(!line);
-        m_navigationNext->setText(line ? KobrowseUi::pageGo() : QString::fromUtf8("↓"));
-        m_navigationNext->setAccessibleName(line ? KobrowseUi::pageGo() : QCoreApplication::translate("TextEditor", "Следующее совпадение"));
-        m_navigationInput->setFocus(Qt::OtherFocusReason);
-    }
-
     void toggleNavigation() {
         if (m_navigationOpen) { closeTextNavigation(); return; }
         m_selectText->setChecked(false);
@@ -951,8 +944,6 @@ private:
         m_findEdit->setChecked(true);
         updateTextActions();
         m_findMatch = QTextCursor();
-        setNavigationLine(false);
-        m_navigationLine->setVisible(!m_isMarkdown || !m_renderMarkdown || m_editMode);
         m_navigation->show();
         buildFallbackKeyboard();
         m_kbBox->show();
@@ -987,19 +978,6 @@ private:
     void submitNavigation(bool backwards = false) {
         if (!m_navigationOpen) return;
         const QString input = m_navigationInput->text();
-        if (m_goToLine) {
-            bool ok = false;
-            const int line = input.toInt(&ok);
-            const QTextBlock block = ok && line > 0 ? m_editor->document()->findBlockByNumber(line - 1) : QTextBlock();
-            if (!block.isValid()) {
-                showNotice(QCoreApplication::translate("TextEditor", "Введите номер строки от 1 до %1").arg(m_editor->document()->blockCount()));
-                return;
-            }
-            closeTextNavigation();
-            layout()->activate();
-            revealNavigationCursor(QTextCursor(block));
-            return;
-        }
         if (input.isEmpty()) return;
         auto *doc = m_editor->document();
         const auto flags = backwards ? QTextDocument::FindFlags(QTextDocument::FindBackward) : QTextDocument::FindFlags();
@@ -1424,8 +1402,8 @@ private:
     QPushButton *m_findEdit = nullptr, *m_findView = nullptr;
     QWidget *m_navigation = nullptr;
     QLineEdit *m_navigationInput = nullptr;
-    QPushButton *m_navigationLine = nullptr, *m_navigationPrev = nullptr, *m_navigationNext = nullptr;
-    bool m_navigationOpen = false, m_goToLine = false;
+    QPushButton *m_navigationPrev = nullptr, *m_navigationNext = nullptr;
+    bool m_navigationOpen = false, m_prepareOpeningText = false;
     QTextCursor m_findMatch;
     QString m_findQuery;
     QWidget *m_textActions = nullptr;

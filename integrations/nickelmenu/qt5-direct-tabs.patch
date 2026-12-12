@@ -19,18 +19,21 @@ index f5ad4b6..fb7ecc9 100644
          NM_ERR_RET(true, "field 2: expected val, got end of line");
  
 diff --git a/src/nickelmenu.cc b/src/nickelmenu.cc
-index 470e263..904a9fd 100644
+index 470e263..724292a 100644
 --- a/src/nickelmenu.cc
 +++ b/src/nickelmenu.cc
-@@ -1,6 +1,7 @@
+@@ -1,6 +1,10 @@
  #include <QAction>
++#include <QApplication>
++#include <QDesktopWidget>
++#include <QFrame>
  #include <QCoreApplication>
  #include <QFile>
 +#include <QLabel>
  #include <QGraphicsOpacityEffect>
  #include <QLayout>
  #include <QMenu>
-@@ -317,6 +318,87 @@ static void main_nav_button_configure(MainNavButton *btn, const char *label, con
+@@ -317,6 +321,87 @@ static void main_nav_button_configure(MainNavButton *btn, const char *label, con
      }
  }
  
@@ -118,7 +121,7 @@ index 470e263..904a9fd 100644
  extern "C" __attribute__((visibility("default"))) void _nm_menu_hook2(MainNavView *_this, QWidget *parent) {
      NM_LOG("MainNavView::MainNavView(%p, %p)", _this, parent);
      MainNavView_MainNavView(_this, parent);
-@@ -335,7 +417,8 @@ extern "C" __attribute__((visibility("default"))) void _nm_menu_hook2(MainNavVie
+@@ -335,7 +420,8 @@ extern "C" __attribute__((visibility("default"))) void _nm_menu_hook2(MainNavVie
      NM_LOG("Default main menu has %d buttons", bl->count());
      for (int i = 0; i < bl->count(); ++i) {
          QWidget *widget = bl->itemAt(i)->widget();
@@ -128,7 +131,7 @@ index 470e263..904a9fd 100644
  
          MainNavButton *btn = qobject_cast<MainNavButton*>(widget);
          if (!btn) {
-@@ -360,6 +443,8 @@ extern "C" __attribute__((visibility("default"))) void _nm_menu_hook2(MainNavVie
+@@ -360,6 +446,8 @@ extern "C" __attribute__((visibility("default"))) void _nm_menu_hook2(MainNavVie
          }
      }
  
@@ -137,7 +140,7 @@ index 470e263..904a9fd 100644
      const char *enabled = nm_global_config_experimental("menu_main_15505_enabled");
      if (enabled && strcmp("0", enabled) == 0) {
          NM_LOG("Main menu NickelMenu button disabled");
-@@ -421,6 +506,7 @@ extern "C" __attribute__((visibility("default"))) void _nm_menu_hook2(MainNavVie
+@@ -421,6 +509,7 @@ extern "C" __attribute__((visibility("default"))) void _nm_menu_hook2(MainNavVie
  
          NickelTouchMenu_NickelTouchMenu(menu, nullptr, 3);
  
@@ -145,7 +148,7 @@ index 470e263..904a9fd 100644
          for (size_t i = 0; i < items_n; i++) {
              nm_menu_item_t *it = items[i];
              if (it->loc != NM_MENU_LOCATION(main))
-@@ -432,7 +518,7 @@ extern "C" __attribute__((visibility("default"))) void _nm_menu_hook2(MainNavVie
+@@ -432,7 +521,7 @@ extern "C" __attribute__((visibility("default"))) void _nm_menu_hook2(MainNavVie
              // (also see _ZN28AbstractNickelMenuController18createMenuTextItemEP5QMenuRK7QStringbbS4_, which seems to do the gestures itself instead of calling registerForTapGestures)
  
              MenuTextItem *mti = reinterpret_cast<MenuTextItem*>(calloc(1, 256)); // about 3x larger than the 15505 size (92)
@@ -154,7 +157,7 @@ index 470e263..904a9fd 100644
                  NM_LOG("failed to allocate memory for config item");
                  menu->deleteLater();
                  ConfirmationDialogFactory_showOKDialog(QLatin1String("NickelMenu"), QLatin1String("Failed to allocate memory for menu item."));
-@@ -441,6 +527,18 @@ extern "C" __attribute__((visibility("default"))) void _nm_menu_hook2(MainNavVie
+@@ -441,6 +530,18 @@ extern "C" __attribute__((visibility("default"))) void _nm_menu_hook2(MainNavVie
  
              MenuTextItem_MenuTextItem(mti, menu, false, true);
              MenuTextItem_setText(mti, QString::fromUtf8(it->lbl));
@@ -173,12 +176,31 @@ index 470e263..904a9fd 100644
              MenuTextItem_registerForTapGestures(mti); // this only makes the MenuTextItem::tapped signal connect so it highlights on tap, doesn't apply to the QAction::triggered below (which needs another GestureReceiver somewhere)
  
              // based on _ZN22AbstractMenuController12createActionEP5QMenuP7QWidgetbbb
-@@ -480,6 +578,8 @@ extern "C" __attribute__((visibility("default"))) void _nm_menu_hook2(MainNavVie
+@@ -480,7 +581,26 @@ extern "C" __attribute__((visibility("default"))) void _nm_menu_hook2(MainNavVie
          QWidget::connect(menu, &QMenu::aboutToHide, menu, &QWidget::deleteLater);
  
          menu->ensurePolished();
-+        if (compactWidth > 0 && compactWidth < menu->sizeHint().width())
-+            menu->setFixedWidth(compactWidth);
-         menu->popup(btn->mapToGlobal(btn->geometry().topRight() - QPoint(0, menu->sizeHint().height())));
+-        menu->popup(btn->mapToGlobal(btn->geometry().topRight() - QPoint(0, menu->sizeHint().height())));
++        const QRect screen = QApplication::desktop()->availableGeometry(btn);
++        const QPoint anchor = btn->mapToGlobal(QPoint(btn->width(), 0));
++        const int inset = 6;
++        const int availableW = qMax(1, screen.width() - 2 * inset);
++        const QSize nativeSize = menu->sizeHint();
++        const int width = qMin(availableW, compactWidth > 0 ? qMin(compactWidth, nativeSize.width()) : nativeSize.width());
++        menu->setFixedWidth(width);
++        const int height = menu->sizeHint().height();
++        const int x = qBound(screen.left() + inset, anchor.x() - width, screen.left() + inset + availableW - width);
++        const int y = qMax(screen.top() + inset, anchor.y() - height - inset);
++        menu->popup(QPoint(x, y));
++
++        // Draw inside the actual popup bounds rather than depending on the
++        // native decoration, which assumes Nickel's original menu geometry.
++        auto *border = new QFrame(menu);
++        border->setAttribute(Qt::WA_TransparentForMouseEvents);
++        border->setStyleSheet(QStringLiteral("QFrame{background:transparent;border:2px solid black;}"));
++        border->setGeometry(menu->rect());
++        border->show();
++        border->raise();
      });
  
+     bl->addWidget(btn, 1);
