@@ -177,12 +177,12 @@ index 470e263..724292a 100644
              MenuTextItem_registerForTapGestures(mti); // this only makes the MenuTextItem::tapped signal connect so it highlights on tap, doesn't apply to the QAction::triggered below (which needs another GestureReceiver somewhere)
  
              // based on _ZN22AbstractMenuController12createActionEP5QMenuP7QWidgetbbb
-@@ -480,7 +582,29 @@ extern "C" __attribute__((visibility("default"))) void _nm_menu_hook2(MainNavVie
+@@ -480,7 +582,33 @@ extern "C" __attribute__((visibility("default"))) void _nm_menu_hook2(MainNavVie
          QWidget::connect(menu, &QMenu::aboutToHide, menu, &QWidget::deleteLater);
  
          menu->ensurePolished();
 -        menu->popup(btn->mapToGlobal(btn->geometry().topRight() - QPoint(0, menu->sizeHint().height())));
-+        const QRect screen = QApplication::desktop()->availableGeometry(btn);
++        const QRect screen = QApplication::desktop()->screenGeometry(btn);
 +        const int anchorY = btn->mapToGlobal(QPoint(0, 0)).y();
 +        const int inset = 6;
 +        const int availableW = qMax(1, screen.width() - 2 * inset);
@@ -193,6 +193,10 @@ index 470e263..724292a 100644
 +        const int x = screen.right() + 1 - inset - width;
 +        const int y = qMax(screen.top() + inset, anchorY - height - inset);
 +        menu->popup(QPoint(x, y));
++        // QMenu::popup applies the platform style's edge margins. Override
++        // the resulting horizontal position using the actual popup width.
++        menu->move(screen.right() + 1 - inset - menu->width(),
++                   menu->pos().y());
 +
 +        // Cover only the outer strip, including Nickel's inset frame.
 +        // Leave the rows and their separators visible and interactive.
