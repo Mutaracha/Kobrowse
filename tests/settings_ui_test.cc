@@ -3676,9 +3676,9 @@ public:
         QFile privateLog(QString::fromUtf8(KOBROWSE_LOG));
         require(privateLog.open(QIODevice::ReadOnly), "read privacy log fixture");
         const QByteArray logData = privateLog.readAll(); privateLog.close();
-        require(logData.contains("nickel-keyboard: API symbols missing")
+        require(!logData.contains("nickel-keyboard: API symbols missing")
                 && !logData.contains("private-input-marker") && !logData.contains("private-query-marker"),
-                "keyboard API diagnostics reach the general log without typed input or queries");
+                "built-in keyboard does not probe Nickel or log typed input or queries");
         input->m_field->setText(QString::fromUtf8("Тест"));
         input->submitInput(); input->submitInput();
         require(submits == 1 && input->isVisible(), "duplicate submit in one event is suppressed");
