@@ -1,8 +1,140 @@
+diff --git a/src/action.h b/src/action.h
+index 731e3b8..3370419 100644
+--- a/src/action.h
++++ b/src/action.h
+@@ -4,6 +4,10 @@
+ extern "C" {
+ #endif
+ 
++// Use the Kobo UI language; do not install a translator into Nickel.
++int nm_wants_russian(void);
++#define NM_LOCALIZED(en, ru) (nm_wants_russian() ? (ru) : (en))
++
+ typedef enum {
+     NM_ACTION_RESULT_TYPE_SILENT = 0,
+     NM_ACTION_RESULT_TYPE_MSG    = 1,
+diff --git a/src/action_c.c b/src/action_c.c
+index 9c4c4cf..be932ee 100644
+--- a/src/action_c.c
++++ b/src/action_c.c
+@@ -62,12 +62,12 @@ NM_ACTION_(uninstall) {
+         NM_LOG("uninstall: failed to remove library: %s", strerror(errno));
+         NM_LOG("uninstall: falling back to uninstall flag");
+         if (mkdir("/mnt/onboard/.adds", 0755) && errno != EEXIST) // TODO: don't hardcode this
+-            return nm_action_result_msg("failed to create uninstall flag: mkdir .adds: %s", strerror(errno));
++            return nm_action_result_msg(NM_LOCALIZED("failed to create uninstall flag: mkdir .adds: %s", "Не удалось создать метку удаления: mkdir .adds: %s"), strerror(errno));
+         if (mkdir(NM_CONFIG_DIR, 0755) && errno != EEXIST)
+-            return nm_action_result_msg("failed to create uninstall flag: mkdir %s: %s", NM_CONFIG_DIR, strerror(errno));
++            return nm_action_result_msg(NM_LOCALIZED("failed to create uninstall flag: mkdir %s: %s", "Не удалось создать метку удаления: mkdir %s: %s"), NM_CONFIG_DIR, strerror(errno));
+         int fd = open(NM_CONFIG_DIR "/uninstall", O_CREAT|O_WRONLY, 0644);
+         if (fd == -1) {
+-            return nm_action_result_msg("failed to create uninstall flag: open %s/uninstall: %s", NM_CONFIG_DIR, strerror(errno));
++            return nm_action_result_msg(NM_LOCALIZED("failed to create uninstall flag: open %s/uninstall: %s", "Не удалось создать метку удаления: open %s/uninstall: %s"), NM_CONFIG_DIR, strerror(errno));
+         }
+         NM_LOG("uninstall: created uninstall flag");
+         close(fd);
+diff --git a/src/action_cc.cc b/src/action_cc.cc
+index 034ff7d..9782403 100644
+--- a/src/action_cc.cc
++++ b/src/action_cc.cc
+@@ -1,6 +1,7 @@
+ #include <QApplication>
+ #include <QProcess>
+ #include <QScreen>
++#include <QSettings>
+ #include <QShowEvent>
+ #include <QString>
+ #include <QStringList>
+@@ -22,6 +23,18 @@
+ #include <unistd.h>
+ 
+ #include "action.h"
++
++extern "C" int nm_wants_russian(void) {
++    const int savedErrno = errno;
++    QString locale;
++    {
++        const QSettings settings(QStringLiteral("/mnt/onboard/.kobo/Kobo/Kobo eReader.conf"), QSettings::IniFormat);
++        locale = settings.value(QStringLiteral("ApplicationPreferences/CurrentLocale")).toString().trimmed().toLower();
++        if (settings.status() != QSettings::NoError) locale.clear();
++    }
++    errno = savedErrno;
++    return locale == QLatin1String("ru") || locale == QLatin1String("ru_ru") || locale == QLatin1String("ru-ru");
++}
+ #include "util.h"
+ 
+ // A note about Nickel dlsyms:
+@@ -449,7 +462,9 @@ NM_ACTION_(nickel_setting) {
+     Settings_SettingsD(settings);
+ 
+     return (strcmp(arg2, "invert") && strcmp(arg2, "dark_mode")) // invert and dark mode are obvious
+-        ? nm_action_result_toast("%s %s", v ? "disabled" : "enabled", arg2)
++        ? (nm_wants_russian()
++            ? nm_action_result_toast(v ? "Настройка выключена: %s" : "Настройка включена: %s", arg2)
++            : nm_action_result_toast("%s %s", v ? "disabled" : "enabled", arg2))
+         : nm_action_result_silent();
+ }
+ 
+@@ -615,14 +630,14 @@ NM_ACTION_(power) {
+             NM_ACT_XSYM(N3PowerWorkflowManager_powerOff, "_ZN22N3PowerWorkflowManager8powerOffEb", "could not dlsym N3PowerWorkflowManager::powerOff");
+ 
+             N3PowerWorkflowManager_powerOff(pwm, false);
+-            return nm_action_result_toast("Shutting down...");
++            return nm_action_result_silent();
+         } else if (!strcmp(arg, "reboot")) {
+             //libnickel 4.13.12638 * _ZN22N3PowerWorkflowManager6rebootEv
+             void (*N3PowerWorkflowManager_reboot)(N3PowerWorkflowManager*);
+             NM_ACT_XSYM(N3PowerWorkflowManager_reboot, "_ZN22N3PowerWorkflowManager6rebootEv", "could not dlsym N3PowerWorkflowManager::reboot");
+ 
+             N3PowerWorkflowManager_reboot(pwm);
+-            return nm_action_result_toast("Rebooting...");
++            return nm_action_result_toast(NM_LOCALIZED("Rebooting...", "Перезагрузка…"));
+         } else if (!strcmp(arg, "sleep")) {
+             //libnickel 4.13.12638 * _ZN22N3PowerWorkflowManager12requestSleepEv
+             void (*N3PowerWorkflowManager_requestSleep)(N3PowerWorkflowManager*);
+@@ -866,7 +881,7 @@ NM_ACTION_(cmd_spawn) {
+     NM_CHECK(nullptr, ok, "could not start process");
+     return quiet
+         ? nm_action_result_silent()
+-        : nm_action_result_toast("Successfully started process with PID %lu.", (unsigned long)(pid));
++        : nm_action_result_toast(NM_LOCALIZED("Successfully started process with PID %lu.", "Процесс запущен (PID %lu)."), (unsigned long)(pid));
+ }
+ 
+ NM_ACTION_(cmd_output) {
+@@ -981,7 +996,9 @@ NM_ACTION_(nickel_bluetooth) {
+ 
+      switch (action) {
+         case CHECK:
+-            return nm_action_result_toast("Bluetooth is %s.", isUp ? "on" : "off");
++            return nm_wants_russian()
++                ? nm_action_result_toast("%s", isUp ? "Bluetooth включён." : "Bluetooth выключен.")
++                : nm_action_result_toast("Bluetooth is %s.", isUp ? "on" : "off");
+         case ENABLE:
+             if (BluetoothManager_on) {
+                 BluetoothManager_on(btm);
+@@ -989,14 +1006,14 @@ NM_ACTION_(nickel_bluetooth) {
+                 BluetoothManager_onLegacy(btm);
+             }
+             BluetoothManager_scan(btm);
+-            return nm_action_result_toast("Bluetooth turned on.");
++            return nm_action_result_toast(NM_LOCALIZED("Bluetooth turned on.", "Bluetooth включён."));
+         case DISABLE:
+             BluetoothManager_stopScan(btm);
+             BluetoothManager_off(btm);
+-            return nm_action_result_toast("Bluetooth turned off.");
++            return nm_action_result_toast(NM_LOCALIZED("Bluetooth turned off.", "Bluetooth выключен."));
+         case SCAN:
+             BluetoothManager_scan(btm);
+-            return nm_action_result_toast("Bluetooth scan initiated.");
++            return nm_action_result_toast(NM_LOCALIZED("Bluetooth scan initiated.", "Начат поиск устройств Bluetooth."));
+         default:
+             NM_ERR_RET(nullptr, "unknown nickel_bluetooth action '%s'", arg);
+             break;
 diff --git a/src/config.c b/src/config.c
-index f5ad4b6..fb7ecc9 100644
+index f5ad4b6..c0c33db 100644
 --- a/src/config.c
 +++ b/src/config.c
-@@ -502,7 +503,14 @@ static bool nm_config_parse__line_experimental(const char *type, char **line, nm
+@@ -502,7 +502,14 @@ static bool nm_config_parse__line_experimental(const char *type, char **line, nm
      if (!ex_out->key)
          NM_ERR_RET(true, "field 2: expected key, got end of line");
  
@@ -18,8 +150,17 @@ index f5ad4b6..fb7ecc9 100644
      if (!ex_out->val)
          NM_ERR_RET(true, "field 2: expected val, got end of line");
  
+@@ -896,7 +903,7 @@ static void nm_global_config_replace(nm_config_t *cfg, const char *err) {
+         nm_global_menu_config_items    = calloc(nm_global_menu_config_n, sizeof(nm_menu_item_t*));
+         nm_global_menu_config_items[0] = calloc(1, sizeof(nm_menu_item_t));
+         nm_global_menu_config_items[0]->loc = NM_MENU_LOCATION(main);
+-        nm_global_menu_config_items[0]->lbl = strdup("Config Error");
++        nm_global_menu_config_items[0]->lbl = strdup(NM_LOCALIZED("Config Error", "Ошибка конфигурации"));
+         nm_global_menu_config_items[0]->action = calloc(1, sizeof(nm_menu_action_t));
+         nm_global_menu_config_items[0]->action->arg = strdup(err);
+         nm_global_menu_config_items[0]->action->act = NM_ACTION(dbg_msg);
 diff --git a/src/nickelmenu.cc b/src/nickelmenu.cc
-index 470e263..724292a 100644
+index 470e263..f05f00e 100644
 --- a/src/nickelmenu.cc
 +++ b/src/nickelmenu.cc
 @@ -1,6 +1,11 @@
@@ -141,7 +282,31 @@ index 470e263..724292a 100644
      const char *enabled = nm_global_config_experimental("menu_main_15505_enabled");
      if (enabled && strcmp("0", enabled) == 0) {
          NM_LOG("Main menu NickelMenu button disabled");
-@@ -421,6 +510,7 @@ extern "C" __attribute__((visibility("default"))) void _nm_menu_hook2(MainNavVie
+@@ -393,7 +482,7 @@ extern "C" __attribute__((visibility("default"))) void _nm_menu_hook2(MainNavVie
+     QWidget::connect(sh, &QPushButton::pressed, [btn] {
+         if (!NickelTouchMenu_NickelTouchMenu || !MenuTextItem_MenuTextItem || !MenuTextItem_setText || !MenuTextItem_registerForTapGestures) {
+             NM_LOG("could not find required NickelTouchMenu and MenuTextItem symbols for generating menu");
+-            ConfirmationDialogFactory_showOKDialog(QLatin1String("NickelMenu"), QLatin1String("Could not find required NickelTouchMenu and MenuTextItem symbols for generating menu (this is a bug)."));
++            ConfirmationDialogFactory_showOKDialog(QLatin1String("NickelMenu"), QString::fromUtf8(NM_LOCALIZED("Could not find required NickelTouchMenu and MenuTextItem symbols for generating menu (this is a bug).", "Не удалось найти необходимые компоненты NickelTouchMenu и MenuTextItem для создания меню (ошибка NickelMenu).")));
+             return;
+         }
+ 
+@@ -408,19 +497,20 @@ extern "C" __attribute__((visibility("default"))) void _nm_menu_hook2(MainNavVie
+ 
+         if (!items) {
+             NM_LOG("failed to get menu items");
+-            ConfirmationDialogFactory_showOKDialog(QLatin1String("NickelMenu"), QLatin1String("Failed to get menu items (this might be a bug)."));
++            ConfirmationDialogFactory_showOKDialog(QLatin1String("NickelMenu"), QString::fromUtf8(NM_LOCALIZED("Failed to get menu items (this might be a bug).", "Не удалось получить пункты меню (возможна ошибка NickelMenu).")));
+             return;
+         }
+ 
+         NickelTouchMenu *menu = reinterpret_cast<NickelTouchMenu*>(calloc(1, 512)); // about 3x larger than the largest menu I've seen in 15505 (most inherit from NickelTouchMenu) to be on the safe side
+         if (!menu) {
+             NM_LOG("failed to allocate memory for menu");
+-            ConfirmationDialogFactory_showOKDialog(QLatin1String("NickelMenu"), QLatin1String("Failed to allocate memory for menu."));
++            ConfirmationDialogFactory_showOKDialog(QLatin1String("NickelMenu"), QString::fromUtf8(NM_LOCALIZED("Failed to allocate memory for menu.", "Не удалось выделить память для меню.")));
+             return;
+         }
  
          NickelTouchMenu_NickelTouchMenu(menu, nullptr, 3);
  
@@ -149,7 +314,7 @@ index 470e263..724292a 100644
          for (size_t i = 0; i < items_n; i++) {
              nm_menu_item_t *it = items[i];
              if (it->loc != NM_MENU_LOCATION(main))
-@@ -432,7 +522,7 @@ extern "C" __attribute__((visibility("default"))) void _nm_menu_hook2(MainNavVie
+@@ -432,15 +522,27 @@ extern "C" __attribute__((visibility("default"))) void _nm_menu_hook2(MainNavVie
              // (also see _ZN28AbstractNickelMenuController18createMenuTextItemEP5QMenuRK7QStringbbS4_, which seems to do the gestures itself instead of calling registerForTapGestures)
  
              MenuTextItem *mti = reinterpret_cast<MenuTextItem*>(calloc(1, 256)); // about 3x larger than the 15505 size (92)
@@ -157,8 +322,10 @@ index 470e263..724292a 100644
 +            if (!mti) {
                  NM_LOG("failed to allocate memory for config item");
                  menu->deleteLater();
-                 ConfirmationDialogFactory_showOKDialog(QLatin1String("NickelMenu"), QLatin1String("Failed to allocate memory for menu item."));
-@@ -441,6 +531,18 @@ extern "C" __attribute__((visibility("default"))) void _nm_menu_hook2(MainNavVie
+-                ConfirmationDialogFactory_showOKDialog(QLatin1String("NickelMenu"), QLatin1String("Failed to allocate memory for menu item."));
++                ConfirmationDialogFactory_showOKDialog(QLatin1String("NickelMenu"), QString::fromUtf8(NM_LOCALIZED("Failed to allocate memory for menu item.", "Не удалось выделить память для пункта меню.")));
+                 return;
+             }
  
              MenuTextItem_MenuTextItem(mti, menu, false, true);
              MenuTextItem_setText(mti, QString::fromUtf8(it->lbl));
@@ -177,6 +344,15 @@ index 470e263..724292a 100644
              MenuTextItem_registerForTapGestures(mti); // this only makes the MenuTextItem::tapped signal connect so it highlights on tap, doesn't apply to the QAction::triggered below (which needs another GestureReceiver somewhere)
  
              // based on _ZN22AbstractMenuController12createActionEP5QMenuP7QWidgetbbb
+@@ -462,7 +564,7 @@ extern "C" __attribute__((visibility("default"))) void _nm_menu_hook2(MainNavVie
+             if (!QWidget::connect(mti, SIGNAL(tapped(bool)), ac, SIGNAL(triggered()))) {
+                 NM_LOG("could not handle touch events for menu item (connection of SIGNAL(tapped(bool)) on MenuTextItem to SIGNAL(triggered()) on QWidgetAction failed)");
+                 menu->deleteLater();
+-                ConfirmationDialogFactory_showOKDialog(QLatin1String("NickelMenu"), QLatin1String("Could not attach touch event handlers to menu item (this is a bug)."));
++                ConfirmationDialogFactory_showOKDialog(QLatin1String("NickelMenu"), QString::fromUtf8(NM_LOCALIZED("Could not attach touch event handlers to menu item (this is a bug).", "Не удалось подключить обработчики касаний для пункта меню (ошибка NickelMenu).")));
+                 return;
+             }
+ 
 @@ -480,7 +582,33 @@ extern "C" __attribute__((visibility("default"))) void _nm_menu_hook2(MainNavVie
          QWidget::connect(menu, &QMenu::aboutToHide, menu, &QWidget::deleteLater);
  
@@ -212,16 +388,21 @@ index 470e263..724292a 100644
      });
  
      bl->addWidget(btn, 1);
-diff --git a/src/action_cc.cc b/src/action_cc.cc
-index 034ff7d..5bfd32b 100644
---- a/src/action_cc.cc
-+++ b/src/action_cc.cc
-@@ -615,7 +615,7 @@ NM_ACTION_(power) {
-             NM_ACT_XSYM(N3PowerWorkflowManager_powerOff, "_ZN22N3PowerWorkflowManager8powerOffEb", "could not dlsym N3PowerWorkflowManager::powerOff");
+@@ -602,7 +730,7 @@ extern "C" __attribute__((visibility("default"))) void _nm_menu_hook3(SelectionM
+     // don't list the search in book one (for parental controls) here so we don't mask bugs in this logic
+     if (!SelectionMenuView_addMenuItem || !SelectionMenuController_lookupWikipedia || !(SelectionMenuController_lookupWeb || (SelectionMenuController_lookupGoogle && SelectionMenuController_lookupBaidu))) {
+         NM_LOG("could not find required SelectionMenuView and SelectionMenuController symbols for adding selection menu items");
+-        ConfirmationDialogFactory_showOKDialog(QLatin1String("NickelMenu"), QLatin1String("Could not find required SelectionMenuView and SelectionMenuController symbols for adding selection menu items (this is a bug)."));
++        ConfirmationDialogFactory_showOKDialog(QLatin1String("NickelMenu"), QString::fromUtf8(NM_LOCALIZED("Could not find required SelectionMenuView and SelectionMenuController symbols for adding selection menu items (this is a bug).", "Не удалось найти необходимые компоненты SelectionMenuView и SelectionMenuController для добавления пунктов меню выделения (ошибка NickelMenu).")));
+         return;
+     }
  
-             N3PowerWorkflowManager_powerOff(pwm, false);
--            return nm_action_result_toast("Shutting down...");
-+            return nm_action_result_silent();
-         } else if (!strcmp(arg, "reboot")) {
-             //libnickel 4.13.12638 * _ZN22N3PowerWorkflowManager6rebootEv
-             void (*N3PowerWorkflowManager_reboot)(N3PowerWorkflowManager*);
+@@ -634,7 +762,7 @@ extern "C" __attribute__((visibility("default"))) void _nm_menu_hook3(SelectionM
+ 
+     if (!items) {
+         NM_LOG("failed to get menu items");
+-        ConfirmationDialogFactory_showOKDialog(QLatin1String("NickelMenu"), QLatin1String("Failed to get menu items (this might be a bug)."));
++        ConfirmationDialogFactory_showOKDialog(QLatin1String("NickelMenu"), QString::fromUtf8(NM_LOCALIZED("Failed to get menu items (this might be a bug).", "Не удалось получить пункты меню (возможна ошибка NickelMenu).")));
+         return;
+     }
+ 
