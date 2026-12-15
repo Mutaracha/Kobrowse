@@ -1,6 +1,6 @@
 # Экранные сообщения NickelMenu Qt 5
 
-Перевод включается только при `ApplicationPreferences/CurrentLocale` со значением `ru`, `ru_RU` или `ru-RU` в `.kobo/Kobo/Kobo eReader.conf` (регистр и крайние пробелы не учитываются). В остальных случаях остаются исходные английские строки. Основа — `fork-v1.1` с патчами Kobrowse.
+Перевод включается только при `ApplicationPreferences/CurrentLocale` со значением `ru`, `ru_RU` или `ru-RU` в `.kobo/Kobo/Kobo eReader.conf` (регистр и крайние пробелы не учитываются). В остальных случаях остаются исходные английские строки. Основа — `pgaskin/NickelMenu v0.6.0` с патчами Kobrowse.
 
 | Исходник | Русский перевод / решение |
 |---|---|

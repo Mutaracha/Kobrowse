@@ -3,24 +3,26 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 root=$PWD
-upstream=327be341784c363a5154c4969316a84d3a393032
+release=v0.6.0
+upstream=15a95f7e6aa32b053094b062a4157245aecb4cba
 sdk=ghcr.io/nicoverbruggen/kobuild@sha256:c5c2c0e4f1ebd5268ea631c89354976ef090fc571e162c294644677c5aedad05
 mkdir -p build
 work=$(mktemp -d "$root/build/nm-qt5.XXXXXX")
 trap 'rm -rf -- "$work"' EXIT
 git -C "$work" init -q
-git -C "$work" fetch -q --depth 1 https://github.com/nicoverbruggen/NickelMenu "$upstream"
+git -C "$work" fetch -q --depth 1 https://github.com/pgaskin/NickelMenu "refs/tags/$release"
 git -C "$work" checkout -q --detach FETCH_HEAD
 [[ $(git -C "$work" rev-parse HEAD) == "$upstream" ]]
 git -C "$work" submodule update --init
 # pgaskin/NickelMenu master: bc799ebe95a413a4857aa97a88e2b16557e6427f.
-# This fix is in fork-v1.2+, but not our Qt 5-only fork-v1.1 base.
-git -C "$work" apply "$root/integrations/nickelmenu/upstream-bc799eb-kfmon.patch" \
-    "$root/integrations/nickelmenu/qt5-direct-tabs.patch"
+# Apply layers separately: the direct-tabs patch builds on the MainNav port.
+for patch in qt5-main-nav-base upstream-bc799eb-kfmon qt5-direct-tabs; do
+    git -C "$work" apply "$root/integrations/nickelmenu/$patch.patch"
+done
 "${CONTAINER_ENGINE:-docker}" run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp \
     -e PKG_CONFIG_LIBDIR=/tc/qt5/sysroot/usr/lib/pkgconfig:/tc/qt5/sysroot/usr/share/pkgconfig \
     -v "$work:/work" -w /work --entrypoint bash "$sdk" -euc \
-    'make -j2 all CFLAGS="-O2 -march=armv7-a -mtune=cortex-a8 -mfpu=neon -mfloat-abi=hard -mthumb -Wno-error=unused-result" CROSS_COMPILE=/tc/qt5/bin/ PKG_CONFIG=pkg-config MOC=/tc/qt5/sysroot/usr/bin/moc VERSION=fork-v1.1-direct-tabs-kfmon && make koboroot CROSS_COMPILE=/tc/qt5/bin/ PKG_CONFIG=pkg-config VERSION=fork-v1.1-direct-tabs-kfmon'
+    'make -j2 all CFLAGS="-O2 -march=armv7-a -mtune=cortex-a8 -mfpu=neon -mfloat-abi=hard -mthumb -Wno-error=unused-result" CROSS_COMPILE=/tc/qt5/bin/ PKG_CONFIG=pkg-config MOC=/tc/qt5/sysroot/usr/bin/moc VERSION=v0.6.0-direct-tabs-kfmon && make koboroot CROSS_COMPILE=/tc/qt5/bin/ PKG_CONFIG=pkg-config VERSION=v0.6.0-direct-tabs-kfmon'
 python3 - "$work/KoboRoot.tgz" "$work/src/libnm.so" <<'PY'
 import pathlib, subprocess, sys, tarfile
 archive, binary = sys.argv[1:]

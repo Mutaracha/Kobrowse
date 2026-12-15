@@ -1,0 +1,177 @@
+diff --git a/res/doc b/res/doc
+index 3d563c3..4cd5f34 100644
+--- a/res/doc
++++ b/res/doc
+@@ -219,6 +219,34 @@
+ #              (..)_icon        -> the path passed to QPixmap
+ #              (..)_icon_active -> the path passed to QPixmap
+ #
++#     The following experimental options hide elements on the home screen by
++#     their internal widget name. These are the runtime equivalent of the
++#     corresponding kobopatch patches. A reboot is required for changes to take
++#     effect. If a widget is not found on the current firmware, it is silently
++#     skipped and a warning is written to syslog.
++#
++#     <key>  one of:
++#              hide_home_row1col2_enabled - hides the recommendations column in the top-right
++#                                           of the home screen, next to the book you are
++#                                           currently reading (when fewer than 2 books are open)
++#              hide_home_row2col2_enabled - hides the `row2col2` quick tour card on the home
++#                                           screen; this is a visual-only hide which disables 
++#                                           the widget and makes it transparent without collapsing 
++#                                           its layout space so "My Books" doesn't break
++#              hide_home_row2_enabled     - hides both "My Books" and the quick tour card;
++#                                           your books should still be accessible via the
++#                                           appropriate navigation tab (unless also hidden)
++#              hide_home_row3_enabled     - hides the footer row below "My Books" on the home
++#                                           screen, which often advertises features like the
++#                                           Kobo Store, Pocket, and more
++#     <val>  0 or 1
++#
++#     Example:
++#       experimental:hide_home_row1col2_enabled:1
++#       experimental:hide_home_row2col2_enabled:1
++#       experimental:hide_home_row2_enabled:0
++#       experimental:hide_home_row3_enabled:1
++#
+ # For example, you might have a configuration file named "mystuff" like:
+ #
+ #   menu_item :main    :Show an Error      :dbg_error          :This is an error message!
+diff --git a/src/nickelmenu.cc b/src/nickelmenu.cc
+index 59bf3f9..470e263 100644
+--- a/src/nickelmenu.cc
++++ b/src/nickelmenu.cc
+@@ -1,6 +1,7 @@
+ #include <QAction>
+ #include <QCoreApplication>
+ #include <QFile>
++#include <QGraphicsOpacityEffect>
+ #include <QLayout>
+ #include <QMenu>
+ #include <QMetaProperty>
+@@ -82,6 +83,10 @@ void (*MenuTextItem_MenuTextItem)(MenuTextItem*, QWidget* parent, bool checkable
+ void (*MenuTextItem_setText)(MenuTextItem*, QString const& text);
+ void (*MenuTextItem_registerForTapGestures)(MenuTextItem*);
+ 
++// Home page widget hiding.
++typedef QWidget HomePageView;
++void (*HomePageView_HomePageView)(HomePageView*, QWidget* parent);
++
+ // Selection menu stuff (14622+).
+ typedef void SelectionMenuController; // note: items are re-initialized every time the menu is opened
+ typedef QWidget SelectionMenuView;
+@@ -114,6 +119,9 @@ static struct nh_hook NickelMenuHook[] = {
+     // bottom nav main menu button injection (15505+)
+     {.sym = "_ZN11MainNavViewC1EP7QWidget", .sym_new = "_nm_menu_hook2", .lib = "libnickel.so.1.0.0", .out = nh_symoutptr(MainNavView_MainNavView), .desc = "bottom nav main menu button injection (15505+)", .optional = true}, //libnickel 4.23.15505 * _ZN11MainNavViewC1EP7QWidget
+ 
++    // home page widget hiding (15505+)
++    {.sym = "_ZN12HomePageViewC1EP7QWidget", .sym_new = "_nm_homepageview_hook", .lib = "libnickel.so.1.0.0", .out = nh_symoutptr(HomePageView_HomePageView), .desc = "home page widget hiding (15505+)", .optional = true}, //libnickel 4.23.15505 * _ZN12HomePageViewC1EP7QWidget
++
+     // selection menu injection
+     {.sym = "_ZN23SelectionMenuController11addMenuItemEP17SelectionMenuViewP12MenuTextItemPKc", .sym_new = "_nm_menu_hook3", .lib = "libnickel.so.1.0.0", .out = nh_symoutptr(SelectionMenuController_addMenuItem),  .desc = "selection menu injection",                     .optional = true}, //libnickel 4.20.14622 * _ZN23SelectionMenuController11addMenuItemEP17SelectionMenuViewP12MenuTextItemPKc
+     {.sym = "_ZN18WebSearchMixinBase17doWikipediaSearchERK7QStringS2_",                         .sym_new = "_nm_menu_hook4", .lib = "libnickel.so.1.0.0", .out = nh_symoutptr(WebSearchMixinBase_doWikipediaSearch), .desc = "selection menu injection (wikipedia handler)", .optional = true}, //libnickel 4.20.14622 * _ZN18WebSearchMixinBase17doWikipediaSearchERK7QStringS2_
+@@ -481,6 +489,99 @@ extern "C" __attribute__((visibility("default"))) void _nm_menu_hook2(MainNavVie
+     NM_LOG("Added button.");
+ }
+ 
++static QWidget *nm_find_direct_child_widget(QWidget *parent, const QString& objectName) {
++    const QObjectList children = parent->children();
++    for (QObject *child : children) {
++        QWidget *childWidget = qobject_cast<QWidget*>(child);
++        if (childWidget && childWidget->objectName() == objectName)
++            return childWidget;
++    }
++
++    return NULL;
++}
++
++static QWidget *nm_find_home_widget(QWidget *root, const char *row_name, const char *widget_name) {
++    const QList<QWidget*> containers = root->findChildren<QWidget*>(QString::fromLatin1("mainContainer"));
++    const QString qRowName = QString::fromLatin1(row_name);
++    const QString qWidgetName = widget_name ? QString::fromLatin1(widget_name) : QString();
++
++    for (QWidget *container : containers) {
++        QWidget *row = nm_find_direct_child_widget(container, qRowName);
++        if (!row)
++            continue;
++        if (!widget_name)
++            return row;
++
++        QWidget *widget = nm_find_direct_child_widget(row, qWidgetName);
++        if (widget)
++            return widget;
++    }
++
++    return NULL;
++}
++
++static void nm_hide_home_widget(QWidget *widget, bool keep_layout_space) {
++    if (!keep_layout_space) {
++        NM_LOG("hiding home widget '%s' by setting it invisible",
++            widget->objectName().isEmpty() ? "<unnamed>" : qPrintable(widget->objectName()));
++        widget->setVisible(false);
++        return;
++    }
++
++    QGraphicsOpacityEffect *effect = qobject_cast<QGraphicsOpacityEffect*>(widget->graphicsEffect());
++    if (!effect) {
++        effect = new QGraphicsOpacityEffect(widget);
++        widget->setGraphicsEffect(effect);
++    }
++
++    if (widget->graphicsEffect() != effect) {
++        NM_LOG("warning: could not attach opacity effect to home widget '%s'; visual-only hide may not work as expected",
++            widget->objectName().isEmpty() ? "<unnamed>" : qPrintable(widget->objectName()));
++    } else {
++        NM_LOG("hiding home widget '%s' visually without collapsing layout space",
++            widget->objectName().isEmpty() ? "<unnamed>" : qPrintable(widget->objectName()));
++    }
++
++    effect->setOpacity(0.0);
++    widget->setEnabled(false);
++    widget->setAttribute(Qt::WA_TransparentForMouseEvents, true);
++}
++
++extern "C" __attribute__((visibility("default"))) void _nm_homepageview_hook(HomePageView *_this, QWidget *parent) {
++    NM_LOG("HomePageView::HomePageView(%p, %p)", _this, parent);
++    HomePageView_HomePageView(_this, parent);
++
++    const struct {
++        const char *config_key;
++        const char *row_name;
++        const char *widget_name;
++        bool keep_layout_space;
++    } hide_rules[] = {
++        {"hide_home_row1col2_enabled", "row1", "row1col2", false},
++        {"hide_home_row2col2_enabled", "row2", "row2col2", true},
++        {"hide_home_row2_enabled", "row2", NULL, true},
++        {"hide_home_row3_enabled", "row3", NULL, false},
++    };
++
++    for (size_t i = 0; i < sizeof(hide_rules) / sizeof(hide_rules[0]); i++) {
++        const char *val = nm_global_config_experimental(hide_rules[i].config_key);
++        if (!val || strcmp(val, "1"))
++            continue;
++
++        QWidget *w = nm_find_home_widget(_this, hide_rules[i].row_name, hide_rules[i].widget_name);
++
++        if (w)
++            nm_hide_home_widget(w, hide_rules[i].keep_layout_space);
++        else if (hide_rules[i].widget_name)
++            NM_LOG("warning: could not find home page widget '%s' under mainContainer.%s to hide (it may not exist on this firmware version)",
++                hide_rules[i].widget_name,
++                hide_rules[i].row_name);
++        else
++            NM_LOG("warning: could not find home page row '%s' under mainContainer to hide (it may not exist on this firmware version)",
++                hide_rules[i].row_name);
++    }
++}
++
+ // _nm_menu_hook4_item gets/sets the current menu item. It must only be called
+ // by one thread at a time. The item will be cleared after it has been used.
+ nm_menu_item_t *_nm_menu_hook4_item(nm_menu_item_t *it) {
+@@ -851,4 +952,3 @@ QAction *AbstractNickelMenuController_createAction_before(QAction *before, nm_me
+ 
+     return action;
+ }
+-
