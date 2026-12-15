@@ -212,3 +212,16 @@ index 470e263..724292a 100644
      });
  
      bl->addWidget(btn, 1);
+diff --git a/src/action_cc.cc b/src/action_cc.cc
+index 034ff7d..5bfd32b 100644
+--- a/src/action_cc.cc
++++ b/src/action_cc.cc
+@@ -615,7 +615,7 @@ NM_ACTION_(power) {
+             NM_ACT_XSYM(N3PowerWorkflowManager_powerOff, "_ZN22N3PowerWorkflowManager8powerOffEb", "could not dlsym N3PowerWorkflowManager::powerOff");
+ 
+             N3PowerWorkflowManager_powerOff(pwm, false);
+-            return nm_action_result_toast("Shutting down...");
++            return nm_action_result_silent();
+         } else if (!strcmp(arg, "reboot")) {
+             //libnickel 4.13.12638 * _ZN22N3PowerWorkflowManager6rebootEv
+             void (*N3PowerWorkflowManager_reboot)(N3PowerWorkflowManager*);
