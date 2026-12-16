@@ -2,6 +2,7 @@
 #define KOBROWSE_NICKEL_LIBRARY_H
 
 #include <QAction>
+#include <QElapsedTimer>
 #include <QCoreApplication>
 #include <QStringList>
 #include <QTimer>
@@ -134,11 +135,15 @@ inline void rescan(QObject *wf, void (*syncFn)(QObject *), QObject *parent,
     QObject::connect(doneAction, &QAction::triggered, guard, [guard, complete, onComplete, settleMs, log]() {
         if (*complete) return;
         *complete = true;
-        log(QStringLiteral("nickel-rescan: doneProcessing received"));
+        log(QStringLiteral("nickel-rescan: doneProcessing received; settle_ms=%1").arg(settleMs));
+        QElapsedTimer elapsed;
+        elapsed.start();
         QTimer *settle = new QTimer(guard);
         settle->setSingleShot(true);
+        settle->setTimerType(Qt::PreciseTimer);
         settle->setInterval(settleMs);
-        QObject::connect(settle, &QTimer::timeout, guard, [guard, onComplete]() {
+        QObject::connect(settle, &QTimer::timeout, guard, [guard, onComplete, elapsed, log]() {
+            log(QStringLiteral("nickel-rescan: settle complete; elapsed_ms=%1").arg(elapsed.elapsed()));
             guard->deleteLater();
             if (onComplete) onComplete();
         });

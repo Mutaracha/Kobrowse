@@ -366,7 +366,9 @@ static void appendLogLineToPath(const QString &path, const QString &msg) {
     KOBROWSE_COUNT_IO(logAppends);
     QFile f(path);
     if (f.open(QIODevice::Append | QIODevice::Text)) {
-        f.write((QDateTime::currentDateTime().toString(u8("yyyy-MM-dd hh:mm:ss.zzz ")) + msg + u8("\n")).toUtf8());
+        const QString format = path == u8(KOBROWSE_LOG) ? u8("dd.MM hh:mm:ss.zzz ")
+                                                      : u8("yyyy-MM-dd hh:mm:ss.zzz ");
+        f.write((QDateTime::currentDateTime().toString(format) + msg + u8("\n")).toUtf8());
         f.close();
     }
 }
@@ -621,7 +623,8 @@ static bool openBook(const QString &path, bool viaKobalt, QString &err, bool *mi
                                bookNotInLibraryMessage, klog, observeBookDispatch);
 }
 
-static int g_rescanSettleMs = 50;
+// Only the rescan with completion callbacks waits; rescan-on-close is unchanged.
+static constexpr int kBookRescanSettleMs = 2000;
 static int g_rescanTimeoutMs = 120000;
 
 static void runLibraryRescan(const std::function<void()> &onComplete = std::function<void()>(),
@@ -649,7 +652,7 @@ static void runLibraryRescan(const std::function<void()> &onComplete = std::func
         return;
     }
     NickelLibrary::rescan(wf, syncFn, QCoreApplication::instance(),
-                          g_rescanTimeoutMs, g_rescanSettleMs, klog,
+                          g_rescanTimeoutMs, kBookRescanSettleMs, klog,
                           []() { return g_usbClosingWindows.load(); }, onComplete, onFailure);
 }
 
@@ -657,7 +660,8 @@ static void rescanLibraryAndOpenBook(const QString &path,
                                      const std::function<void()> &onSuccess,
                                      const std::function<void(const QString &)> &onFailure) {
     auto finishAfterRescan = [path, onSuccess, onFailure]() {
-        if (g_usbClosingWindows.load()) return;
+        if (g_usbClosingWindows.load() || usbPluggedInViewVisible()) return;
+        klog(u8("nickel-rescan: dispatching first book open after settling"));
         QString err;
         if (openBook(path, true, err)) {
             if (onSuccess) onSuccess();
