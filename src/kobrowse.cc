@@ -623,7 +623,7 @@ static bool openBook(const QString &path, bool viaKobalt, QString &err, bool *mi
                                bookNotInLibraryMessage, klog, observeBookDispatch);
 }
 
-// Only the rescan with completion callbacks waits; rescan-on-close is unchanged.
+// Only the rescan before opening a book uses a settling delay.
 static constexpr int kBookRescanSettleMs = 2000;
 static int g_rescanTimeoutMs = 120000;
 

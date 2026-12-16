@@ -121,20 +121,24 @@ inline void rescan(QObject *wf, void (*syncFn)(QObject *), QObject *parent,
                    int timeoutMs, int settleMs, const Log &log,
                    const std::function<bool()> &suppressFailure,
                    const Completed &onComplete, const Failed &onFailure) {
-    if (!onComplete && !onFailure) {
-        log(QStringLiteral("nickel-rescan: calling PlugWorkflowManager::sync() on close"));
-        syncFn(wf);
-        return;
-    }
+    const bool onClose = !onComplete && !onFailure;
+    QElapsedTimer sinceSync;
+    sinceSync.start();
     QObject *guard = new QObject(parent);
     QAction *doneAction = new QAction(guard);
     QTimer *timeout = new QTimer(guard);
     timeout->setSingleShot(true);
     timeout->setInterval(timeoutMs);
     std::shared_ptr<bool> complete = std::make_shared<bool>(false);
-    QObject::connect(doneAction, &QAction::triggered, guard, [guard, complete, onComplete, settleMs, log]() {
+    QObject::connect(doneAction, &QAction::triggered, guard, [guard, complete, onComplete, settleMs, log, onClose, sinceSync, timeout]() {
         if (*complete) return;
         *complete = true;
+        timeout->stop();
+        if (onClose) {
+            log(QStringLiteral("nickel-rescan: on close doneProcessing received; elapsed_ms=%1").arg(sinceSync.elapsed()));
+            guard->deleteLater();
+            return;
+        }
         log(QStringLiteral("nickel-rescan: doneProcessing received; settle_ms=%1").arg(settleMs));
         QElapsedTimer elapsed;
         elapsed.start();
@@ -149,22 +153,29 @@ inline void rescan(QObject *wf, void (*syncFn)(QObject *), QObject *parent,
         });
         settle->start();
     });
-    QObject::connect(timeout, &QTimer::timeout, guard, [guard, complete, onFailure, log, suppressFailure]() {
+    QObject::connect(timeout, &QTimer::timeout, guard, [guard, complete, onFailure, log, suppressFailure, onClose, sinceSync]() {
         if (*complete) return;
         *complete = true;
-        log(QStringLiteral("nickel-rescan: timed out waiting for doneProcessing"));
+        if (onClose)
+            log(QStringLiteral("nickel-rescan: on close timed out waiting for doneProcessing; elapsed_ms=%1").arg(sinceSync.elapsed()));
+        else
+            log(QStringLiteral("nickel-rescan: timed out waiting for doneProcessing"));
         guard->deleteLater();
-        if (!suppressFailure() && onFailure)
+        if (onFailure && !suppressFailure())
             onFailure(QCoreApplication::translate("NickelLibrary", "Превышено время ожидания обновления библиотеки."));
     });
     if (!QObject::connect(wf, SIGNAL(doneProcessing()), doneAction, SLOT(trigger()), Qt::QueuedConnection)) {
         log(QStringLiteral("nickel-rescan: failed to connect doneProcessing signal"));
         delete guard;
-        if (onFailure) onFailure(QCoreApplication::translate("NickelLibrary", "Не удалось подписаться на завершение обновления библиотеки."));
+        if (onClose) {
+            log(QStringLiteral("nickel-rescan: calling PlugWorkflowManager::sync() on close without observer"));
+            syncFn(wf);
+        } else if (onFailure) onFailure(QCoreApplication::translate("NickelLibrary", "Не удалось подписаться на завершение обновления библиотеки."));
         return;
     }
     timeout->start();
-    log(QStringLiteral("nickel-rescan: calling PlugWorkflowManager::sync()"));
+    log(onClose ? QStringLiteral("nickel-rescan: calling PlugWorkflowManager::sync() on close; timeout_ms=%1").arg(timeoutMs)
+                : QStringLiteral("nickel-rescan: calling PlugWorkflowManager::sync()"));
     syncFn(wf);
 }
 

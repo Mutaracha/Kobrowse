@@ -100,7 +100,8 @@ static void testLibraryRescan() {
     QObject owner;
     int completed = 0, failed = 0;
     bool usb = false;
-    const auto log = [](const QString &) {};
+    QStringList messages;
+    const auto log = [&](const QString &message) { messages.append(message); };
     const auto suppressed = [&]() { return usb; };
     const auto done = [&]() { ++completed; };
     const auto fail = [&](const QString &) { ++failed; };
@@ -125,7 +126,14 @@ static void testLibraryRescan() {
     process();
     require(failed == 1 && owner.children().isEmpty(), "timeout during USB closure does not notify the window");
     NickelLibrary::rescan(&workflow, FakeLibraryWorkflow::sync, &owner, 20, 0, log, suppressed, {}, {});
-    require(workflow.syncs == 4 && owner.children().isEmpty(), "rescan on close does not allocate a completion request");
+    process();
+    require(workflow.syncs == 4 && owner.children().isEmpty() && failed == 1
+            && messages.last().contains("on close timed out"), "close timeout is logged without retry or notification");
+    workflow.emitsDone = true;
+    NickelLibrary::rescan(&workflow, FakeLibraryWorkflow::sync, &owner, 20, 0, log, suppressed, {}, {});
+    process();
+    require(workflow.syncs == 5 && owner.children().isEmpty() && completed == 1
+            && messages.last().contains("on close doneProcessing received"), "close completion is logged without dispatching an open");
 }
 
 int main(int argc, char **argv) {
