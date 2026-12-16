@@ -11,6 +11,7 @@
 #include "operation_cancel.h"
 #include <QStringList>
 #include <QSet>
+#include <QMap>
 
 struct PasteRequest {
     QString root;        // корень /mnt/onboard
@@ -19,7 +20,8 @@ struct PasteRequest {
     QStringList sources; // выбранные элементы в порядке копирования
     QStringList destinations; // snapshot: one exact destination per source
     QSet<int> conflicts; // entries requiring a numbered destination
-    bool skipConflicts = false;
+    QMap<int, struct stat> replacementTargets;
+    bool replaceConflicts = false;
     bool cut;
     bool allowAdds;
     bool allowKobo;
@@ -56,6 +58,7 @@ inline QStringList planDestinations(PasteRequest &request) {
     QSet<QString> reserved;
     request.destinations.clear();
     request.conflicts.clear();
+    request.replacementTargets.clear();
     const QDir directory(request.directory);
     for (const QString &source : request.sources) {
         const QFileInfo info(source);
@@ -77,6 +80,13 @@ inline QStringList planDestinations(PasteRequest &request) {
         request.destinations << directory.filePath(candidate);
         if (candidate != name) {
             request.conflicts.insert(request.destinations.size() - 1);
+            struct stat srcStat, dstStat;
+            const QString original = directory.filePath(name);
+            if (::lstat(QFile::encodeName(source).constData(), &srcStat) == 0 && S_ISREG(srcStat.st_mode)
+                && ::lstat(QFile::encodeName(original).constData(), &dstStat) == 0 && S_ISREG(dstStat.st_mode)
+                && (srcStat.st_dev != dstStat.st_dev || srcStat.st_ino != dstStat.st_ino)
+                && !readOnlyLocalEntry(request.root, request.trash, original, request.allowAdds, request.allowKobo))
+                request.replacementTargets.insert(request.destinations.size() - 1, dstStat);
             conflicts << QString::fromUtf8("%1 → %2").arg(name, candidate);
         }
     }
@@ -106,10 +116,6 @@ inline PasteOutcome runPaste(PasteRequest request, OperationCancel *cancel) {
             out.cancelled = true;
             out.remaining << request.sources.mid(i);
             break;
-        }
-        if (request.skipConflicts && request.conflicts.contains(i)) {
-            out.remaining << source;
-            continue;
         }
         QString error;
         const QFileInfo info(source);
@@ -153,10 +159,12 @@ inline PasteOutcome runPaste(PasteRequest request, OperationCancel *cancel) {
             logErrors << QString::fromUtf8("paste copy unsafe/unreadable tree: %1").arg(source);
             continue;
         }
-        const QString destination = request.destinations.at(i);
+        const auto approved = request.replacementTargets.constFind(i);
+        const bool replace = request.replaceConflicts && approved != request.replacementTargets.constEnd();
+        const QString destination = replace ? QDir(request.directory).filePath(name) : request.destinations.at(i);
         const QFileInfo target(destination);
         const QString destName = target.fileName();
-        if (target.exists() || target.isSymLink()) {
+        if (!replace && (target.exists() || target.isSymLink())) {
             ++out.failed;
             out.remaining << source;
             uiFailed << name + QString::fromUtf8(" — ") + atomicRenameError(EEXIST);
@@ -164,7 +172,20 @@ inline PasteOutcome runPaste(PasteRequest request, OperationCancel *cancel) {
             continue;
         }
         bool ok;
-        if (request.cut) {
+        if (replace) {
+            const int result = request.cut
+                ? (!writableLocalDirectory(request.root, request.directory, request.allowAdds, request.allowKobo)
+                    || protectedLocalPath(request.root, destination, request.allowAdds, request.allowKobo)
+                    ? EPERM : replaceRegularInRoot(request.root, source, destination, approved.value()))
+                : 0;
+            if (request.cut) {
+                ok = result == 0;
+                if (!ok) error = atomicRenameError(result, destination);
+            } else {
+                ok = copyStagedTree(request.root, source, destination, error, nullptr,
+                                    request.allowAdds, request.allowKobo, cancel, request.hook, &approved.value());
+            }
+        } else if (request.cut) {
             if (cancel && cancel->requested()) {
                 out.cancelled = true;
                 out.remaining << request.sources.mid(i);

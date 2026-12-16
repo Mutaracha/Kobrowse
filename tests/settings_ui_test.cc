@@ -2530,7 +2530,7 @@ class SettingsUiTest {
         w.clearSelection(); w.m_trashReturn.clear(); w.m_path = w.m_root; w.load();
     }
 
-    static void testSkipMoveConflicts(KobrowseWindow &w) {
+    static void testMoveConflictChoices(KobrowseWindow &w) {
         const QString source = w.m_root + "/move-source";
         const QString target = w.m_root + "/move-target";
         require(QDir().mkpath(source) && QDir().mkpath(target), "move conflict fixture directories");
@@ -2553,14 +2553,31 @@ class SettingsUiTest {
                     QString("move conflict caption %1: button %2, text %3, owner %4")
                         .arg(button->text()).arg(button->width()).arg(button->fontMetrics().width(button->text()))
                         .arg(w.width()).toUtf8().constData());
+        require(w.m_confirmReplace->isVisible() && w.m_confirmReplace->isEnabled(), "regular files can be replaced");
         w.m_confirmNo->click();
         QFile existing(target + "/same.txt");
         require(existing.open(QIODevice::ReadOnly) && existing.readAll() == (target + "/same.txt").toUtf8()
-                && !QFileInfo::exists(target + "/same (1).txt")
-                && QFileInfo::exists(target + "/free.txt") && !QFileInfo::exists(source + "/free.txt")
-                && QFileInfo::exists(source + "/same.txt") && w.m_clipboard.isCut()
-                && w.m_clipboard.paths() == (QStringList() << source + "/same.txt"),
-                "skipping conflicts moves the clear file and retains only the conflict in the cut clipboard");
+                && !QFileInfo::exists(target + "/same (1).txt") && !QFileInfo::exists(target + "/free.txt")
+                && QFileInfo::exists(source + "/same.txt") && QFileInfo::exists(source + "/free.txt"),
+                "cancelling leaves both the destination and the entire move batch untouched");
+        existing.close();
+        w.startPaste();
+        w.m_confirmReplace->click();
+        finishWork(w);
+        require(existing.open(QIODevice::ReadOnly) && existing.readAll() == (source + "/same.txt").toUtf8()
+                && !QFileInfo::exists(target + "/same (1).txt") && QFileInfo::exists(target + "/free.txt")
+                && !QFileInfo::exists(source + "/same.txt") && !QFileInfo::exists(source + "/free.txt"),
+                "replace moves the source over the approved file without a numbered copy");
+        existing.close();
+        QFile copySource(source + "/same.txt");
+        require(copySource.open(QIODevice::WriteOnly) && copySource.write("replacement") == 11, "write replacement copy fixture");
+        copySource.close();
+        w.m_clipboard.replace(QStringList() << copySource.fileName(), false);
+        w.startPaste();
+        w.m_confirmReplace->click();
+        finishWork(w);
+        require(existing.open(QIODevice::ReadOnly) && existing.readAll() == "replacement" && copySource.exists(),
+                "copy replacement publishes new contents and preserves the source");
         existing.close();
         require(QDir(source).removeRecursively() && QDir(target).removeRecursively(), "remove move fixtures");
         w.m_clipboard.replace(QStringList(), false);
@@ -3744,7 +3761,7 @@ public:
                 "closing rename cancels selection without changing file");
         QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
         require(cancelledForm.isNull(), "cancelled form destroyed"); QFile::remove(renamePath);
-        testFolderIcons(w); testRowSeparators(w); testNames(w); testPathLabel(w); testFooter(w); testOperationDetails(w); testSkipMoveConflicts(w); testCancellablePaste(w); testUsbStopsPaste(); testSleepStopsPaste(); testPasteAfterUsbClosure(); testCancellableZipCreate(w); testUsbStopsZipCreate(); testSleepStopsZipCreate(); testCancellableZipExtract(w); testLifecycleStopsZipExtract(false); testLifecycleStopsZipExtract(true); testTouchFeedback(w);
+        testFolderIcons(w); testRowSeparators(w); testNames(w); testPathLabel(w); testFooter(w); testOperationDetails(w); testMoveConflictChoices(w); testCancellablePaste(w); testUsbStopsPaste(); testSleepStopsPaste(); testPasteAfterUsbClosure(); testCancellableZipCreate(w); testUsbStopsZipCreate(); testSleepStopsZipCreate(); testCancellableZipExtract(w); testLifecycleStopsZipExtract(false); testLifecycleStopsZipExtract(true); testTouchFeedback(w);
         require(w.m_sortButtons.size() == 3 && w.m_sortButtons[0]->text().contains(QString::fromUtf8("↑")), "default sort header");
         const QPoint sortTap = w.m_sortButtons[1]->mapTo(&w, w.m_sortButtons[1]->rect().center());
         touch(w, QEvent::TouchBegin, sortTap); touch(w, QEvent::TouchEnd, sortTap); QApplication::processEvents();
@@ -3803,6 +3820,12 @@ public:
             w.m_holdTimer.stop(); QMetaObject::invokeMethod(&w.m_holdTimer, "timeout", Qt::DirectConnection);
             require(w.m_actions->isVisible(), "blank long press opens action menu");
             require(w.m_actions->y() >= w.m_pathLabel->mapTo(&w, QPoint(0, w.m_pathLabel->height())).y(), "action menu starts below address");
+            QTreeWidgetItem folderProbe;
+            folderProbe.setData(0, ROLE_DIR, true);
+            folderProbe.setData(0, ROLE_PATH, w.m_root + "/.adds");
+            const QString before = w.m_path;
+            w.onItem(&folderProbe);
+            require(w.m_path == before && w.m_actions->isVisible(), "empty context menu blocks folder navigation");
             touch(w, QEvent::TouchEnd, blank); w.clearSelection();
         }
         const QString folder = w.m_root + "/.adds";

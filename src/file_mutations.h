@@ -602,7 +602,7 @@ inline bool copyStagedContents(const QString &root, const QString &src, const QS
 }
 inline bool copyStagedTree(const QString &root, const QString &src, const QString &dst,
                            QString &error, CopyFileOperation copyFile = nullptr, bool allowAdds = false, bool allowKobo = false,
-                           OperationCancel *cancel = nullptr, CopyChunkHook hook = nullptr) {
+                           OperationCancel *cancel = nullptr, CopyChunkHook hook = nullptr, const struct stat *replace = nullptr) {
     // Публикация одного элемента не прерывает пакет: токен возвращается в
     // рабочее состояние, чтобы запрос во время публикации остановил следующий
     // элемент. Вызывающий завершает токен сам (см. PasteRunner).
@@ -619,7 +619,7 @@ inline bool copyStagedTree(const QString &root, const QString &src, const QStrin
         || !safeLocalPath(root, parent) || !QFileInfo(parent).isDir()
         || !writableLocalDirectory(root, parent, allowAdds, allowKobo)
         || protectedLocalPath(root, dst, allowAdds, allowKobo)
-        || !safeLocalPath(root, dst, true) || target.exists() || target.isSymLink()
+        || !safeLocalPath(root, dst, true) || (!replace && target.exists()) || target.isSymLink()
         || (source.isDir() && pathWithin(parent, source.absoluteFilePath()))) {
         if (!copyCancelled(cancel, error)) error = QCoreApplication::translate("FileOperations", "Источник или место назначения недоступны");
         return false;
@@ -636,7 +636,7 @@ inline bool copyStagedTree(const QString &root, const QString &src, const QStrin
     if (!copyStagedContents(root, src, staged, error, copyFile, cancel, hook)) {
         cleanup(); return false;
     }
-    if (!safeLocalPath(root, dst, true) || QFileInfo(dst).exists() || QFileInfo(dst).isSymLink()) {
+    if (!safeLocalPath(root, dst, true) || (!replace && QFileInfo(dst).exists()) || QFileInfo(dst).isSymLink()) {
         error = QCoreApplication::translate("FileOperations", "Не удалось сохранить копию");
         cleanup(); return false;
     }
@@ -646,7 +646,8 @@ inline bool copyStagedTree(const QString &root, const QString &src, const QStrin
         error = QCoreApplication::translate("FileOperations", "Копирование отменено"); cleanup(); return false;
     }
     publication.active = cancel != nullptr;
-    const int result = renameNoReplaceInRoot(root, staged, dst);
+    const int result = replace ? replaceRegularInRoot(root, staged, dst, *replace)
+                               : renameNoReplaceInRoot(root, staged, dst);
     if (result) {
         error = atomicRenameError(result, dst);
         cleanup(); return false;

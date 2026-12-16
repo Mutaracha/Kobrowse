@@ -384,7 +384,24 @@ static void traceSurfacePaint(QObject *target, QEvent *event, const QWidget *sur
     if (!g_screenLoggingEnabled.load() || !surface || target != surface
         || event->type() != QEvent::Paint || !surface->isVisible()) return;
     const QString line = g_screenTrace.fullPaint(name, *surface, *static_cast<QPaintEvent *>(event));
-    if (!line.isEmpty()) appendLogLineToPath(u8(KOBROWSE_SCREEN_LOG), line);
+    // One batch timer for all traced surfaces; inactive when nothing paints.
+    static QMap<QString, QPair<int, int>> counts;
+    const bool startWindow = counts.isEmpty();
+    auto &count = counts[QString::fromLatin1(name)];
+    if (line.isEmpty()) ++count.second;
+    else {
+        ++count.first;
+        appendLogLineToPath(u8(KOBROWSE_SCREEN_LOG), line);
+    }
+    if (startWindow) QTimer::singleShot(5000, QCoreApplication::instance(), []() {
+        const auto batch = counts;
+        counts.clear();
+        if (!g_screenLoggingEnabled.load()) return;
+        for (auto it = batch.constBegin(); it != batch.constEnd(); ++it)
+            appendLogLineToPath(u8(KOBROWSE_SCREEN_LOG),
+                QStringLiteral("qt-paint-count %1 window_ms=5000 whole=%2 partial=%3")
+                    .arg(it.key()).arg(it.value().first).arg(it.value().second));
+    });
 }
 static void klog(const QString &msg) {
     if (!isGeneralLoggingEnabled()) return;
@@ -1214,6 +1231,19 @@ public:
         m_confirmText = confirmUi.text;
         m_confirmNo = confirmUi.noButton;
         m_confirmYes = confirmUi.yesButton;
+        m_confirmReplace = new QPushButton(QCoreApplication::translate("Browser", "Заменить"), m_confirm);
+        m_confirmReplace->setObjectName(QStringLiteral("confirmReplace"));
+        m_confirmReplace->setFont(m_confirmYes->font());
+        m_confirmReplace->setMinimumHeight(m_confirmYes->minimumHeight());
+        m_confirmReplace->setStyleSheet(m_confirmNo->styleSheet());
+        m_confirmReplace->setFocusPolicy(Qt::NoFocus);
+        static_cast<QVBoxLayout *>(m_confirm->layout())->addWidget(m_confirmReplace);
+        m_confirmReplace->hide();
+        connect(m_confirmReplace, &QPushButton::clicked, this, [this]() {
+            if (m_pendingDelete != ConfirmPasteConflicts || !canReplacePasteConflicts()) return;
+            m_pendingPaste.replaceConflicts = true;
+            confirmDeletion();
+        });
         m_zipPreviewList = new QListWidget(m_confirm);
         m_zipPreviewList->setFont(m_confirmText->font());
         m_zipPreviewList->setSelectionMode(QAbstractItemView::NoSelection);
@@ -1277,12 +1307,7 @@ public:
             m_confirm->hide(); m_pickerShade->hide();
             m_pendingDelete = 0; m_confirmSetting = -1;
             m_pendingZip.clear(); m_pendingBookConfirmation.clear();
-            PasteRequest paste = m_pendingPaste;
             m_pendingPaste = PasteRequest();
-            if (pending == ConfirmPasteConflicts && paste.cut && paste.conflicts.size() < paste.sources.size()) {
-                paste.skipConflicts = true;
-                launchPaste(paste);
-            }
             if (pending == 11) {
                 m_booksModified = false;
                 m_openHideImages = HIDE_KOBO_IMAGES;
@@ -1910,6 +1935,8 @@ private:
     void showConfirmation(const QString &text = QString(),
                           const QString &yesText = QCoreApplication::translate("Browser", "Да"),
                           const QString &noText = QCoreApplication::translate("Browser", "Отмена")) {
+        m_confirmReplace->setVisible(m_pendingDelete == ConfirmPasteConflicts);
+        m_confirmReplace->setEnabled(canReplacePasteConflicts());
         if (m_pagePad) m_pagePad->setVisible(m_pendingDelete == 12);
         m_zipPreviewList->setVisible(m_pendingDelete == 9);
         m_zipBulk->setVisible(m_pendingDelete == 9);
@@ -2373,6 +2400,16 @@ private:
         request.hook = m_pasteHook;
         return request;
     }
+    bool canReplacePasteConflicts() const {
+        if (m_pendingPaste.conflicts.isEmpty() || m_pendingPaste.replacementTargets.size() != m_pendingPaste.conflicts.size()) return false;
+        QSet<QString> destinations;
+        for (const QString &source : m_pendingPaste.sources) {
+            const QString name = QFileInfo(source).fileName().toCaseFolded();
+            if (destinations.contains(name)) return false;
+            destinations.insert(name);
+        }
+        return true;
+    }
     void startPaste() {
         if (m_busy || m_clipboard.isEmpty() || m_paste || m_zip || m_zipExtract) return;
         // Kobalt мог загрузиться позже нас и занять символ canSuspend.
@@ -2388,10 +2425,7 @@ private:
                 .arg(conflicts.size()) + u8("\n") + QStringList(conflicts.mid(0, 4)).join(u8("\n"));
             m_pendingPaste = request;
             m_pendingDelete = ConfirmPasteConflicts;
-            const bool canSkip = request.cut && request.conflicts.size() < request.sources.size();
-            showConfirmation(text, QCoreApplication::translate("Browser", "Переименовать"),
-                canSkip ? QCoreApplication::translate("Browser", "Пропустить")
-                        : QCoreApplication::translate("Browser", "Отмена"));
+            showConfirmation(text, QCoreApplication::translate("Browser", "Переименовать"));
             return;
         }
         launchPaste(request);
@@ -3115,7 +3149,7 @@ private:
 
     // Нажатие на строку: папка — войти; архив — распаковать; книга — открыть в читалке
     void onItem(QTreeWidgetItem *it) {
-        if (!it) return;
+        if (!it || (m_actions->isVisible() && m_selection.isEmpty())) return;
         if (it->data(0, ROLE_PARENT).toBool()) { goUp(); return; }
         const QString path = it->data(0, ROLE_PATH).toString();
         if (path.isEmpty()) return;
@@ -3874,7 +3908,7 @@ private:
     }
 
     void goUp() {
-        if (m_path == m_root) return;
+        if ((m_actions->isVisible() && m_selection.isEmpty()) || m_path == m_root) return;
         QString parent = m_path == m_trash && safeLocalPath(m_root, m_trashReturn)
             && QFileInfo(m_trashReturn).isDir() ? m_trashReturn : QFileInfo(m_path).absolutePath();
         if (!parent.startsWith(m_root)) parent = m_root; // не выходим за корень
@@ -3969,7 +4003,7 @@ private:
     QWidget      *m_confirm = nullptr;
     ConfirmationText *m_confirmText = nullptr;
     QPushButton  *m_confirmNo = nullptr;
-    QPushButton  *m_confirmYes = nullptr;
+    QPushButton  *m_confirmYes = nullptr, *m_confirmReplace = nullptr;
     QString       m_pendingBookConfirmation;
     PasteRequest  m_pendingPaste;
     bool          m_booksModified = false;

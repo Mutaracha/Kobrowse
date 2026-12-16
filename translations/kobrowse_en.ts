@@ -978,10 +978,6 @@ Original folder: </translation>
             <translation>Name conflicts: %1</translation>
         </message>
         <message>
-            <source>Пропустить</source>
-            <translation>Skip</translation>
-        </message>
-        <message>
             <source>Открытие…</source>
             <translation>Opening…</translation>
         </message>
@@ -1211,7 +1207,11 @@ Update library and open book?</translation>
             <source>запрещено</source>
             <translation>blocked</translation>
         </message>
-    </context>
+        <message>
+        <source>Заменить</source>
+        <translation>Replace</translation>
+    </message>
+</context>
     <context>
         <name>FileOperations</name>
         <message>

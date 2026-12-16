@@ -101,6 +101,29 @@ inline int renameNoReplaceInRoot(const QString &root, const QString &source, con
     ::close(toFd); ::close(fromFd);
     return result;
 }
+// Publish over the approved regular file; recheck its identity immediately
+// before rename. This check and rename are not a filesystem CAS.
+inline int replaceRegularInRoot(const QString &root, const QString &source,
+                                const QString &destination, const struct stat &expected) {
+    const QFileInfo src(source), dst(destination);
+    const QByteArray from = QFile::encodeName(src.fileName()), to = QFile::encodeName(dst.fileName());
+    if (from.isEmpty() || to.isEmpty() || QFile::decodeName(from) != src.fileName()
+        || QFile::decodeName(to) != dst.fileName()) return EINVAL;
+    const int fromFd = openLocalDirectoryFd(root, src.absolutePath());
+    if (fromFd < 0) return errno;
+    const int toFd = openLocalDirectoryFd(root, dst.absolutePath());
+    if (toFd < 0) { const int result = errno; ::close(fromFd); return result; }
+    struct stat a, b;
+    int result = ESTALE;
+    if (::fstatat(fromFd, from.constData(), &a, AT_SYMLINK_NOFOLLOW) == 0 && S_ISREG(a.st_mode)
+        && ::fstatat(toFd, to.constData(), &b, AT_SYMLINK_NOFOLLOW) == 0 && S_ISREG(b.st_mode)
+        && (a.st_dev != b.st_dev || a.st_ino != b.st_ino)
+        && b.st_dev == expected.st_dev && b.st_ino == expected.st_ino && b.st_size == expected.st_size
+        && b.st_mtime == expected.st_mtime && b.st_ctime == expected.st_ctime)
+        result = ::renameat(fromFd, from.constData(), toFd, to.constData()) == 0 ? 0 : errno;
+    ::close(toFd); ::close(fromFd);
+    return result;
+}
 inline QString atomicRenameError(int result, const QString &destination = QString()) {
     if (result == EEXIST || result == ENOTEMPTY) return QCoreApplication::translate("FileOperations", "Имя уже занято");
     if (result == EUCLEAN) return QCoreApplication::translate("FileOperations", "Операция не завершена; проверьте элемент: ") + destination;

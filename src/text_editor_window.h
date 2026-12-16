@@ -1067,9 +1067,18 @@ private:
         if (m_alt == 1) { m_alt = 0; ch = true; }
         if (ch) updateFallbackKeys();
     }
+    void deferTypingPaint() {
+        QWidget *viewport = m_editor->viewport();
+        if (!viewport->updatesEnabled()) return;
+        viewport->setUpdatesEnabled(false);
+        QTimer::singleShot(1000, this, [this]() {
+            m_editor->viewport()->setUpdatesEnabled(true);
+        });
+    }
     void insertEditorText(const QString &s) {
         if (m_navigationOpen) { m_navigationInput->insert(s); return; }
         if (!m_editMode || m_readOnly || !m_editor) return;
+        deferTypingPaint();
         m_editor->insertPlainText(s);
         m_editor->ensureCursorVisible();
     }
@@ -1112,8 +1121,8 @@ private:
         }
         if (role == QString::fromUtf8("Ret")) { insertEditorText(QString::fromUtf8("\n")); return; }
         QTextCursor cur = m_editor->textCursor();
-        if (role == QString::fromUtf8("DB")) { cur.deletePreviousChar(); m_editor->setTextCursor(cur); return; }
-        if (role == QString::fromUtf8("DF")) { cur.deleteChar(); m_editor->setTextCursor(cur); return; }
+        if (role == QString::fromUtf8("DB")) { deferTypingPaint(); cur.deletePreviousChar(); m_editor->setTextCursor(cur); return; }
+        if (role == QString::fromUtf8("DF")) { deferTypingPaint(); cur.deleteChar(); m_editor->setTextCursor(cur); return; }
         if (role == QString::fromUtf8("MB")) { cur.movePosition(QTextCursor::Left); m_editor->setTextCursor(cur); return; }
         if (role == QString::fromUtf8("MF")) { cur.movePosition(QTextCursor::Right); m_editor->setTextCursor(cur); }
     }
