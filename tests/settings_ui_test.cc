@@ -2562,8 +2562,7 @@ class SettingsUiTest {
                 "cancelling leaves both the destination and the entire move batch untouched");
         existing.close();
         w.startPaste();
-        w.m_confirmReplace->click();
-        finishWork(w);
+        w.m_confirmReplace->click(); // Cut publishes synchronously.
         require(existing.open(QIODevice::ReadOnly) && existing.readAll() == (source + "/same.txt").toUtf8()
                 && !QFileInfo::exists(target + "/same (1).txt") && QFileInfo::exists(target + "/free.txt")
                 && !QFileInfo::exists(source + "/same.txt") && !QFileInfo::exists(source + "/free.txt"),
