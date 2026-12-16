@@ -689,6 +689,22 @@ class SettingsUiTest {
             return true;
         };
 
+        const QString hiddenDir = QFileInfo(path).absolutePath() + "/.hidden-book-fixture/subfolder";
+        require(QDir().mkpath(hiddenDir), "hidden book folder fixture");
+        QFile hiddenBook(hiddenDir + "/book.epub");
+        require(hiddenBook.open(QIODevice::WriteOnly), "hidden book fixture"); hiddenBook.close();
+        const bool savedHide = HIDE_KOBO_DOTFILES;
+        QString openError;
+        bool offerRescan = true;
+        HIDE_KOBO_DOTFILES = true;
+        require(!openBook(hiddenBook.fileName(), true, openError, &offerRescan)
+                && !offerRescan && openError != bookNotInLibraryMessage(), "excluded hidden book does not offer rescan");
+        HIDE_KOBO_DOTFILES = false;
+        require(!openBook(hiddenBook.fileName(), true, openError, &offerRescan)
+                && offerRescan && openError == bookNotInLibraryMessage(), "allowed hidden book still offers rescan");
+        HIDE_KOBO_DOTFILES = savedHide;
+        require(hiddenBook.remove() && QDir().rmpath(hiddenDir), "remove hidden book fixture");
+
         // 1. Direct file list: missing book shows notice + single-book rescan menu.
         KobrowseWindow *browser = new KobrowseWindow(&host);
         g_win = browser; browser->resize(768, 1024); browser->show(); QApplication::processEvents();

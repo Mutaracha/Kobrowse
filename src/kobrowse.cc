@@ -612,15 +612,36 @@ static bool openBook(const QString &path, bool viaKobalt, QString &err, bool *mi
         klog(u8("nickel-book: open refused; path is not a regular local file"));
         return false;
     }
+    bool ok = false, missing = false;
 #ifdef KOBROWSE_SETTINGS_TEST
     if (testBookOpener) {
-        const bool ok = testBookOpener(path, viaKobalt, err);
-        if (!ok && missingInLibrary && err == bookNotInLibraryMessage()) *missingInLibrary = true;
-        return ok;
-    }
+        ok = testBookOpener(path, viaKobalt, err);
+        missing = !ok && err == bookNotInLibraryMessage();
+    } else
 #endif
-    return NickelLibrary::open(path, viaKobalt, err, missingInLibrary,
-                               bookNotInLibraryMessage, klog, observeBookDispatch);
+    {
+        ok = NickelLibrary::open(path, viaKobalt, err, &missing,
+                                 bookNotInLibraryMessage, klog, observeBookDispatch);
+    }
+    if (missing && HIDE_KOBO_DOTFILES) {
+        // Match the scanner's system-directory exceptions, stopping at the
+        // first hidden ancestor that the scanner cannot enter.
+        const QString root = u8(KOBROWSE_ROOT);
+        QString parent = root;
+        const auto folders = QDir(root).relativeFilePath(QFileInfo(path).absolutePath()).split(QLatin1Char('/'));
+        for (const QString &folder : folders) {
+            if (folder.startsWith(QLatin1Char('.')) && folder != QLatin1String(".")
+                && !indexFilterIsProtectedDotName(folder.toUtf8().constData())
+                && !indexFilterPathInProtectedSystemDir(parent.toUtf8().constData())) {
+                missing = false;
+                err = QCoreApplication::translate("NickelLibrary", "Книга не в библиотеке Nickel: индексация скрытых папок выключена.");
+                break;
+            }
+            parent += QLatin1Char('/') + folder;
+        }
+    }
+    if (missingInLibrary) *missingInLibrary = missing;
+    return ok;
 }
 
 // Only the rescan before opening a book uses a settling delay.

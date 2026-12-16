@@ -595,6 +595,10 @@
             <translation>Nickel: device not found</translation>
         </message>
         <message>
+            <source>Книга не в библиотеке Nickel: индексация скрытых папок выключена.</source>
+            <translation>The book is not in the Nickel library: hidden folder indexing is disabled.</translation>
+        </message>
+        <message>
             <source>Книги нет в библиотеке Nickel. Обновите библиотеку устройства.</source>
             <translation>Book not found in the Nickel library. Update the device library.</translation>
         </message>
