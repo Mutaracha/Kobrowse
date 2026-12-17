@@ -464,7 +464,7 @@ static void observeBookDispatch() {
     const unsigned attempt = ++g_bookViewAttempt;
     QPointer<QWidget> previous = currentNickelBookView();
     QString previousClass = nickelBookViewClass(previous.data());
-    klog(u8("nickel-book-view: attempt=%1 baseline=%2").arg(attempt).arg(previousClass));
+    klog(u8("nickel-book-view: attempt=%1 controller_current_view_baseline=%2").arg(attempt).arg(previousClass));
     // Inspect the destination of Nickel's reader call without installing a
     // competing hook, calling it directly, or touching the library database.
     static const char readerSymbol[] =
@@ -493,11 +493,18 @@ static void observeBookDispatch() {
         const QString currentClass = nickelBookViewClass(view);
         const auto elapsed = started.elapsed();
         const bool changed = view != previous.data() || currentClass != previousClass;
-        if (changed || elapsed >= 5000) {
-            klog(u8("nickel-book-view: attempt=%1 elapsed_ms=%2 %3 view=%4")
-                .arg(attempt).arg(elapsed).arg(changed ? u8("transition") : u8("end")).arg(currentClass));
+        if (changed) {
+            klog(u8("nickel-book-view: attempt=%1 elapsed_ms=%2 controller_view_changed=%3")
+                .arg(attempt).arg(elapsed).arg(currentClass));
         }
-        if (elapsed >= 5000) { stopBookViewProbe(); return; }
+        if (elapsed >= 5000) {
+            // The controller can keep reporting HomePageView while a reader
+            // is visible. This probe cannot determine the opening result.
+            klog(u8("nickel-book-view: attempt=%1 elapsed_ms=%2 probe_finished controller_current_view=%3 reader_open_status=unknown")
+                .arg(attempt).arg(elapsed).arg(currentClass));
+            stopBookViewProbe();
+            return;
+        }
         previous = view;
         previousClass = currentClass;
         timer->start(100);
@@ -666,7 +673,7 @@ static bool openBook(const QString &path, bool viaKobalt, QString &err, bool *mi
 }
 
 // Only the rescan before opening a book uses a settling delay.
-static constexpr int kBookRescanSettleMs = 2000;
+static constexpr int kBookRescanSettleMs = 1000;
 static int g_rescanTimeoutMs = 120000;
 
 static void runLibraryRescan(const std::function<void()> &onComplete = std::function<void()>(),
