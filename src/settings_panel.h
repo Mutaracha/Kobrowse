@@ -5,6 +5,7 @@
 #include <QFrame>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QMouseEvent>
 #include <QPushButton>
 #include <QScrollArea>
 #include <QVBoxLayout>
@@ -16,6 +17,23 @@
 #include "settings_model.h"
 #include "ui_fonts.h"
 #include "window_chrome.h"
+
+// Labels pass mouse events to their row; touch is routed by the browser.
+class SettingToggleRow : public QWidget {
+public:
+    explicit SettingToggleRow(QWidget *parent) : QWidget(parent) {}
+    QPushButton *toggle = nullptr;
+protected:
+    void mousePressEvent(QMouseEvent *event) override {
+        if (event->button() == Qt::LeftButton) event->accept();
+        else QWidget::mousePressEvent(event);
+    }
+    void mouseReleaseEvent(QMouseEvent *event) override {
+        if (event->button() == Qt::LeftButton && rect().contains(event->pos()) && toggle && toggle->isEnabled())
+            toggle->click();
+        else QWidget::mouseReleaseEvent(event);
+    }
+};
 
 // Рисованный переключатель: одинаково виден на Qt 5 и e-ink.
 class SettingSwitch : public QPushButton {
@@ -244,7 +262,8 @@ struct SettingsPanel {
             for (int n = 0; n < SET_COUNT; ++n) {
                 const int i = group == GroupListFont ? (n + SET_COUNT - 1) % SET_COUNT : n;
                 if (settingGroup(QString::fromUtf8(SET_ITEMS[i].key)) != group) continue;
-                QWidget *line = new QWidget(body);
+                auto *toggleRow = SET_ITEMS[i].type == S_BOOL ? new SettingToggleRow(body) : nullptr;
+                QWidget *line = toggleRow ? static_cast<QWidget *>(toggleRow) : new QWidget(body);
                 line->setMinimumHeight(rowH);
                 QHBoxLayout *r = new QHBoxLayout(line);
                 r->setContentsMargins(0, 0, 0, 0); r->setSpacing(qMax(4, qRound(10 * sc)));
@@ -285,6 +304,8 @@ struct SettingsPanel {
                 SettingSwitch *toggle = nullptr;
                 if (SET_ITEMS[i].type == S_BOOL) {
                     toggle = new SettingSwitch(line);
+                    toggleRow->toggle = toggle;
+                    line->setProperty("settingToggleRow", i);
                     toggle->setFixedSize(qMax(55, qRound(120 * sc)), rowH);
                     toggle->setAccessibleName(settingLabel);
                     r->addWidget(toggle);

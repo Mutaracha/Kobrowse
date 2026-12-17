@@ -1020,6 +1020,9 @@ class SettingsUiTest {
                 && g_editor->m_footer->isVisible()
                 && g_editor->m_encodingLabel->text().contains(QString::fromUtf8("симв.: 0 · строк: 0 · UTF-8")),
                 "TextEditorWindow shows DeviceStatusBar, Georgia title left, close X right, and char/line/encoding status");
+        const int modeButtonWidth = g_editor->m_editBtn->width();
+        const int filenameX = g_editor->m_titleLabel->x();
+        require(!g_editor->m_saveBtn->isVisible(), "save is hidden in view mode");
         g_editor->m_editBtn->click();
         require(g_editor->m_editMode && !g_editor->m_footer->isVisible()
                 && !g_editor->m_prevPage->isVisible() && !g_editor->m_pageLabel->isVisible()
@@ -1027,6 +1030,9 @@ class SettingsUiTest {
                 "edit mode hides the entire document status footer");
 
         QApplication::processEvents();
+        require(g_editor->m_saveBtn->isVisible() && g_editor->m_saveBtn->x() < g_editor->m_editBtn->x()
+                && g_editor->m_editBtn->width() == modeButtonWidth && g_editor->m_titleLabel->x() == filenameX,
+                "save is left of the fixed-width mode control and filename starts in the same place");
         const QSize editorViewport = g_editor->m_editor->viewport()->size();
         const int keyboardHeight = g_editor->m_kbBox->height();
         for (int layout : {1, 2, 3, 0}) {

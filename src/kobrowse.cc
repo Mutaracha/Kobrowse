@@ -2047,6 +2047,12 @@ private:
                 if (b->isEnabled() && b->isVisible()) b->click();
                 return;
             }
+            const QVariant toggleRow = cur->property("settingToggleRow");
+            if (toggleRow.isValid()) {
+                auto *toggle = m_panel.m_switches[toggleRow.toInt()];
+                if (toggle && toggle->isEnabled() && toggle->isVisible()) toggle->click();
+                return;
+            }
             if (cur == m_list->viewport()) {
                 QTreeWidgetItem *it = m_list->itemAt(m_list->viewport()->mapFrom(this, p));
                 // Долгое нажатие — отметить; если уже что-то отмечено, короткое тоже отмечает

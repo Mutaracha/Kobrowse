@@ -113,6 +113,10 @@ public:
         m_titleLabel->setTextFormat(Qt::PlainText);
         m_titleLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
         m_titleBaseFont = titleFont;
+        m_dirtyMark = new QLabel(m_header);
+        m_dirtyMark->setFont(titleFont);
+        m_dirtyMark->setFixedWidth(QFontMetrics(titleFont).width(QLatin1Char('*')));
+        head->addWidget(m_dirtyMark);
         head->addWidget(m_titleLabel, 1);
 
         QFont pillFont = fBtn;
@@ -151,7 +155,10 @@ public:
         connect(m_editBtn, &QPushButton::clicked, this, [this]() {
             if (!m_readOnly) setEditMode(!m_editMode);
         });
-        head->addWidget(m_editBtn);
+        m_editBtn->setText(QCoreApplication::translate("TextEditor", "Просмотр"));
+        const int viewWidth = m_editBtn->sizeHint().width();
+        m_editBtn->setText(QCoreApplication::translate("TextEditor", "Править"));
+        m_editBtn->setFixedWidth(qMax(viewWidth, m_editBtn->sizeHint().width()));
 
         m_saveBtn = new QPushButton(QCoreApplication::translate("TextEditor", "Сохранить"), m_header);
         m_saveBtn->setObjectName(QString::fromUtf8("textEditorSave"));
@@ -161,6 +168,7 @@ public:
         m_saveBtn->setStyleSheet(primaryPillQss);
         connect(m_saveBtn, &QPushButton::clicked, this, [this]() { saveDocument(); });
         head->addWidget(m_saveBtn);
+        head->addWidget(m_editBtn);
 
         m_closeBtn = new ChromeControl(I_CLOSE, QString(), m_header, m_host.chromeStyle);
         m_closeBtn->setObjectName(QString::fromUtf8("closeTextEditor"));
@@ -895,7 +903,7 @@ private:
 
     void updateHeaderAndFooter() {
         QString baseTitle = QFileInfo(m_path).fileName();
-        if (m_dirty) baseTitle.prepend(QString::fromUtf8("* "));
+        m_dirtyMark->setText(m_dirty ? QStringLiteral("*") : QString());
         if (m_readOnly) baseTitle += QCoreApplication::translate("TextEditor", " [чтение]");
         m_mdToggleBtn->setVisible(m_isMarkdown && !m_editMode);
         if (m_isMarkdown)
@@ -904,7 +912,7 @@ private:
         m_editBtn->setVisible(!m_readOnly);
         m_editBtn->setText(m_editMode ? QCoreApplication::translate("TextEditor", "Просмотр") : QCoreApplication::translate("TextEditor", "Править"));
 
-        m_saveBtn->setVisible(!m_readOnly);
+        m_saveBtn->setVisible(!m_readOnly && m_editMode);
         m_saveBtn->setEnabled(m_dirty);
 
         // Measure the actual space after the visible buttons have been laid out.
@@ -1067,18 +1075,9 @@ private:
         if (m_alt == 1) { m_alt = 0; ch = true; }
         if (ch) updateFallbackKeys();
     }
-    void deferTypingPaint() {
-        QWidget *viewport = m_editor->viewport();
-        if (!viewport->updatesEnabled()) return;
-        viewport->setUpdatesEnabled(false);
-        QTimer::singleShot(1000, this, [this]() {
-            m_editor->viewport()->setUpdatesEnabled(true);
-        });
-    }
     void insertEditorText(const QString &s) {
         if (m_navigationOpen) { m_navigationInput->insert(s); return; }
         if (!m_editMode || m_readOnly || !m_editor) return;
-        deferTypingPaint();
         m_editor->insertPlainText(s);
         m_editor->ensureCursorVisible();
     }
@@ -1121,8 +1120,8 @@ private:
         }
         if (role == QString::fromUtf8("Ret")) { insertEditorText(QString::fromUtf8("\n")); return; }
         QTextCursor cur = m_editor->textCursor();
-        if (role == QString::fromUtf8("DB")) { deferTypingPaint(); cur.deletePreviousChar(); m_editor->setTextCursor(cur); return; }
-        if (role == QString::fromUtf8("DF")) { deferTypingPaint(); cur.deleteChar(); m_editor->setTextCursor(cur); return; }
+        if (role == QString::fromUtf8("DB")) { cur.deletePreviousChar(); m_editor->setTextCursor(cur); return; }
+        if (role == QString::fromUtf8("DF")) { cur.deleteChar(); m_editor->setTextCursor(cur); return; }
         if (role == QString::fromUtf8("MB")) { cur.movePosition(QTextCursor::Left); m_editor->setTextCursor(cur); return; }
         if (role == QString::fromUtf8("MF")) { cur.movePosition(QTextCursor::Right); m_editor->setTextCursor(cur); }
     }
@@ -1402,7 +1401,7 @@ private:
     DeviceStatusBar *m_deviceStatus = nullptr;
     QWidget *m_header = nullptr;
     ChromeControl *m_closeBtn = nullptr;
-    QLabel *m_titleLabel = nullptr;
+    QLabel *m_titleLabel = nullptr, *m_dirtyMark = nullptr;
     QFont m_titleBaseFont;
     QPushButton *m_mdToggleBtn = nullptr;
     QPushButton *m_editBtn = nullptr;
