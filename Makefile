@@ -6,8 +6,8 @@ override SOURCES  += src/bootstrap.cc
 CORE := build/libkobrowse-core-v1.so
 CORE_SOURCES := src/kobrowse.cc src/paste_job.cc src/zip_job.cc src/standby_guard.cc src/index_filter.cc src/zip_writer.cc src/zip_validator.cc src/zip_extract.cc src/brightness.cc src/native_keyboard.cc src/sleep_lifecycle.cc
 CORE_MOCS := src/native_keyboard.moc src/sleep_lifecycle.moc
-CORE_OBJECTS := $(CORE_SOURCES:.cc=.o) $(CORE_MOCS:%=%.o)
-override GENERATED += $(CORE) $(CORE_OBJECTS) $(CORE_MOCS)
+CORE_OBJECTS := $(CORE_SOURCES:.cc=.o) $(CORE_MOCS:%=%.o) build/markdown_fonts.o
+override GENERATED += $(CORE) $(CORE_OBJECTS) $(CORE_MOCS) build/markdown_fonts.cc
 override PKGCONF  += Qt5Widgets
 override LDFLAGS  += -lz
 KOBROWSE_BUILD_NUMBER ?= local
@@ -33,6 +33,11 @@ $(CORE_MOCS:%=%.o): %.moc.o: %.moc
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -fPIC -xc++ -c $< -o $@
 $(CORE_MOCS): %.moc: %.h
 	$(MOC) $< -o $@
+build/markdown_fonts.cc: res/markdown_fonts.qrc $(wildcard res/fonts/*)
+	mkdir -p build
+	$(RCC) -name markdown_fonts $< -o $@
+build/markdown_fonts.o: build/markdown_fonts.cc
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -fPIC -fvisibility=hidden -c $< -o $@
 -include $(CORE_SOURCES:.cc=.d)
 
 # Run after a fresh build. User configuration is not included.

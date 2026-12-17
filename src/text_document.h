@@ -267,7 +267,7 @@ inline QString renderMarkdownInline(const QString &line) {
         if (close < 0) { escaped += line.mid(pos).toHtmlEscaped(); break; }
         escaped += line.mid(pos, tick - pos).toHtmlEscaped();
         escaped += key + QString::number(code.size()) + QChar(0xe001);
-        code << (QLatin1String("<code style=\"font-family:'monospace';background-color:#e8e8e8;\">")
+        code << (QLatin1String("<code style=\"background-color:#e8e8e8;\">")
                  + line.mid(tick + 1, close - tick - 1).toHtmlEscaped() + QLatin1String("</code>"));
         pos = close + 1;
     }
@@ -785,12 +785,14 @@ inline bool createLocalTextFile(const QString &root, const QString &parent, cons
     return true;
 }
 
-inline QString renderMarkdownToHtml(const QString &markdown, int markerSize = 16) {
+inline QString renderMarkdownToHtml(const QString &markdown, int markerSize = 16, int codePx = 0) {
     bool dummyCrlf = false;
     const QString normalized = KobrowseTextDetail::normalizeLineEndings(markdown, dummyCrlf);
     const QStringList lines = normalized.split(QLatin1Char('\n'));
 
-    QString html = QLatin1String("<html><body style=\"color:#000000;background-color:#ffffff;\">");
+    QString html = QStringLiteral("<html><head><style>pre,code{font-family:'IBM Plex Mono';%1}</style></head>"
+                                  "<body style=\"color:#000000;background-color:#ffffff;\">")
+        .arg(codePx > 0 ? QStringLiteral("font-size:%1px;").arg(codePx) : QString());
     bool inCode = false;
     bool hasListItem = false;
     int listIndentPx = 12;
@@ -839,8 +841,8 @@ inline QString renderMarkdownToHtml(const QString &markdown, int markerSize = 16
             flushParagraph();
             flushListItem();
             if (!inCode) {
-                html += QLatin1String("<pre style=\"font-family:'monospace';background-color:#eeeeee;"
-                                      "padding:8px;margin-top:6px;margin-bottom:8px;white-space:pre-wrap;\"><code style=\"font-family:'monospace';\">");
+                html += QLatin1String("<pre style=\"background-color:#eeeeee;"
+                                      "padding:8px;margin-top:6px;margin-bottom:8px;white-space:pre-wrap;\"><code>");
                 inCode = true;
             } else {
                 html += QLatin1String("</code></pre>");

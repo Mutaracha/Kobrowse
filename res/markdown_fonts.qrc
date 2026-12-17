@@ -1,0 +1,7 @@
+<RCC>
+  <qresource prefix="/kobrowse/markdown-fonts">
+    <file alias="IBMPlexMono-Regular.ttf">fonts/IBMPlexMono-Regular.ttf</file>
+    <file alias="IBMPlexMono-Bold.ttf">fonts/IBMPlexMono-Bold.ttf</file>
+    <file alias="OFL-IBM-Plex-Mono.txt">fonts/OFL-IBM-Plex-Mono.txt</file>
+  </qresource>
+</RCC>

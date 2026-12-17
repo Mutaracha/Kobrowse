@@ -155,6 +155,7 @@ static QString u8(const char *s) { return QString::fromUtf8(s); }
 // ---------- внешний вид: значения настроек (пересчитаны в пиксели) ----------
 // Заполняются loadConfig() при каждом открытии менеджера.
 static int     LIST_PX, LIST_DETAIL_PX, TEXT_PX, FONT_BTN, FONT_MSG, GAP, BTN_MARGIN, BTN_HEIGHT, ICON_PX, LONG_TAP_MS;
+static int TEXT_CODE_PX = 40;
 static qreal   BTN_RADIUS, BTN_PEN;
 static QString LIST_FONT, BTN_FONT;
 // Резервная клавиатура поиска: 0 — кегль считается от высоты клавиши.
@@ -307,6 +308,7 @@ static void loadConfig() {
     LIST_DETAIL_PX = ptToPx(listPt * 0.75 - 0.5);
     const double textPt = qBound(7.0, num("text_pt", 10.0, 4, 30), 18.0);
     TEXT_PX = ptToPx(textPt);
+    TEXT_CODE_PX = ptToPx(textPt - 0.5);
     // Fixed Kobo-proportional chrome; obsolete appearance keys are removed from JSON.
     const double uiScale = SCREEN_DPI / 300.0;
     FONT_BTN = qRound(32 * uiScale); FONT_MSG = qRound(30 * uiScale); GAP = qRound(16 * uiScale);
@@ -830,7 +832,7 @@ static TextEditorHost textEditorHost() {
     return {
         []() -> TextEditorSettings {
             return {SCREEN_DPI, FONT_BTN, FONT_MSG, TEXT_PX, GAP, BTN_HEIGHT, LONG_TAP_MS, SWIPE_PX,
-                    KEY_FONT_PX, FUNC_PX, KEY_FONT_SET, FUNC_FONT_SET, LIST_FONT, confirmationMetrics()};
+                    KEY_FONT_PX, FUNC_PX, KEY_FONT_SET, FUNC_FONT_SET, LIST_FONT, confirmationMetrics(), TEXT_CODE_PX};
         },
         KobrowseFonts::avenirFont, sansFont, KobrowseFonts::georgiaFont, chromeStyle, g_keyboardSession,
         []() { return screenshotRestore().redirecting(); },

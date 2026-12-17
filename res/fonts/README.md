@@ -1,0 +1,1 @@
+IBM Plex Mono Regular and Bold are from [IBM/plex](https://github.com/IBM/plex/tree/ba3013d72a8419a22c758cc51c44e04ac7ea565b/packages/plex-mono), under the SIL Open Font License 1.1. The license is included in the same Qt resource as the fonts. They are bundled for Markdown code display and do not replace the editor's text font.

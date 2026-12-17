@@ -2,6 +2,7 @@
 #define KOBROWSE_TEXT_EDITOR_WINDOW_H
 
 #include <QCoreApplication>
+#include <QFontDatabase>
 #include "builtin_keyboard_view.h"
 #include "code_text_edit.h"
 #include "confirmation_card.h"
@@ -26,6 +27,7 @@ struct TextEditorSettings {
     bool keyFontSet, functionFontSet;
     QString listFont;
     ConfirmationMetrics confirmation;
+    int codePx;
 };
 
 struct TextEditorHost {
@@ -841,7 +843,12 @@ private:
         if (m_editor->wordWrapMode() != wrap) m_editor->setWordWrapMode(wrap);
         if (renderedMd) {
             const int markerSize = qMax(8, m_editor->fontMetrics().xHeight());
-            m_editor->setHtml(renderMarkdownToHtml(m_rawText, markerSize));
+            static const bool monoRegistered = []() {
+                QFontDatabase::addApplicationFont(QStringLiteral(":/kobrowse/markdown-fonts/IBMPlexMono-Bold.ttf"));
+                return QFontDatabase::addApplicationFont(QStringLiteral(":/kobrowse/markdown-fonts/IBMPlexMono-Regular.ttf")) >= 0;
+            }();
+            Q_UNUSED(monoRegistered);
+            m_editor->setHtml(renderMarkdownToHtml(m_rawText, markerSize, m_host.settings().codePx));
             QTextDocument *doc = m_editor->document();
             for (const char *name : {"bullet", "unchecked", "checked"}) {
                 QImage image(32, 32, QImage::Format_ARGB32_Premultiplied);

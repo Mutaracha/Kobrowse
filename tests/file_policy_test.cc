@@ -1358,8 +1358,9 @@ int main(int argc, char **argv) {
             "## Порядок\n\n_Один заход — три измерения._\n\n"
             "2. Книги:\n   - Подпункт с именем snake_case_name\n\n"
             "**`kobalt-system-crc:<size>:<crc>`**\n\n"
-            "```\nA → B\n    └→ C\n```\n"));
+            "```\nA → B\n    └→ C\n```\n"), 16, 40);
         require(plan.contains(QString::fromUtf8("<i>Один заход — три измерения.</i>"))
+                && plan.contains("font-family:'IBM Plex Mono';font-size:40px;")
                 && plan.contains("</h2><hr/>") && plan.contains("snake_case_name")
                 && plan.contains("<b><code ") && plan.contains("&lt;size&gt;:&lt;crc&gt;</code></b>")
                 && plan.contains(QString::fromUtf8("A → B\n    └→ C\n")) && plan.contains("text-indent:-"),
