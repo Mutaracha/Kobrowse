@@ -387,7 +387,9 @@ static void traceSurfacePaint(QObject *target, QEvent *event, const QWidget *sur
     const QString line = g_screenTrace.fullPaint(name, *surface, *static_cast<QPaintEvent *>(event));
     // One batch timer for all traced surfaces; inactive when nothing paints.
     static QMap<QString, QPair<int, int>> counts;
+    static QElapsedTimer paintWindow;
     const bool startWindow = counts.isEmpty();
+    if (startWindow) paintWindow.start();
     auto &count = counts[QString::fromLatin1(name)];
     if (line.isEmpty()) ++count.second;
     else {
@@ -395,13 +397,14 @@ static void traceSurfacePaint(QObject *target, QEvent *event, const QWidget *sur
         appendLogLineToPath(u8(KOBROWSE_SCREEN_LOG), line);
     }
     if (startWindow) QTimer::singleShot(5000, QCoreApplication::instance(), []() {
+        const qint64 elapsed = paintWindow.elapsed();
         const auto batch = counts;
         counts.clear();
         if (!g_screenLoggingEnabled.load()) return;
         for (auto it = batch.constBegin(); it != batch.constEnd(); ++it)
             appendLogLineToPath(u8(KOBROWSE_SCREEN_LOG),
-                QStringLiteral("qt-paint-count %1 window_ms=5000 whole=%2 partial=%3")
-                    .arg(it.key()).arg(it.value().first).arg(it.value().second));
+                QStringLiteral("qt-paint-count %1 window_ms=%2 whole=%3 partial=%4")
+                    .arg(it.key()).arg(elapsed).arg(it.value().first).arg(it.value().second));
     });
 }
 static void klog(const QString &msg) {

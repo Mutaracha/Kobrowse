@@ -658,7 +658,11 @@ protected:
         QElapsedTimer phase;
         if (initialProfile) phase.start();
         QWidget::showEvent(e);
-        if (!m_batteryElapsed.isValid()) { m_batteryElapsed.start(); sampleBattery(QStringLiteral("open")); }
+        if (!m_batteryClockStarted) {
+            m_batteryElapsed.start();
+            m_batteryClockStarted = true;
+            sampleBattery(QStringLiteral("open"));
+        }
         if (m_deviceStatus) m_deviceStatus->refresh();
         updateHeaderAndFooter();
         if (m_startInEditMode) {
@@ -1045,8 +1049,9 @@ private:
     }
 
     void sampleBattery(const QString &phase) {
-        if (m_host.batterySample && m_batteryElapsed.isValid() && !m_host.usbClosing())
-            m_host.batterySample(phase, m_batteryElapsed.elapsed());
+        if (!m_host.batterySample || !m_batteryClockStarted || m_host.usbClosing()) return;
+        const qint64 elapsed = phase == QLatin1String("open") ? 0 : m_batteryElapsed.elapsed();
+        if (elapsed >= 0) m_host.batterySample(phase, elapsed);
     }
 
     void showNotice(const QString &msg) {
@@ -1380,6 +1385,7 @@ private:
 
     const TextEditorHost m_host;
     QElapsedTimer m_openClock, m_editClock, m_batteryElapsed;
+    bool m_batteryClockStarted = false;
     unsigned m_profileId = 0;
     bool m_openPaintSeen = false, m_editPaintPending = false, m_showProfileCaptured = false;
     int m_resizeCount = 0;
