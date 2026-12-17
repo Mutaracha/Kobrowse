@@ -246,43 +246,41 @@ inline QString formatMarkdownSpan(const QString &escaped) {
             }
         }
     }
-    // Italic: *...*
-    int start = 0;
-    while ((start = out.indexOf(QLatin1Char('*'), start)) >= 0) {
-        const int end = out.indexOf(QLatin1Char('*'), start + 1);
-        if (end < 0) break;
-        if (end > start + 1) {
-            const QString inner = out.mid(start + 1, end - start - 1);
-            const QString repl = QLatin1String("<i>") + inner + QLatin1String("</i>");
-            out.replace(start, end - start + 1, repl);
-            start += repl.size();
-        } else {
-            ++start;
-        }
-    }
+    // Underscores inside identifiers are literal, not emphasis.
+    const QRegExp underscore(QString::fromUtf8("(^|[^\\w_])_([^_\\s](?:[^_]*[^_\\s])?)_(?![\\w_])"));
+    out.replace(underscore, QString::fromLatin1("\\1<i>\\2</i>"));
+    const QRegExp asterisk(QString::fromLatin1("(^|[^*])\\*([^*\\s](?:[^*]*[^*\\s])?)\\*(?!\\*)"));
+    out.replace(asterisk, QString::fromLatin1("\\1<i>\\2</i>"));
     return out;
 }
 
 inline QString renderMarkdownInline(const QString &line) {
-    QString result;
+    // Protect code from emphasis, but allow emphasis to enclose a code span.
+    QString key = QString(QChar(0xe000));
+    while (line.contains(key)) key += QChar(0xe000);
+    QString escaped;
+    QStringList code;
     int pos = 0;
     while (pos < line.size()) {
         const int tick = line.indexOf(QLatin1Char('`'), pos);
-        if (tick < 0) {
-            result += formatMarkdownSpan(line.mid(pos).toHtmlEscaped());
-            break;
-        }
-        if (tick > pos)
-            result += formatMarkdownSpan(line.mid(pos, tick - pos).toHtmlEscaped());
-        const int closeTick = line.indexOf(QLatin1Char('`'), tick + 1);
-        if (closeTick < 0) {
-            result += formatMarkdownSpan(line.mid(tick).toHtmlEscaped());
-            break;
-        }
-        result += QLatin1String("<code style=\"font-family:monospace;\">")
-                + line.mid(tick + 1, closeTick - tick - 1).toHtmlEscaped()
-                + QLatin1String("</code>");
-        pos = closeTick + 1;
+        const int close = tick < 0 ? -1 : line.indexOf(QLatin1Char('`'), tick + 1);
+        if (close < 0) { escaped += line.mid(pos).toHtmlEscaped(); break; }
+        escaped += line.mid(pos, tick - pos).toHtmlEscaped();
+        escaped += key + QString::number(code.size()) + QChar(0xe001);
+        code << (QLatin1String("<code style=\"font-family:'monospace';background-color:#e8e8e8;\">")
+                 + line.mid(tick + 1, close - tick - 1).toHtmlEscaped() + QLatin1String("</code>"));
+        pos = close + 1;
+    }
+    QString result = formatMarkdownSpan(escaped);
+    // Restore in one pass so even large documents with many spans stay cheap.
+    int next = result.indexOf(key);
+    while (next >= 0) {
+        const int end = result.indexOf(QChar(0xe001), next + key.size());
+        if (end < 0) break;
+        const int index = result.mid(next + key.size(), end - next - key.size()).toInt();
+        const QString span = code.value(index);
+        result.replace(next, end - next + 1, span);
+        next = result.indexOf(key, next + span.size());
     }
     return result;
 }
@@ -814,10 +812,11 @@ inline QString renderMarkdownToHtml(const QString &markdown, int markerSize = 16
     };
     auto flushListItem = [&]() {
         if (!hasListItem) return;
-        html += QString::fromLatin1("<p style=\"margin-left:%1px;margin-top:4px;margin-bottom:6px;\">%2%3</p>")
+        html += QString::fromLatin1("<p style=\"margin-left:%1px;text-indent:-%4px;margin-top:4px;margin-bottom:6px;\">%2%3</p>")
                     .arg(listIndentPx)
                     .arg(listPrefix)
-                    .arg(listLines.join(QLatin1String(" ")));
+                    .arg(listLines.join(QLatin1String(" ")))
+                    .arg(markerSize * 2);
         listLines.clear();
         listPrefix.clear();
         hasListItem = false;
@@ -833,19 +832,18 @@ inline QString renderMarkdownToHtml(const QString &markdown, int markerSize = 16
         const QString &line = lines.at(i);
         const QString trimmed = line.trimmed();
         int leadingSpaces = 0;
-        while (leadingSpaces < line.size() && line.at(leadingSpaces).isSpace()) {
-            leadingSpaces += (line.at(leadingSpaces) == QLatin1Char('\t')) ? 4 : 1;
-        }
+        for (int j = 0; j < line.size() && line.at(j).isSpace(); ++j)
+            leadingSpaces += line.at(j) == QLatin1Char('\t') ? 4 : 1;
 
         if (trimmed.startsWith(QLatin1String("```"))) {
             flushParagraph();
             flushListItem();
             if (!inCode) {
-                html += QLatin1String("<pre style=\"font-family:monospace;border:1px solid #000000;"
-                                      "padding:8px;margin-top:6px;margin-bottom:8px;white-space:pre-wrap;\">");
+                html += QLatin1String("<pre style=\"font-family:'monospace';background-color:#eeeeee;"
+                                      "padding:8px;margin-top:6px;margin-bottom:8px;white-space:pre-wrap;\"><code style=\"font-family:'monospace';\">");
                 inCode = true;
             } else {
-                html += QLatin1String("</pre>");
+                html += QLatin1String("</code></pre>");
                 inCode = false;
             }
             continue;
@@ -888,6 +886,7 @@ inline QString renderMarkdownToHtml(const QString &markdown, int markerSize = 16
                 const QString headingText = KobrowseTextDetail::renderMarkdownInline(line.mid(level).trimmed());
                 html += QString::fromLatin1("<h%1 style=\"margin-top:10px;margin-bottom:6px;\">%2</h%1>")
                             .arg(level).arg(headingText);
+                if (level <= 2) html += QLatin1String("<hr/>");
                 continue;
             }
         }
@@ -940,7 +939,7 @@ inline QString renderMarkdownToHtml(const QString &markdown, int markerSize = 16
             && trimmed.at(1).isSpace()) {
             flushParagraph();
             flushListItem();
-            listIndentPx = 10 + qMin(3, leadingSpaces / 2) * 16;
+            listIndentPx = markerSize * 2 + 8 + qMin(3, leadingSpaces / 2) * markerSize * 2;
             listPrefix = markerImage("bullet");
             QString item = trimmed.mid(2).trimmed();
             if (item.startsWith(QLatin1String("[x] "), Qt::CaseInsensitive) || item.startsWith(QLatin1String("[ ] "))) {
@@ -960,7 +959,7 @@ inline QString renderMarkdownToHtml(const QString &markdown, int markerSize = 16
                 && trimmed.at(d + 1).isSpace()) {
                 flushParagraph();
                 flushListItem();
-                listIndentPx = 10 + qMin(3, leadingSpaces / 2) * 16;
+                listIndentPx = markerSize * 2 + 8 + qMin(3, leadingSpaces / 2) * markerSize * 2;
                 listPrefix = QLatin1String("<b>") + trimmed.left(d) + QString(trimmed.at(d)) + QLatin1String("</b> ");
                 listLines << KobrowseTextDetail::renderMarkdownInline(trimmed.mid(d + 2).trimmed());
                 hasListItem = true;
@@ -975,7 +974,7 @@ inline QString renderMarkdownToHtml(const QString &markdown, int markerSize = 16
         }
     }
 
-    if (inCode) html += QLatin1String("</pre>");
+    if (inCode) html += QLatin1String("</code></pre>");
     flushParagraph();
     flushListItem();
     html += QLatin1String("</body></html>");

@@ -1354,6 +1354,17 @@ int main(int argc, char **argv) {
                 && !html.contains("<script>"),
                 "renderMarkdownToHtml formats Markdown and escapes raw HTML");
 
+        const QString plan = renderMarkdownToHtml(QString::fromUtf8(
+            "## Порядок\n\n_Один заход — три измерения._\n\n"
+            "2. Книги:\n   - Подпункт с именем snake_case_name\n\n"
+            "**`kobalt-system-crc:<size>:<crc>`**\n\n"
+            "```\nA → B\n    └→ C\n```\n"));
+        require(plan.contains(QString::fromUtf8("<i>Один заход — три измерения.</i>"))
+                && plan.contains("</h2><hr/>") && plan.contains("snake_case_name")
+                && plan.contains("<b><code ") && plan.contains("&lt;size&gt;:&lt;crc&gt;</code></b>")
+                && plan.contains(QString::fromUtf8("A → B\n    └→ C\n")) && plan.contains("text-indent:-"),
+                "Markdown plan keeps emphasis, code whitespace, heading rules and nested list indentation");
+
         const QString table = renderMarkdownToHtml(QString::fromUtf8(
             "| Name | Value |\n\n| --- | ---: |\n\n| **Bold** | <raw> |\n\n- [x] Done\n- [ ] Later"));
         require(table.contains("<th>Name</th>") && table.contains("<td>&lt;raw&gt;</td>")
