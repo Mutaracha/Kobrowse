@@ -382,7 +382,8 @@ static void screenTrace(const char *type, const char *surface, const char *detai
 // Application filters also see Nickel events; trace only explicit own surfaces.
 static void traceSurfacePaint(QObject *target, QEvent *event, const QWidget *surface, const char *name) {
     if (!g_screenLoggingEnabled.load() || !surface || target != surface
-        || event->type() != QEvent::Paint || !surface->isVisible()) return;
+        || event->type() != QEvent::Paint || !surface->isVisible()
+        || surface->property("kobrowseTypingCapture").toBool()) return;
     const QString line = g_screenTrace.fullPaint(name, *surface, *static_cast<QPaintEvent *>(event));
     // One batch timer for all traced surfaces; inactive when nothing paints.
     static QMap<QString, QPair<int, int>> counts;

@@ -5,6 +5,8 @@
 #include <QAbstractTextDocumentLayout>
 #include <QElapsedTimer>
 #include <QPainter>
+#include <QPixmap>
+#include <functional>
 #include <QScrollBar>
 #include <QTextBlock>
 #include <QTextEdit>
@@ -24,6 +26,10 @@ public:
     };
 
     explicit CodeTextEdit(QWidget *parent, double dpi) : QTextEdit(parent), m_dpi(dpi) {
+        m_typingTimer.setSingleShot(true);
+        m_typingTimer.setInterval(1000);
+        m_typingTimer.setTimerType(Qt::PreciseTimer);
+        connect(&m_typingTimer, &QTimer::timeout, this, [this]() { flushTypingPaint(); });
         document()->setDocumentMargin(qMax(7, qRound(9 * m_dpi / 300.0)));
         m_gutter = new GutterWidget(this);
         m_gutter->setObjectName(QStringLiteral("textEditorGutter"));
@@ -36,15 +42,17 @@ public:
             }
         });
         connect(document(), &QTextDocument::contentsChanged, this, [this]() {
+            if (!m_inTypingEdit) flushTypingPaint("external-edit");
             m_cachedWidth = -1;
             m_viewLines.clear();
             if (m_updatingLayout) return;
             if (m_gutter && m_gutter->isVisible()) m_gutter->update();
         });
         connect(this, &QTextEdit::cursorPositionChanged, this, [this]() {
+            if (!m_inTypingEdit) flushTypingPaint("cursor-move");
             if (!m_updatingLayout && m_editMode) {
                 m_gutter->update();
-                viewport()->update();
+                if (m_typingFrame.isNull()) viewport()->update();
                 QTimer::singleShot(0, this, [this]() {
                     if (!m_updatingLayout && m_editMode) ensureWholeCursorLineVisible();
                 });
@@ -368,8 +376,54 @@ public:
         }
     }
 
+    // Keep the previous frame paintable: suppressing updates on the viewport
+    // can leave its backing-store region erased when a sibling repaints.
+    void typingEdit(const std::function<void()> &edit) {
+        if (m_typingFrame.isNull() && isVisible() && viewport()->isVisible()) {
+            m_typingBefore = typingGeometry();
+            viewport()->setProperty("kobrowseTypingCapture", true);
+            m_typingFrame = viewport()->grab();
+            viewport()->setProperty("kobrowseTypingCapture", false);
+            if (!m_typingFrame.isNull()) m_typingTimer.start();
+        }
+        m_inTypingEdit = true;
+        edit();
+        m_inTypingEdit = false;
+    }
+
+    void flushTypingPaint(const char *reason = nullptr) {
+        if (m_typingFrame.isNull()) return;
+        m_typingTimer.stop();
+        m_typingFrame = QPixmap();
+        const auto after = typingGeometry();
+        const auto &before = m_typingBefore;
+        if (!reason) {
+            if (before.blocks != after.blocks || before.block != after.block) reason = "block-change";
+            // Wrapped paragraphs can redistribute text across lines even if
+            // the total line count is unchanged. Fall back conservatively.
+            else if (before.lines != 1 || after.lines != 1) reason = "wrap";
+            else if (before.caret.top() != after.caret.top() || before.caret.height() != after.caret.height()
+                     || before.selection || after.selection) reason = "geometry-or-selection";
+        }
+        if (reason) viewport()->update();
+        else {
+            const QRect caret = before.caret.united(after.caret);
+            const int pad = qMax(3, caret.height() / 8);
+            viewport()->update(QRect(0, caret.top() - pad, viewport()->width(), caret.height() + 2 * pad));
+        }
+        if (typingPaintTrace) typingPaintTrace(reason ? reason : "line");
+    }
+
+    std::function<void(const char *)> typingPaintTrace;
+
 protected:
+    void scrollContentsBy(int dx, int dy) override {
+        if (dx || dy) flushTypingPaint("scroll");
+        QTextEdit::scrollContentsBy(dx, dy);
+    }
+
     void resizeEvent(QResizeEvent *e) override {
+        flushTypingPaint("resize");
         QTextEdit::resizeEvent(e);
         placeGutter();
     }
@@ -384,6 +438,11 @@ protected:
 
     void paintEvent(QPaintEvent *e) override {
         if (m_openingLayout) return;
+        if (!m_typingFrame.isNull()) {
+            QPainter painter(viewport());
+            painter.drawPixmap(0, 0, m_typingFrame);
+            return;
+        }
         QTextEdit::paintEvent(e);
         const int vpW = viewport()->width();
         const int vpH = viewport()->height();
@@ -419,6 +478,23 @@ protected:
     }
 
 private:
+    struct TypingGeometry {
+        QRect caret;
+        int blocks, block, lines;
+        bool selection;
+    };
+    TypingGeometry typingGeometry() const {
+        const auto cursor = textCursor();
+        const auto caret = cursorRect(); // ensure Qt has laid out the current block
+        const auto *layout = cursor.block().layout();
+        return {caret, document()->blockCount(), cursor.blockNumber(), layout ? layout->lineCount() : 0,
+                cursor.hasSelection()};
+    }
+    QTimer m_typingTimer;
+    QPixmap m_typingFrame;
+    TypingGeometry m_typingBefore = {};
+    bool m_inTypingEdit = false;
+
     class GutterWidget : public QWidget {
     public:
         explicit GutterWidget(CodeTextEdit *owner) : QWidget(owner), m_owner(owner) {

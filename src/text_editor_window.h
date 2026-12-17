@@ -181,6 +181,10 @@ public:
         lay->addWidget(m_header);
 
         m_editor = new CodeTextEdit(this, m_host.settings().dpi);
+        m_editor->typingPaintTrace = [this](const char *reason) { m_host.traceAction(!std::strcmp(reason, "line") ? "typing-paint-line" :
+                !std::strcmp(reason, "wrap") ? "typing-paint-full-wrap" :
+                !std::strcmp(reason, "block-change") ? "typing-paint-full-block" :
+                !std::strcmp(reason, "scroll") ? "typing-paint-full-scroll" : "typing-paint-full-other"); };
         m_editor->setPaginationProfiling(m_profileId != 0);
         preferPartialEink(this);
         preferPartialEink(m_editor);
@@ -553,6 +557,7 @@ public:
     }
 
     void setEditMode(bool enable) {
+        m_editor->flushTypingPaint("mode-change");
         if (m_readOnly) enable = false;
         if (m_editMode == enable) return;
         QElapsedTimer phase;
@@ -1078,8 +1083,10 @@ private:
     void insertEditorText(const QString &s) {
         if (m_navigationOpen) { m_navigationInput->insert(s); return; }
         if (!m_editMode || m_readOnly || !m_editor) return;
-        m_editor->insertPlainText(s);
-        m_editor->ensureCursorVisible();
+        m_editor->typingEdit([this, &s]() {
+            m_editor->insertPlainText(s);
+            m_editor->ensureCursorVisible();
+        });
     }
     void onOutputChar(const QString &s) {
         if (s.length() != 1) return;
@@ -1120,8 +1127,8 @@ private:
         }
         if (role == QString::fromUtf8("Ret")) { insertEditorText(QString::fromUtf8("\n")); return; }
         QTextCursor cur = m_editor->textCursor();
-        if (role == QString::fromUtf8("DB")) { cur.deletePreviousChar(); m_editor->setTextCursor(cur); return; }
-        if (role == QString::fromUtf8("DF")) { cur.deleteChar(); m_editor->setTextCursor(cur); return; }
+        if (role == QString::fromUtf8("DB")) { m_editor->typingEdit([&]() { cur.deletePreviousChar(); m_editor->setTextCursor(cur); }); return; }
+        if (role == QString::fromUtf8("DF")) { m_editor->typingEdit([&]() { cur.deleteChar(); m_editor->setTextCursor(cur); }); return; }
         if (role == QString::fromUtf8("MB")) { cur.movePosition(QTextCursor::Left); m_editor->setTextCursor(cur); return; }
         if (role == QString::fromUtf8("MF")) { cur.movePosition(QTextCursor::Right); m_editor->setTextCursor(cur); }
     }
