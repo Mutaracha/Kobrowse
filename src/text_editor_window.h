@@ -684,7 +684,10 @@ protected:
         }
         QTimer::singleShot(0, this, [this, initialProfile]() {
             const qint64 sinceOpen = initialProfile ? m_openClock.elapsed() : 0;
-            if (m_editor) m_editor->rebuildPagination(m_editMode);
+            if (m_editor && !m_editMode && m_isMarkdown && m_renderMarkdown
+            && m_markdownFitWidth != markdownFitWidth() && !m_editor->document()->isEmpty())
+            refreshDocumentContent(true);
+        else if (m_editor) m_editor->rebuildPagination(m_editMode);
             updatePagination();
             if (initialProfile) queueProfile(QStringLiteral("deferred paginate: from_open_ms=%1 work_ms=%2 mode=%3")
                 .arg(sinceOpen).arg(m_openClock.elapsed() - sinceOpen)
@@ -743,7 +746,10 @@ protected:
             }
         }
         const qint64 beforePagination = profile ? phase.elapsed() : 0;
-        if (m_editor) m_editor->rebuildPagination(m_editMode);
+        if (m_editor && !m_editMode && m_isMarkdown && m_renderMarkdown
+            && m_markdownFitWidth != markdownFitWidth() && !m_editor->document()->isEmpty())
+            refreshDocumentContent(true);
+        else if (m_editor) m_editor->rebuildPagination(m_editMode);
         if (profile) m_resizePaginateMs += phase.elapsed() - beforePagination;
         updateHeaderAndFooter();
         updatePagination();
@@ -830,6 +836,13 @@ private:
         });
     }
 
+    int markdownFitWidth() const {
+        // Reserve the editor's two viewport insets, document margins and
+        // code padding. Use window width even before the viewport is shown.
+        const int inset = qMax(8, qRound(10 * m_host.settings().dpi / 300.0));
+        return qMax(1, width() - 2 * inset - qCeil(2 * m_editor->document()->documentMargin()) - 20);
+    }
+
     void refreshDocumentContent(bool keepScrollRatio, bool keepSource = false) {
         QElapsedTimer phase;
         if (m_profileId) phase.start();
@@ -848,7 +861,24 @@ private:
                 return QFontDatabase::addApplicationFont(QStringLiteral(":/kobrowse/markdown-fonts/IBMPlexMono-Regular.ttf")) >= 0;
             }();
             Q_UNUSED(monoRegistered);
-            m_editor->setHtml(renderMarkdownToHtml(m_rawText, markerSize, m_host.settings().codePx));
+            const int codePx = m_host.settings().codePx;
+            m_markdownFitWidth = markdownFitWidth();
+            m_editor->setHtml(renderMarkdownToHtml(m_rawText, markerSize, codePx, [this, codePx](const QStringList &lines) {
+                if (codePx <= 0) return codePx;
+                QFont font(QStringLiteral("IBM Plex Mono"));
+                font.setPixelSize(codePx);
+                const QFontMetrics metrics(font);
+                int widest = 0;
+                for (const QString &line : lines) {
+                    QString measured(line);
+                    measured.replace(QLatin1Char('\t'), QStringLiteral("        "));
+                    widest = qMax(widest, metrics.width(measured));
+                }
+                if (widest <= m_markdownFitWidth) return codePx;
+                // Fit moderate overflow without shrinking arbitrary long
+                // source lines into unreadable text; those still wrap.
+                return qMax(qCeil(codePx * 0.50), int(qint64(codePx) * m_markdownFitWidth / widest));
+            }));
             QTextDocument *doc = m_editor->document();
             for (const char *name : {"bullet", "unchecked", "checked"}) {
                 QImage image(32, 32, QImage::Format_ARGB32_Premultiplied);
@@ -1418,6 +1448,7 @@ private:
     std::function<void()> m_onSaved;
 
     int m_docPx = 24;
+    int m_markdownFitWidth = -1;
     DeviceStatusBar *m_deviceStatus = nullptr;
     QWidget *m_header = nullptr;
     ChromeControl *m_closeBtn = nullptr;

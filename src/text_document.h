@@ -16,6 +16,7 @@
 #include <QString>
 #include <QStringList>
 #include <cerrno>
+#include <functional>
 #include <cstdint>
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -785,7 +786,8 @@ inline bool createLocalTextFile(const QString &root, const QString &parent, cons
     return true;
 }
 
-inline QString renderMarkdownToHtml(const QString &markdown, int markerSize = 16, int codePx = 0) {
+inline QString renderMarkdownToHtml(const QString &markdown, int markerSize = 16, int codePx = 0,
+                                    const std::function<int(const QStringList &)> &fitCode = {}) {
     bool dummyCrlf = false;
     const QString normalized = KobrowseTextDetail::normalizeLineEndings(markdown, dummyCrlf);
     const QStringList lines = normalized.split(QLatin1Char('\n'));
@@ -794,6 +796,16 @@ inline QString renderMarkdownToHtml(const QString &markdown, int markerSize = 16
                                   "<body style=\"color:#000000;background-color:#ffffff;\">")
         .arg(codePx > 0 ? QStringLiteral("font-size:%1px;").arg(codePx) : QString());
     bool inCode = false;
+    QStringList codeLines;
+    const auto flushCode = [&]() {
+        const int fitted = fitCode && !codeLines.isEmpty() ? fitCode(codeLines) : codePx;
+        const QString size = fitted > 0 ? QStringLiteral("font-size:%1px;").arg(fitted) : QString();
+        html += QStringLiteral("<pre style=\"background-color:#eeeeee;padding:8px;margin-top:6px;"
+                               "margin-bottom:8px;white-space:pre-wrap;%1\"><code style=\"%1\">").arg(size);
+        html += codeLines.join(QLatin1Char('\n')).toHtmlEscaped();
+        html += QLatin1String("</code></pre>");
+        codeLines.clear();
+    };
     bool hasListItem = false;
     int listIndentPx = 12;
     QString listPrefix;
@@ -840,18 +852,12 @@ inline QString renderMarkdownToHtml(const QString &markdown, int markerSize = 16
         if (trimmed.startsWith(QLatin1String("```"))) {
             flushParagraph();
             flushListItem();
-            if (!inCode) {
-                html += QLatin1String("<pre style=\"background-color:#eeeeee;"
-                                      "padding:8px;margin-top:6px;margin-bottom:8px;white-space:pre-wrap;\"><code>");
-                inCode = true;
-            } else {
-                html += QLatin1String("</code></pre>");
-                inCode = false;
-            }
+            if (inCode) flushCode();
+            inCode = !inCode;
             continue;
         }
         if (inCode) {
-            html += line.toHtmlEscaped() + QLatin1Char('\n');
+            if (i + 1 < lines.size() || !line.isEmpty()) codeLines << line;
             continue;
         }
         if (trimmed.isEmpty()) {
@@ -976,7 +982,7 @@ inline QString renderMarkdownToHtml(const QString &markdown, int markerSize = 16
         }
     }
 
-    if (inCode) html += QLatin1String("</code></pre>");
+    if (inCode) flushCode();
     flushParagraph();
     flushListItem();
     html += QLatin1String("</body></html>");
