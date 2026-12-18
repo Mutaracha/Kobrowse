@@ -1368,7 +1368,7 @@ int main(int argc, char **argv) {
 
         const QString fitted = renderMarkdownToHtml(QStringLiteral("`inline`\n\n```\nA -> B\n    C\n```"), 16, 40,
             [](const QStringList &lines) { return lines.size() == 2 ? 28 : 40; });
-        require(fitted.contains("font-size:40px;") && fitted.contains("<code style=\"font-size:28px;\">A -> B\n    C</code>"),
+        require(fitted.contains("font-size:40px;") && fitted.contains("<code style=\"font-size:28px;\">A -&gt; B\n    C</code>"),
                 "code block fitting keeps source columns and does not resize inline code");
 
         const QString table = renderMarkdownToHtml(QString::fromUtf8(
